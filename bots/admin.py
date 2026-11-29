@@ -9,7 +9,7 @@ from django.db.models.functions import Extract
 from django.utils import timezone
 from django.utils.html import format_html
 
-from .models import Bot, BotEvent, Calendar, CalendarEvent, CalendarNotificationChannel, Utterance, WebhookDeliveryAttempt, WebhookSubscription
+from .models import Bot, BotEvent, Calendar, CalendarEvent, CalendarNotificationChannel, CalendarStates, Utterance, WebhookDeliveryAttempt, WebhookSubscription
 
 
 # Create an inline for BotEvent to show on the Bot admin page
@@ -348,10 +348,46 @@ class HasMeetingUrlFilter(admin.SimpleListFilter):
         return queryset
 
 
+class CalendarSyncStatusFilter(admin.SimpleListFilter):
+    """Filter calendars by the same statuses as CalendarAdmin.sync_status."""
+
+    title = "sync status"
+    parameter_name = "sync_status"
+
+    def lookups(self, request, model_admin):
+        return (
+            ("recent", "Recently synced"),
+            ("today", "Synced today"),
+            ("outdated", "Sync outdated"),
+            ("never", "Never synced"),
+            ("disconnected", "Disconnected"),
+        )
+
+    def queryset(self, request, queryset):
+        if self.value() is None:
+            return queryset
+        if self.value() == "disconnected":
+            return queryset.filter(state=CalendarStates.DISCONNECTED)
+
+        queryset = queryset.exclude(state=CalendarStates.DISCONNECTED)
+        now = timezone.now()
+        one_hour_ago = now - datetime.timedelta(hours=1)
+        one_day_ago = now - datetime.timedelta(days=1)
+        if self.value() == "recent":
+            return queryset.filter(last_successful_sync_at__gt=one_hour_ago)
+        if self.value() == "today":
+            return queryset.filter(last_successful_sync_at__gt=one_day_ago, last_successful_sync_at__lte=one_hour_ago)
+        if self.value() == "outdated":
+            return queryset.filter(last_successful_sync_at__lte=one_day_ago)
+        if self.value() == "never":
+            return queryset.filter(last_successful_sync_at__isnull=True)
+        return queryset
+
+
 @admin.register(Calendar)
 class CalendarAdmin(admin.ModelAdmin):
     list_display = ("object_id", "project", "platform", "state", "last_successful_sync_at", "created_at", "events_count", "sync_status")
-    list_filter = ("platform", "state", "project")
+    list_filter = ("platform", "state", CalendarSyncStatusFilter, "project")
     search_fields = ("object_id", "project__name", "client_id", "platform_uuid")
     readonly_fields = ("object_id", "created_at", "updated_at", "version", "sync_status")
     inlines = [CalendarNotificationChannelInline, CalendarEventInline]
