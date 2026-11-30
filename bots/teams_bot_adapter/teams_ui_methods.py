@@ -346,13 +346,13 @@ class TeamsUIMethods:
     def disable_retry_join_on_meeting_end(self):
         self.driver.execute_script("window.connectionStateManager?.disableRetryJoinOnMeetingEnd()")
 
-    def confirm_admission_with_show_more_button(self, show_more_button):
+    def confirm_admission_with_show_more_button(self):
         # The show more button can appear before the bot is actually admitted. If TEAMS_ADMISSION_CONFIRMATION_SECONDS is set,
         # the button must stay present for that many consecutive seconds before we treat the bot as admitted.
-        # Returns the button to click if admission was confirmed, or None if the button disappeared first.
+        # Raises TimeoutException if the button disappears first, so the caller goes back to waiting for it.
         admission_confirmation_seconds = settings.TEAMS_ADMISSION_CONFIRMATION_SECONDS
         if admission_confirmation_seconds <= 0:
-            return show_more_button
+            return
 
         # The button could flicker in and out repeatedly, so only log every 10th confirmation attempt
         self.admission_confirmation_attempt_count = getattr(self, "admission_confirmation_attempt_count", 0) + 1
@@ -363,14 +363,12 @@ class TeamsUIMethods:
         while time.time() - first_seen_at < admission_confirmation_seconds:
             time.sleep(0.5)
             # Check without waiting, so that any disappearance of the button counts
-            show_more_button = self.find_element_by_selector(By.ID, "callingButtons-showMoreBtn")
-            if not show_more_button:
+            if not self.find_element_by_selector(By.ID, "callingButtons-showMoreBtn"):
                 if should_log:
                     logger.info(f"Show more button disappeared {time.time() - first_seen_at:.1f} seconds after it was found. Bot admission not confirmed.")
-                return None
+                raise TimeoutException("Show more button disappeared before admission was confirmed")
 
         logger.info(f"Show more button stayed present for {admission_confirmation_seconds} seconds. Bot admission confirmed.")
-        return show_more_button
 
     def click_show_more_button(self):
         waiting_room_timeout_started_at = time.time()
@@ -379,10 +377,7 @@ class TeamsUIMethods:
         for attempt_index in range(num_attempts):
             try:
                 show_more_button = WebDriverWait(self.driver, 1).until(EC.presence_of_element_located((By.ID, "callingButtons-showMoreBtn")))
-                show_more_button = self.confirm_admission_with_show_more_button(show_more_button)
-                if not show_more_button:
-                    # Treat it like the button was never found, so the usual checks run before we look for it again
-                    raise TimeoutException("Show more button disappeared before admission was confirmed")
+                self.confirm_admission_with_show_more_button()
                 logger.info("Clicking the show more button...")
                 self.click_element(show_more_button, "click_show_more_button")
                 self.disable_retry_join_on_meeting_end()
