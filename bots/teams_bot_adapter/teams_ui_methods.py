@@ -357,18 +357,13 @@ class TeamsUIMethods:
         # Wait for the button the same way the caller does, so the caller's loop keeps its pace while the button isn't there yet
         WebDriverWait(self.driver, 1).until(EC.presence_of_element_located((By.ID, "callingButtons-showMoreBtn")))
 
-        # The button could flicker in and out repeatedly, so only log every 10th confirmation attempt
-        self.admission_confirmation_attempt_count = getattr(self, "admission_confirmation_attempt_count", 0) + 1
-        should_log = self.admission_confirmation_attempt_count % 10 == 1
-        if should_log:
-            logger.info(f"Show more button found. Waiting for it to stay present for {admission_confirmation_seconds} seconds to confirm the bot was admitted... (attempt {self.admission_confirmation_attempt_count})")
+        logger.info(f"Show more button found. Waiting for it to stay present for {admission_confirmation_seconds} seconds to confirm the bot was admitted...")
         first_seen_at = time.time()
         while time.time() - first_seen_at < admission_confirmation_seconds:
             time.sleep(0.5)
             # Check without waiting, so that any disappearance of the button counts
             if not self.find_element_by_selector(By.ID, "callingButtons-showMoreBtn"):
-                if should_log:
-                    logger.info(f"Show more button disappeared {time.time() - first_seen_at:.1f} seconds after it was found. Bot admission not confirmed.")
+                logger.info(f"Show more button disappeared {time.time() - first_seen_at:.1f} seconds after it was found. Bot admission not confirmed.")
                 raise TimeoutException("Show more button disappeared before admission was confirmed")
 
         logger.info(f"Show more button stayed present for {admission_confirmation_seconds} seconds. Bot admission confirmed.")
