@@ -4,7 +4,6 @@ import uuid
 import xml.etree.ElementTree as ET
 import zlib
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import redis
@@ -416,20 +415,40 @@ class BotSsoViewsIntegrationTest(TransactionTestCase):
         sign_out_response = self.client.get(sign_out_url)
         self.assertEqual(sign_out_response.status_code, 200)
 
-    def _set_sign_in_session_cookie_via_cdp(self, session_id):
-        ui_methods = SimpleNamespace(driver=MagicMock())
-        ui_methods.driver.execute_cdp_cmd.return_value = {"success": True}
-        GoogleMeetUIMethods.set_google_meet_sign_in_session_cookie(ui_methods, session_id)
-        return ui_methods.driver.execute_cdp_cmd
+    def _set_sign_in_session_cookie(self, session_id, cdp_stores_cookie=True, navigation_stores_cookie=True, set_cookie_raises=False):
+        """Runs set_google_meet_sign_in_session_cookie against a mock driver that simulates whether each method actually stores the cookie."""
+        ui_methods = GoogleMeetUIMethods()
+        ui_methods.driver = MagicMock()
+        cookie_stored = [False]
+
+        def execute_cdp_cmd(cmd, params):
+            if cmd == "Network.setCookie":
+                if set_cookie_raises:
+                    raise Exception("Sanitizing cookie failed")
+                cookie_stored[0] = cdp_stores_cookie
+                return {}
+            if cmd == "Network.getCookies":
+                return {"cookies": [{"name": "google_meet_sign_in_session_id", "value": session_id}] if cookie_stored[0] else []}
+            return {}
+
+        def get(url):
+            cookie_stored[0] = navigation_stores_cookie
+
+        ui_methods.driver.execute_cdp_cmd.side_effect = execute_cdp_cmd
+        ui_methods.driver.get.side_effect = get
+        with self.assertLogs("bots.google_meet_bot_adapter.google_meet_ui_methods") as logs:
+            ui_methods.set_google_meet_sign_in_session_cookie(session_id)
+        return ui_methods.driver, logs.output
 
     @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN=None)
     @patch.dict(os.environ, {"USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS": "true"})
     def test_cdp_sign_in_session_cookie_matches_set_cookie_view(self):
         session_id = create_google_meet_sign_in_session(self.bot, self.google_meet_bot_login)
 
-        execute_cdp_cmd = self._set_sign_in_session_cookie_via_cdp(session_id)
+        driver, logs = self._set_sign_in_session_cookie(session_id)
+        execute_cdp_cmd = driver.execute_cdp_cmd
 
-        execute_cdp_cmd.assert_called_once_with(
+        execute_cdp_cmd.assert_any_call(
             "Network.setCookie",
             {
                 "name": "google_meet_sign_in_session_id",
@@ -441,19 +460,51 @@ class BotSsoViewsIntegrationTest(TransactionTestCase):
                 "sameSite": "Lax",
             },
         )
+        execute_cdp_cmd.assert_any_call("Network.getCookies", {"urls": ["https://app.example.com/"]})
+        driver.get.assert_not_called()
+        self.assertTrue(any("Set Google Meet sign in session cookie via CDP" in line for line in logs))
 
     @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN="attendee-app.ai.svc.cluster.local:8000")
     @patch.dict(os.environ, {"USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS": "false"})
     def test_cdp_sign_in_session_cookie_uses_internal_site_domain(self):
         session_id = create_google_meet_sign_in_session(self.bot, self.google_meet_bot_login)
 
-        execute_cdp_cmd = self._set_sign_in_session_cookie_via_cdp(session_id)
+        driver, _ = self._set_sign_in_session_cookie(session_id)
 
-        cookie_params = execute_cdp_cmd.call_args.args[1]
+        cookie_params = driver.execute_cdp_cmd.call_args_list[0].args[1]
         self.assertEqual(cookie_params["url"], "http://attendee-app.ai.svc.cluster.local:8000/")
         self.assertFalse(cookie_params["secure"])
 
-    def test_cdp_sign_in_session_cookie_not_set_for_invalid_session(self):
-        execute_cdp_cmd = self._set_sign_in_session_cookie_via_cdp("invalid-session-id")
+    @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN=None)
+    def test_sign_in_session_cookie_falls_back_to_navigation_when_cdp_cookie_not_stored(self):
+        session_id = create_google_meet_sign_in_session(self.bot, self.google_meet_bot_login)
 
-        execute_cdp_cmd.assert_not_called()
+        driver, logs = self._set_sign_in_session_cookie(session_id, cdp_stores_cookie=False)
+
+        driver.get.assert_called_once_with(f"https://app.example.com{reverse('bot_sso:google_meet_set_cookie')}?session_id={session_id}")
+        self.assertTrue(any("WARNING" in line and "was not found after setting it via CDP" in line for line in logs))
+        self.assertTrue(any("Set Google Meet sign in session cookie via navigation" in line for line in logs))
+
+    @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN=None)
+    def test_sign_in_session_cookie_falls_back_to_navigation_when_cdp_raises(self):
+        session_id = create_google_meet_sign_in_session(self.bot, self.google_meet_bot_login)
+
+        driver, logs = self._set_sign_in_session_cookie(session_id, set_cookie_raises=True)
+
+        driver.get.assert_called_once()
+        self.assertTrue(any("Set Google Meet sign in session cookie via navigation" in line for line in logs))
+
+    @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN=None)
+    def test_sign_in_session_cookie_warns_when_both_methods_fail(self):
+        session_id = create_google_meet_sign_in_session(self.bot, self.google_meet_bot_login)
+
+        driver, logs = self._set_sign_in_session_cookie(session_id, cdp_stores_cookie=False, navigation_stores_cookie=False)
+
+        driver.get.assert_called_once()
+        self.assertTrue(any("WARNING" in line and "not found after navigating to the set cookie URL" in line for line in logs))
+
+    def test_sign_in_session_cookie_not_set_for_invalid_session(self):
+        driver, _ = self._set_sign_in_session_cookie("invalid-session-id")
+
+        driver.execute_cdp_cmd.assert_not_called()
+        driver.get.assert_not_called()
