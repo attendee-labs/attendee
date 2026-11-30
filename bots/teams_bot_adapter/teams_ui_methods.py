@@ -4,6 +4,7 @@ import random
 import threading
 import time
 
+from django.conf import settings
 from selenium.common.exceptions import ElementClickInterceptedException, ElementNotInteractableException, InvalidSessionIdException, NoSuchElementException, StaleElementReferenceException, TimeoutException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
@@ -345,12 +346,36 @@ class TeamsUIMethods:
     def disable_retry_join_on_meeting_end(self):
         self.driver.execute_script("window.connectionStateManager?.disableRetryJoinOnMeetingEnd()")
 
+    def confirm_admission_with_show_more_button(self):
+        # The show more button can appear before the bot is actually admitted. If TEAMS_ADMISSION_CONFIRMATION_SECONDS is set,
+        # the button must stay present for that many consecutive seconds before we treat the bot as admitted.
+        # This is only done if the bot went straight into the meeting without being seen in the lobby.
+        # Raises TimeoutException if the button is not there or disappears first, so the caller goes back to waiting for it.
+        admission_confirmation_seconds = settings.TEAMS_ADMISSION_CONFIRMATION_SECONDS
+        if admission_confirmation_seconds <= 0 or self.sent_bot_put_in_waiting_room_message:
+            return
+
+        # Wait for the button the same way the caller does, so the caller's loop keeps its pace while the button isn't there yet
+        WebDriverWait(self.driver, 1).until(EC.presence_of_element_located((By.ID, "callingButtons-showMoreBtn")))
+
+        logger.info(f"Show more button found. Waiting for it to stay present for {admission_confirmation_seconds} seconds to confirm the bot was admitted...")
+        first_seen_at = time.time()
+        while time.time() - first_seen_at < admission_confirmation_seconds:
+            time.sleep(0.5)
+            # Check without waiting, so that any disappearance of the button counts
+            if not self.find_element_by_selector(By.ID, "callingButtons-showMoreBtn"):
+                logger.info(f"Show more button disappeared {time.time() - first_seen_at:.1f} seconds after it was found. Bot admission not confirmed.")
+                raise TimeoutException("Show more button disappeared before admission was confirmed")
+
+        logger.info(f"Show more button stayed present for {admission_confirmation_seconds} seconds. Bot admission confirmed.")
+
     def click_show_more_button(self):
         waiting_room_timeout_started_at = time.time()
         num_attempts = self.automatic_leave_configuration.waiting_room_timeout_seconds * 10
         logger.info("Waiting for the show more button...")
         for attempt_index in range(num_attempts):
             try:
+                self.confirm_admission_with_show_more_button()
                 show_more_button = WebDriverWait(self.driver, 1).until(EC.presence_of_element_located((By.ID, "callingButtons-showMoreBtn")))
                 logger.info("Clicking the show more button...")
                 self.click_element(show_more_button, "click_show_more_button")
