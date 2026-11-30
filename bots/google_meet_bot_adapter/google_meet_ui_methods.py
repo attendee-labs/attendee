@@ -17,7 +17,7 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
-from bots.bot_sso_utils import GOOGLE_MEET_SIGN_IN_SESSION_COOKIE_NAME, get_bot_login_for_google_meet_sign_in_session, get_google_meet_set_cookie_url, get_google_meet_sign_in_session_cookie_cdp_params
+from bots.bot_sso_utils import GOOGLE_MEET_SIGN_IN_SESSION_COOKIE_NAME, get_google_meet_set_cookie_url, get_google_meet_sign_in_session_cookie_cdp_params
 from bots.google_meet_bot_adapter.okta_authenticator import OktaAuthenticator, OktaSessionError
 from bots.models import RecordingViews
 from bots.utils import mask_url_query_param_values
@@ -1197,14 +1197,6 @@ class GoogleMeetUIMethods:
     def set_google_meet_sign_in_session_cookie(self, session_id):
         if not session_id:
             logger.warning("Could not set Google Meet sign in session cookie: session_id is missing")
-            return
-
-        try:
-            if not get_bot_login_for_google_meet_sign_in_session(session_id):
-                logger.warning("Could not set Google Meet sign in session cookie: no bot login found for session_id")
-                return
-        except Exception:
-            logger.exception("Could not set Google Meet sign in session cookie: failed to look up bot login for session_id")
             return
 
         if self.set_google_meet_sign_in_session_cookie_via_cdp(session_id):

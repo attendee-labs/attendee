@@ -501,8 +501,8 @@ class BotSsoViewsIntegrationTest(TransactionTestCase):
         driver.get.assert_called_once()
         self.assertTrue(any("WARNING" in line and "not found after navigating to the set cookie URL" in line for line in logs))
 
-    def test_sign_in_session_cookie_not_set_for_invalid_session(self):
-        driver, _ = self._set_sign_in_session_cookie("invalid-session-id")
+    def test_sign_in_session_cookie_not_set_without_session_id(self):
+        driver, _ = self._set_sign_in_session_cookie(None)
 
         driver.execute_cdp_cmd.assert_not_called()
         driver.get.assert_not_called()
