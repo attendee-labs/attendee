@@ -1193,7 +1193,6 @@ class GoogleMeetUIMethods:
             time.sleep(1)
 
     # The cookie identifies this bot's session when Google redirects the browser to GoogleMeetSignInView.
-    # Failures are logged rather than raised; the login then times out waiting for Google auth cookies.
     def set_google_meet_sign_in_session_cookie(self, session_id):
         if not session_id:
             logger.warning("Could not set Google Meet sign in session cookie: session_id is missing")
@@ -1224,16 +1223,10 @@ class GoogleMeetUIMethods:
     def set_google_meet_sign_in_session_cookie_via_navigation(self, session_id):
         google_meet_set_cookie_url = get_google_meet_set_cookie_url(session_id)
         logger.info(f"Navigating to Google Meet set cookie URL: {mask_url_query_param_values(google_meet_set_cookie_url)}")
-        try:
-            self.driver.get(google_meet_set_cookie_url)
-            cookie_is_present = self.google_meet_sign_in_session_cookie_is_present(session_id, google_meet_set_cookie_url)
-        except Exception:
-            logger.exception("Could not set Google Meet sign in session cookie via navigation")
-            return
+        self.driver.get(google_meet_set_cookie_url)
 
-        if not cookie_is_present:
-            logger.warning("Google Meet sign in session cookie was not found after navigating to the set cookie URL")
-            return
+        if not self.google_meet_sign_in_session_cookie_is_present(session_id, google_meet_set_cookie_url):
+            raise UiLoginAttemptFailedException("Google Meet sign in session cookie was not found after navigating to the set cookie URL", "set_google_meet_sign_in_session_cookie_via_navigation")
 
         logger.info("Set Google Meet sign in session cookie via navigation")
 

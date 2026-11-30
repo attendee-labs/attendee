@@ -19,6 +19,7 @@ from accounts.models import Organization
 from bots.bot_sso_utils import create_google_meet_sign_in_session
 from bots.google_meet_bot_adapter.google_meet_ui_methods import GoogleMeetUIMethods
 from bots.models import Bot, BotLogin, BotLoginGroup, BotLoginPlatform, Project
+from bots.web_bot_adapter.ui_methods import UiLoginAttemptFailedException
 
 
 def _generate_rsa_key_and_self_signed_cert():
@@ -415,8 +416,14 @@ class BotSsoViewsIntegrationTest(TransactionTestCase):
         sign_out_response = self.client.get(sign_out_url)
         self.assertEqual(sign_out_response.status_code, 200)
 
-    def _set_sign_in_session_cookie(self, session_id, cdp_stores_cookie=True, navigation_stores_cookie=True, set_cookie_raises=False):
-        """Runs set_google_meet_sign_in_session_cookie against a mock driver that simulates whether each method actually stores the cookie."""
+    def _set_sign_in_session_cookie(self, session_id, **mock_driver_kwargs):
+        ui_methods = self._ui_methods_with_mock_cookie_driver(session_id, **mock_driver_kwargs)
+        with self.assertLogs("bots.google_meet_bot_adapter.google_meet_ui_methods") as logs:
+            ui_methods.set_google_meet_sign_in_session_cookie(session_id)
+        return ui_methods.driver, logs.output
+
+    def _ui_methods_with_mock_cookie_driver(self, session_id, cdp_stores_cookie=True, navigation_stores_cookie=True, set_cookie_raises=False):
+        """Returns GoogleMeetUIMethods with a mock driver that simulates whether each method actually stores the cookie."""
         ui_methods = GoogleMeetUIMethods()
         ui_methods.driver = MagicMock()
         cookie_stored = [False]
@@ -436,9 +443,7 @@ class BotSsoViewsIntegrationTest(TransactionTestCase):
 
         ui_methods.driver.execute_cdp_cmd.side_effect = execute_cdp_cmd
         ui_methods.driver.get.side_effect = get
-        with self.assertLogs("bots.google_meet_bot_adapter.google_meet_ui_methods") as logs:
-            ui_methods.set_google_meet_sign_in_session_cookie(session_id)
-        return ui_methods.driver, logs.output
+        return ui_methods
 
     @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN=None, USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS=True)
     def test_cdp_sign_in_session_cookie_matches_set_cookie_view(self):
@@ -493,13 +498,24 @@ class BotSsoViewsIntegrationTest(TransactionTestCase):
         self.assertTrue(any("Set Google Meet sign in session cookie via navigation" in line for line in logs))
 
     @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN=None)
-    def test_sign_in_session_cookie_warns_when_both_methods_fail(self):
+    def test_sign_in_session_cookie_raises_when_both_methods_fail(self):
         session_id = create_google_meet_sign_in_session(self.bot, self.google_meet_bot_login)
+        ui_methods = self._ui_methods_with_mock_cookie_driver(session_id, cdp_stores_cookie=False, navigation_stores_cookie=False)
 
-        driver, logs = self._set_sign_in_session_cookie(session_id, cdp_stores_cookie=False, navigation_stores_cookie=False)
+        with self.assertRaises(UiLoginAttemptFailedException) as context:
+            ui_methods.set_google_meet_sign_in_session_cookie(session_id)
 
-        driver.get.assert_called_once()
-        self.assertTrue(any("WARNING" in line and "not found after navigating to the set cookie URL" in line for line in logs))
+        self.assertEqual(context.exception.step, "set_google_meet_sign_in_session_cookie_via_navigation")
+        ui_methods.driver.get.assert_called_once()
+
+    @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN=None)
+    def test_sign_in_session_cookie_raises_when_navigation_raises(self):
+        session_id = create_google_meet_sign_in_session(self.bot, self.google_meet_bot_login)
+        ui_methods = self._ui_methods_with_mock_cookie_driver(session_id, cdp_stores_cookie=False)
+        ui_methods.driver.get.side_effect = Exception("Navigation failed")
+
+        with self.assertRaisesMessage(Exception, "Navigation failed"):
+            ui_methods.set_google_meet_sign_in_session_cookie(session_id)
 
     def test_sign_in_session_cookie_not_set_without_session_id(self):
         driver, _ = self._set_sign_in_session_cookie(None)
