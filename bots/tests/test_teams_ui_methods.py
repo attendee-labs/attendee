@@ -24,6 +24,7 @@ class TestTeamsClickShowMoreButton(SimpleTestCase):
         self.ui_methods = TeamsUIMethods(self.driver, "https://teams.microsoft.com/meet/123", "Test Bot")
         self.ui_methods.automatic_leave_configuration = MagicMock(waiting_room_timeout_seconds=600)
         self.ui_methods.participants_info = {}
+        self.ui_methods.sent_bot_put_in_waiting_room_message = False
 
         # Stub out the checks that run while the show more button is not present
         for check in [
@@ -91,3 +92,14 @@ class TestTeamsClickShowMoreButton(SimpleTestCase):
         # The timer restarts at t=1.5, so the click happens at least 3 seconds after that
         self.assertGreaterEqual(self.clock.now - 1000.0, 4.5)
         self.assertLess(self.clock.now - 1000.0, 5.5)
+
+    @override_settings(TEAMS_ADMISSION_CONFIRMATION_SECONDS=3)
+    def test_clicks_immediately_when_bot_was_in_the_lobby(self):
+        self.ui_methods.sent_bot_put_in_waiting_room_message = True
+        self.set_button_presence([True])
+
+        self.ui_methods.click_show_more_button()
+
+        self.show_more_button.click.assert_called_once()
+        self.assertEqual(self.clock.now, 1000.0)
+        self.assertEqual(len(self.button_presence_samples), 1)

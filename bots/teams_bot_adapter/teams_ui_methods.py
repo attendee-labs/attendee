@@ -349,9 +349,10 @@ class TeamsUIMethods:
     def confirm_admission_with_show_more_button(self):
         # The show more button can appear before the bot is actually admitted. If TEAMS_ADMISSION_CONFIRMATION_SECONDS is set,
         # the button must stay present for that many consecutive seconds before we treat the bot as admitted.
+        # This is only done if the bot went straight into the meeting without being seen in the lobby.
         # Raises TimeoutException if the button is not there or disappears first, so the caller goes back to waiting for it.
         admission_confirmation_seconds = settings.TEAMS_ADMISSION_CONFIRMATION_SECONDS
-        if admission_confirmation_seconds <= 0:
+        if admission_confirmation_seconds <= 0 or self.sent_bot_put_in_waiting_room_message:
             return
 
         # Wait for the button the same way the caller does, so the caller's loop keeps its pace while the button isn't there yet
