@@ -2,14 +2,13 @@ import base64
 import html
 import json
 import logging
+import os
 import uuid
 import zlib
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlencode
 
 import redis
 from django.conf import settings
-from django.urls import reverse
 from lxml import etree
 from signxml import (
     CanonicalizationMethod,
@@ -25,12 +24,27 @@ from bots.models import Bot, BotLogin, BotLoginPlatform
 logger = logging.getLogger(__name__)
 
 
-def get_google_meet_set_cookie_url(session_id):
-    # Use build_internal_site_url so that if we have an internal site domain set, we use it.
-    base_url = build_internal_site_url(reverse("bot_sso:google_meet_set_cookie"))
-    query_params = urlencode({"session_id": session_id})
-    google_meet_set_cookie_url = f"{base_url}?{query_params}"
-    return google_meet_set_cookie_url
+GOOGLE_MEET_SIGN_IN_SESSION_COOKIE_NAME = "google_meet_sign_in_session_id"
+
+
+def use_secure_cookie_for_google_meet_sign_in_session():
+    return os.getenv("USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS", "true") == "true"
+
+
+def get_google_meet_sign_in_session_cookie_cdp_params(session_id):
+    """
+    Network.setCookie params equivalent to the cookie GoogleMeetSetCookieView sets:
+    a host-only, session-lifetime cookie on the internal site host with path "/".
+    """
+    return {
+        "name": GOOGLE_MEET_SIGN_IN_SESSION_COOKIE_NAME,
+        "value": session_id,
+        "url": build_internal_site_url("/"),
+        "path": "/",
+        "secure": use_secure_cookie_for_google_meet_sign_in_session(),
+        "httpOnly": True,
+        "sameSite": "Lax",
+    }
 
 
 def create_google_meet_sign_in_session(bot: Bot, google_meet_bot_login: BotLogin):

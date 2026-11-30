@@ -17,10 +17,9 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
-from bots.bot_sso_utils import get_google_meet_set_cookie_url
+from bots.bot_sso_utils import get_bot_login_for_google_meet_sign_in_session, get_google_meet_sign_in_session_cookie_cdp_params
 from bots.google_meet_bot_adapter.okta_authenticator import OktaAuthenticator, OktaSessionError
 from bots.models import RecordingViews
-from bots.utils import mask_url_query_param_values
 from bots.web_bot_adapter.ui_methods import UiCouldNotClickElementException, UiCouldNotJoinMeetingWaitingForHostException, UiCouldNotJoinMeetingWaitingRoomTimeoutException, UiCouldNotLocateElementException, UiLoginAttemptFailedException, UiLoginRequiredException, UiMeetingNotFoundException, UiRequestToJoinDeniedException, UiRetryableExpectedException
 
 from .mocap_manager import MocapManager
@@ -1192,6 +1191,30 @@ class GoogleMeetUIMethods:
                 raise OktaSessionError(f"Failed to establish Okta browser session. No 'sid' cookie after {timeout}s. Ensure {okta_domain} is a trusted origin in Okta Admin.")
             time.sleep(1)
 
+    # The cookie identifies this bot's session when Google redirects the browser to GoogleMeetSignInView.
+    # Failures are logged rather than raised; the login then times out waiting for Google auth cookies.
+    def set_google_meet_sign_in_session_cookie(self, session_id):
+        if not session_id:
+            logger.warning("Could not set Google Meet sign in session cookie: session_id is missing")
+            return
+
+        try:
+            if not get_bot_login_for_google_meet_sign_in_session(session_id):
+                logger.warning("Could not set Google Meet sign in session cookie: no bot login found for session_id")
+                return
+
+            cookie_params = get_google_meet_sign_in_session_cookie_cdp_params(session_id)
+            result = self.driver.execute_cdp_cmd("Network.setCookie", cookie_params)
+        except Exception:
+            logger.exception("Could not set Google Meet sign in session cookie")
+            return
+
+        if result and result.get("success") is False:
+            logger.warning(f"Could not set Google Meet sign in session cookie: Chrome rejected it. url: {cookie_params['url']}, secure: {cookie_params['secure']}")
+            return
+
+        logger.info(f"Set Google Meet sign in session cookie for {cookie_params['url']}")
+
     def login_to_google_meet_account(self):
         if settings.USE_OKTA_LOGIN_FOR_SIGNED_IN_GOOGLE_MEET_BOTS:
             try:
@@ -1203,9 +1226,7 @@ class GoogleMeetUIMethods:
         self.google_meet_bot_login_session = self.create_google_meet_bot_login_session_callback()
         logger.info("Logging in to Google Meet account")
         session_id = self.google_meet_bot_login_session.get("session_id")
-        google_meet_set_cookie_url = get_google_meet_set_cookie_url(session_id)
-        logger.info(f"Navigating to Google Meet set cookie URL: {mask_url_query_param_values(google_meet_set_cookie_url)}")
-        self.driver.get(google_meet_set_cookie_url)
+        self.set_google_meet_sign_in_session_cookie(session_id)
 
         # There's two ways you can login to Google. You can type in a specific email or you can go to this
         # special url for the whole domain

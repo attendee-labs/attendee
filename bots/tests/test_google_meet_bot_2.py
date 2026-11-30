@@ -1675,10 +1675,8 @@ class TestGoogleMeetBot2(TransactionTestCase):
     @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     @patch("bots.bot_controller.bot_controller.ScreenAndAudioRecorder.start_recording", return_value=None)
-    @patch("bots.bot_sso_utils.get_google_meet_set_cookie_url")
     def test_google_meet_signed_in_bot_with_only_if_required_mode(
         self,
-        mock_get_google_meet_set_cookie_url,
         mock_start_recording,
         MockFileUploader,
         MockChromeDriver,
@@ -1723,9 +1721,6 @@ class TestGoogleMeetBot2(TransactionTestCase):
             }
         }
         self.bot.save()
-
-        # Mock the set cookie URL
-        mock_get_google_meet_set_cookie_url.return_value = "https://example.com/set_cookie?session_id=test_session"
 
         # Configure the mock uploader
         mock_uploader = create_mock_file_uploader()
