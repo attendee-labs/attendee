@@ -1225,11 +1225,6 @@ class GoogleMeetUIMethods:
         logger.info(f"Navigating to Google Meet set cookie URL: {mask_url_query_param_values(google_meet_set_cookie_url)}")
         self.driver.get(google_meet_set_cookie_url)
 
-        if not self.google_meet_sign_in_session_cookie_is_present(session_id, google_meet_set_cookie_url):
-            raise UiLoginAttemptFailedException("Google Meet sign in session cookie was not found after navigating to the set cookie URL", "set_google_meet_sign_in_session_cookie_via_navigation")
-
-        logger.info("Set Google Meet sign in session cookie via navigation")
-
     # Network.getCookies only returns cookies Chrome would send to the url, so this also catches e.g. a Secure cookie on an http url.
     def google_meet_sign_in_session_cookie_is_present(self, session_id, url):
         cookies = self.driver.execute_cdp_cmd("Network.getCookies", {"urls": [url]}).get("cookies", [])
