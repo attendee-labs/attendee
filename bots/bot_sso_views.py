@@ -1,5 +1,6 @@
 import logging
 
+from django.conf import settings
 from django.http import HttpResponse, HttpResponseBadRequest
 from django.utils.decorators import method_decorator
 from django.views import View
@@ -10,7 +11,6 @@ from bots.bot_sso_utils import (
     _build_sign_in_saml_response,
     _html_auto_post_form,
     get_bot_login_for_google_meet_sign_in_session,
-    use_secure_cookie_for_google_meet_sign_in_session,
 )
 
 logger = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ class GoogleMeetSetCookieView(View):
         response.set_cookie(
             GOOGLE_MEET_SIGN_IN_SESSION_COOKIE_NAME,
             session_id,
-            secure=use_secure_cookie_for_google_meet_sign_in_session(),
+            secure=settings.USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS,
             httponly=True,
             samesite="Lax",
         )

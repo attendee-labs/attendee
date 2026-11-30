@@ -4,7 +4,7 @@ import uuid
 import xml.etree.ElementTree as ET
 import zlib
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import redis
 from cryptography import x509
@@ -154,7 +154,7 @@ class BotSsoViewsIntegrationTest(TransactionTestCase):
         if keys:
             redis_client.delete(*keys)
 
-    @patch.dict(os.environ, {"USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS": "false"})
+    @override_settings(USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS=False)
     def test_set_cookie_view_with_valid_session_when_secure_cookie_env_var_disabled(self):
         """When USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS=false, the cookie must
         not be Secure so the in-cluster HTTP sign-in flow can use it."""
@@ -177,7 +177,7 @@ class BotSsoViewsIntegrationTest(TransactionTestCase):
         self.assertTrue(cookie["httponly"])
         self.assertEqual(cookie["samesite"], "Lax")
 
-    @patch.dict(os.environ, {"USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS": "true"})
+    @override_settings(USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS=True)
     def test_set_cookie_view_with_valid_session_when_secure_cookie_env_var_enabled(self):
         """When USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS=true, the cookie keeps
         the Secure flag."""
@@ -440,8 +440,7 @@ class BotSsoViewsIntegrationTest(TransactionTestCase):
             ui_methods.set_google_meet_sign_in_session_cookie(session_id)
         return ui_methods.driver, logs.output
 
-    @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN=None)
-    @patch.dict(os.environ, {"USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS": "true"})
+    @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN=None, USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS=True)
     def test_cdp_sign_in_session_cookie_matches_set_cookie_view(self):
         session_id = create_google_meet_sign_in_session(self.bot, self.google_meet_bot_login)
 
@@ -464,8 +463,7 @@ class BotSsoViewsIntegrationTest(TransactionTestCase):
         driver.get.assert_not_called()
         self.assertTrue(any("Set Google Meet sign in session cookie via CDP" in line for line in logs))
 
-    @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN="attendee-app.ai.svc.cluster.local:8000")
-    @patch.dict(os.environ, {"USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS": "false"})
+    @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN="attendee-app.ai.svc.cluster.local:8000", USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS=False)
     def test_cdp_sign_in_session_cookie_uses_internal_site_domain(self):
         session_id = create_google_meet_sign_in_session(self.bot, self.google_meet_bot_login)
 

@@ -2,7 +2,6 @@ import base64
 import html
 import json
 import logging
-import os
 import uuid
 import zlib
 from datetime import datetime, timedelta, timezone
@@ -29,10 +28,6 @@ logger = logging.getLogger(__name__)
 GOOGLE_MEET_SIGN_IN_SESSION_COOKIE_NAME = "google_meet_sign_in_session_id"
 
 
-def use_secure_cookie_for_google_meet_sign_in_session():
-    return os.getenv("USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS", "true") == "true"
-
-
 def get_google_meet_set_cookie_url(session_id):
     # Use build_internal_site_url so that if we have an internal site domain set, we use it.
     base_url = build_internal_site_url(reverse("bot_sso:google_meet_set_cookie"))
@@ -51,7 +46,7 @@ def get_google_meet_sign_in_session_cookie_cdp_params(session_id):
         "value": session_id,
         "url": build_internal_site_url("/"),
         "path": "/",
-        "secure": use_secure_cookie_for_google_meet_sign_in_session(),
+        "secure": settings.USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS,
         "httpOnly": True,
         "sameSite": "Lax",
     }
