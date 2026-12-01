@@ -3716,28 +3716,34 @@ window.botOutputManager = botOutputManager;
     let cachedApolloClient = null;
 
     const isApolloClient = (c) => c && typeof c.mutate === "function" && c.cache && c.link;
+    const clientFromProps = (p) => (isApolloClient(p?.client) ? p.client : isApolloClient(p?.value?.client) ? p.value.client : null);
+    const getFiber = (el) => {
+        const key = el && Object.keys(el).find((k) => k.startsWith("__reactFiber$"));
+        return key ? el[key] : null;
+    };
+
+    function nearestApolloClient(el) {
+        for (let f = getFiber(el); f; f = f.return) {
+            const client = clientFromProps(f.memoizedProps);
+            if (client) return client;
+        }
+        return null;
+    }
 
     // Walk up the React fiber tree to find <ApolloProvider client=...>.
+    // Signed-in meetings have more than one client, so prefer the one the chat panel itself uses.
     function findApolloClient() {
-        if (isApolloClient(cachedApolloClient)) return cachedApolloClient;
-        // Only set if devtools are enabled
-        if (isApolloClient(window.__APOLLO_CLIENT__)) {
-            cachedApolloClient = window.__APOLLO_CLIENT__;
+        const chatInputClient = nearestApolloClient(document.querySelector('[aria-label="Type a message"], [placeholder="Type a message"]'));
+        if (chatInputClient) {
+            cachedApolloClient = chatInputClient;
             return cachedApolloClient;
         }
+        if (isApolloClient(cachedApolloClient)) return cachedApolloClient;
         for (const el of document.querySelectorAll("body *")) {
-            const key = Object.keys(el).find((k) => k.startsWith("__reactFiber$"));
-            if (!key) continue;
-            for (let f = el[key]; f; f = f.return) {
-                const p = f.memoizedProps;
-                if (isApolloClient(p?.client)) {
-                    cachedApolloClient = p.client;
-                    return cachedApolloClient;
-                }
-                if (isApolloClient(p?.value?.client)) {
-                    cachedApolloClient = p.value.client;
-                    return cachedApolloClient;
-                }
+            const client = nearestApolloClient(el);
+            if (client) {
+                cachedApolloClient = client;
+                return cachedApolloClient;
             }
         }
         return null;
