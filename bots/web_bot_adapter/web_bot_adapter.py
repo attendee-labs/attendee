@@ -25,6 +25,7 @@ from websockets.sync.server import serve
 from bots.automatic_leave_configuration import AutomaticLeaveConfiguration
 from bots.automatic_leave_utils import participant_is_another_bot, silence_detection_should_activate
 from bots.bot_adapter import BotAdapter
+from bots.media_capture_health_signals import MediaCaptureHealthSignal, MediaCaptureHealthSignalDebouncer
 from bots.models import ParticipantEventTypes, RecordingViews
 from bots.per_participant_realtime_video_configuration import PerParticipantRealtimeVideoConfiguration
 from bots.room_sync_source_participant_configuration import RoomSyncSourceParticipantConfiguration
@@ -60,11 +61,13 @@ class WebBotAdapter(BotAdapter):
         should_create_debug_recording: bool,
         start_recording_screen_callback,
         stop_recording_screen_callback,
+        bot_media_device_state_changed_by_other_participant_callback,
         video_frame_size: tuple[int, int],
         record_chat_messages_when_paused: bool,
         disable_incoming_video: bool,
         record_participant_speech_start_stop_events: bool,
         room_sync_source_participant_configuration: RoomSyncSourceParticipantConfiguration | None,
+        media_capture_health_signal_callback,
     ):
         self.display_name = display_name
         self.send_message_callback = send_message_callback
@@ -76,7 +79,10 @@ class WebBotAdapter(BotAdapter):
         self.add_encoded_mp4_chunk_callback = add_encoded_mp4_chunk_callback
         self.upsert_caption_callback = upsert_caption_callback
         self.upsert_chat_message_callback = upsert_chat_message_callback
+        self.bot_media_device_state_changed_by_other_participant_callback = bot_media_device_state_changed_by_other_participant_callback
         self.add_participant_event_callback = add_participant_event_callback
+        self.media_capture_health_signal_callback = media_capture_health_signal_callback
+        self.media_capture_health_signal_debouncer = MediaCaptureHealthSignalDebouncer(interval_seconds=180)
         self.start_recording_screen_callback = start_recording_screen_callback
         self.stop_recording_screen_callback = stop_recording_screen_callback
         self.recording_view = recording_view
@@ -319,6 +325,7 @@ class WebBotAdapter(BotAdapter):
             audio_data = (audio_data * 32768.0).astype(np.int16)
 
             self.add_audio_chunk_callback(participant_id, datetime.datetime.utcnow(), audio_data.tobytes())
+            self.send_media_capture_health_signal(MediaCaptureHealthSignal.PER_PARTICIPANT_AUDIO)
 
     def process_per_participant_video_frame(self, message):
         if self.recording_paused:
@@ -406,6 +413,21 @@ class WebBotAdapter(BotAdapter):
         self.last_audio_message_processed_time = time.time()
         self.upsert_caption_callback(json_data["caption"])
 
+    def send_media_capture_health_signal(self, signal: MediaCaptureHealthSignal):
+        if not self.media_capture_health_signal_callback:
+            return
+
+        if not self.media_capture_health_signal_debouncer.should_emit(signal, time.time()):
+            return
+
+        self.media_capture_health_signal_callback(signal)
+
+    def handle_caption_activity(self):
+        if self.recording_paused:
+            return
+
+        self.send_media_capture_health_signal(MediaCaptureHealthSignal.CAPTION_ACTIVITY)
+
     def handle_participant_speech_start_stop_event(self, json_data):
         self.add_participant_event_callback({"participant_uuid": json_data["participantId"], "event_type": ParticipantEventTypes.SPEECH_START if json_data["isSpeechStart"] else ParticipantEventTypes.SPEECH_STOP, "event_data": {}, "timestamp_ms": int(json_data["timestamp"])})
 
@@ -419,6 +441,16 @@ class WebBotAdapter(BotAdapter):
         self.lazily_insert_participant_for_chat_message(json_data)
 
         self.upsert_chat_message_callback(json_data)
+
+    def handle_per_participant_video_snapshot_result(self, json_data):
+        # Overridden by adapters that support per participant video snapshots
+        logger.warning("Received per participant video snapshot result for request %s, but this adapter does not support snapshots", json_data.get("requestId"))
+
+    def handle_bot_media_device_state_changed_by_other_participant(self, json_data):
+        if not self.bot_media_device_state_changed_by_other_participant_callback:
+            return
+
+        self.bot_media_device_state_changed_by_other_participant_callback(json_data)
 
     def mask_transcript_if_required(self, json_data):
         if not settings.MASK_TRANSCRIPT_IN_LOGS:
@@ -460,6 +492,9 @@ class WebBotAdapter(BotAdapter):
                     if json_data_is_dict:
                         if json_data.get("type") == "CaptionUpdate":
                             logger.info("Received JSON message: %s", self.mask_transcript_if_required(json_data))
+                        elif json_data.get("type") == "PerParticipantVideoSnapshotResult":
+                            # Don't log the frames themselves
+                            logger.info("Received JSON message: PerParticipantVideoSnapshotResult for request %s with %s frames", json_data.get("requestId"), len(json_data.get("frames") or []))
                         else:
                             logger.info("Received JSON message: %s", json_data)
 
@@ -470,8 +505,17 @@ class WebBotAdapter(BotAdapter):
                         elif json_data.get("type") == "CaptionUpdate":
                             self.handle_caption_update(json_data)
 
+                        elif json_data.get("type") == "CaptionActivity":
+                            self.handle_caption_activity()
+
                         elif json_data.get("type") == "ChatMessage":
                             self.handle_chat_message(json_data)
+
+                        elif json_data.get("type") == "PerParticipantVideoSnapshotResult":
+                            self.handle_per_participant_video_snapshot_result(json_data)
+
+                        elif json_data.get("type") == "BotMediaDeviceStateChangedByOtherParticipant":
+                            self.handle_bot_media_device_state_changed_by_other_participant(json_data)
 
                         elif json_data.get("type") == "ParticipantSpeechStartStopEvent":
                             self.handle_participant_speech_start_stop_event(json_data)
@@ -524,7 +568,7 @@ class WebBotAdapter(BotAdapter):
                                 self.after_bot_recording_permission_denied()
 
                         elif json_data.get("type") == "ClosedCaptionStatusChange":
-                            if json_data.get("change") == "save_caption_not_allowed":
+                            if json_data.get("change") in ("save_caption_not_allowed", "could_not_enable_closed_captions"):
                                 self.could_not_enable_closed_captions()
 
                 elif message_type == 2:  # VIDEO
@@ -831,6 +875,7 @@ class WebBotAdapter(BotAdapter):
         options.add_argument("--disable-application-cache")
         options.add_argument("--disable-dev-shm-usage")
         options.add_argument("--disable-blink-features=AutomationControlled")
+        options.add_argument("--disable-features=LocalNetworkAccessChecks")
         options.add_experimental_option("excludeSwitches", ["enable-automation"])
 
         if os.getenv("ENABLE_CHROME_SANDBOX", "false").lower() != "true":
@@ -869,7 +914,7 @@ class WebBotAdapter(BotAdapter):
         self.start_domain_allow_list_listener()
         logger.info(f"web driver server initialized at port {self.driver.service.port}")
 
-        initial_data_code = f"window.initialData = {{websocketPort: {self.websocket_port}, videoFrameWidth: {self.video_frame_size[0]}, videoFrameHeight: {self.video_frame_size[1]}, botName: {json.dumps(self.display_name)}, addClickRipple: {'true' if self.should_create_debug_recording else 'false'}, recordingView: '{self.recording_view}', sendMixedAudio: {'true' if self.add_mixed_audio_chunk_callback else 'false'}, sendPerParticipantAudio: {'true' if self.add_audio_chunk_callback else 'false'}, perParticipantRealtimeVideoConfiguration: {json.dumps(self.per_participant_realtime_video_configuration.to_dict())}, roomSyncSourceParticipantConfiguration: {json.dumps(self.room_sync_source_participant_configuration.to_dict()) if self.room_sync_source_participant_configuration else 'null'}, sendPerParticipantVideo: {'true' if self.add_per_participant_video_frame_callback else 'false'}, collectCaptions: {'true' if self.upsert_caption_callback else 'false'}, recordParticipantSpeechStartStopEvents: {'true' if self.record_participant_speech_start_stop_events else 'false'}}}"
+        initial_data_code = f"window.initialData = {{websocketPort: {self.websocket_port}, videoFrameWidth: {self.video_frame_size[0]}, videoFrameHeight: {self.video_frame_size[1]}, botName: {json.dumps(self.display_name)}, addClickRipple: {'true' if self.should_create_debug_recording else 'false'}, recordingView: '{self.recording_view}', sendMixedAudio: {'true' if self.add_mixed_audio_chunk_callback else 'false'}, sendPerParticipantAudio: {'true' if self.add_audio_chunk_callback else 'false'}, perParticipantRealtimeVideoConfiguration: {json.dumps(self.per_participant_realtime_video_configuration.to_dict())}, roomSyncSourceParticipantConfiguration: {json.dumps(self.room_sync_source_participant_configuration.to_dict()) if self.room_sync_source_participant_configuration else 'null'}, sendPerParticipantVideo: {'true' if self.add_per_participant_video_frame_callback else 'false'}, collectCaptions: {'true' if self.upsert_caption_callback else 'false'}, sendCaptionActivity: {'true' if self.media_capture_health_signal_callback else 'false'}, recordParticipantSpeechStartStopEvents: {'true' if self.record_participant_speech_start_stop_events else 'false'}}}"
 
         # Get directory of current file
         current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -1467,8 +1512,11 @@ class WebBotAdapter(BotAdapter):
         # Call the JavaScript function to enqueue the PCM chunk
         self.driver.execute_script("window.botOutputManager.playPCMAudio(arguments[0], arguments[1]);", audio_data, sample_rate)
 
-    def send_chat_message(self, text, to_user_uuid):
+    def send_chat_message(self, text, to_user_uuid, thread_id=None):
         logger.info("send_chat_message not supported in web bots")
+
+    def send_chat_message_reaction(self, message_uuid, emoji, action):
+        logger.info("send_chat_message_reaction not supported in this bot")
 
     # Sub-classes can override this to add class-specific initial data code
     def subclass_specific_initial_data_code(self):

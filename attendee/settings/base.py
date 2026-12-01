@@ -189,6 +189,9 @@ CELERY_TASK_ROUTES = {
     "bots.tasks.process_utterance_group_for_async_transcription_task.process_utterance_group_for_async_transcription": {
         "queue": os.getenv("PROCESS_UTTERANCE_CELERY_QUEUE", "celery"),
     },
+    "bots.tasks.process_utterance_group_for_async_transcription_upon_third_party_job_termination_task.process_utterance_group_for_async_transcription_upon_third_party_job_termination": {
+        "queue": os.getenv("PROCESS_UTTERANCE_CELERY_QUEUE", "celery"),
+    },
     "bots.tasks.process_async_transcription_task.process_async_transcription": {
         "queue": os.getenv("PROCESS_ASYNC_TRANSCRIPTION_CELERY_QUEUE", "celery"),
     },
@@ -383,6 +386,7 @@ SITE_DOMAIN = os.getenv("SITE_DOMAIN", "app.attendee.dev")
 INTERNAL_SITE_DOMAIN = os.getenv("INTERNAL_SITE_DOMAIN")
 USE_OKTA_LOGIN_FOR_SIGNED_IN_GOOGLE_MEET_BOTS = os.getenv("USE_OKTA_LOGIN_FOR_SIGNED_IN_GOOGLE_MEET_BOTS", "false") == "true"
 OKTA_BOT_LOGIN_DOMAIN = os.getenv("OKTA_BOT_LOGIN_DOMAIN")
+USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS = os.getenv("USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS", "true") == "true"
 MASK_TRANSCRIPT_IN_LOGS = os.getenv("MASK_TRANSCRIPT_IN_LOGS", "false") == "true"
 ENFORCE_DOMAIN_ALLOWLIST_IN_CHROME = os.getenv("ENFORCE_DOMAIN_ALLOWLIST_IN_CHROME", "false") == "true"
 MONITOR_DOMAIN_ALLOWLIST_IN_CHROME = ENFORCE_DOMAIN_ALLOWLIST_IN_CHROME or (os.getenv("MONITOR_DOMAIN_ALLOWLIST_IN_CHROME", "false") == "true")
@@ -392,6 +396,7 @@ GLOBAL_WEBHOOK_DELIVERIES_PER_SECOND_RATE_LIMIT = int(os.getenv("GLOBAL_WEBHOOK_
 LOG_BOT_STATE_CHANGES = os.getenv("LOG_BOT_STATE_CHANGES", "false") == "true"
 LAUNCH_ADHOC_BOTS_ASYNC = os.getenv("LAUNCH_ADHOC_BOTS_ASYNC", "false") == "true"
 SHOW_TEAMS_BOT_IDENTIFICATION_CREDENTIALS = os.getenv("SHOW_TEAMS_BOT_IDENTIFICATION_CREDENTIALS", "false") == "true"
+TEAMS_ADMISSION_CONFIRMATION_SECONDS = int(os.getenv("TEAMS_ADMISSION_CONFIRMATION_SECONDS", 0))
 GOOGLE_MEET_MOCAP_SPEED_FACTOR = float(os.getenv("GOOGLE_MEET_MOCAP_SPEED_FACTOR", 1.0))
 WEBEX_INTEGRATION_CLIENT_ID = os.getenv("WEBEX_INTEGRATION_CLIENT_ID")
 WEBEX_INTEGRATION_CLIENT_SECRET = os.getenv("WEBEX_INTEGRATION_CLIENT_SECRET")

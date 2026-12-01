@@ -17,7 +17,7 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
-from bots.bot_sso_utils import get_google_meet_set_cookie_url
+from bots.bot_sso_utils import GOOGLE_MEET_SIGN_IN_SESSION_COOKIE_NAME, get_google_meet_set_cookie_url, get_google_meet_sign_in_session_cookie_cdp_params
 from bots.google_meet_bot_adapter.okta_authenticator import OktaAuthenticator, OktaSessionError
 from bots.models import RecordingViews
 from bots.utils import mask_url_query_param_values
@@ -121,6 +121,9 @@ class GoogleMeetUIMethods:
             logger.info("Clicking others_may_see_your_meeting_differently_button")
             self.click_element_forcefully(others_may_see_your_meeting_differently_button, step)
 
+    def find_blocked_element(self):
+        return self.find_element_by_selector(By.XPATH, '//*[contains(text(), "You can\'t join this video call") or contains(text(), "There is a problem connecting to this video call")]')
+
     # Some meetings show a "Continue as guest" / "Sign in with Google" screen before the name input
     def look_for_continue_as_guest_button(self, step):
         continue_as_guest_button = self.find_element_by_selector(By.XPATH, '//button[contains(., "Continue as guest")] | //div[@role="button"][contains(., "Continue as guest")]')
@@ -142,7 +145,7 @@ class GoogleMeetUIMethods:
         self.continue_as_guest_button_last_clicked_at = time.time()
 
     def look_for_blocked_element(self, step):
-        cannot_join_element = self.find_element_by_selector(By.XPATH, '//*[contains(text(), "You can\'t join this video call") or contains(text(), "There is a problem connecting to this video call")]')
+        cannot_join_element = self.find_blocked_element()
         if cannot_join_element:
             # This means google is blocking us for whatever reason, but we can retry
             element_text = cannot_join_element.text
@@ -549,6 +552,13 @@ class GoogleMeetUIMethods:
                     name_input.send_keys(self.display_name)
                 return
             except TimeoutException as e:
+                last_check_timed_out = attempt_to_look_for_name_input_index == num_attempts_to_look_for_name_input - 1
+
+                if not self.google_meet_bot_login_session and not last_check_timed_out and self.find_blocked_element():
+                    logger.warning("Google is blocking us at the name input step and the bot is not signed in. Reloading the meeting URL.")
+                    self.driver.get(self.meeting_url)
+                    continue
+
                 self.look_for_blocked_element("name_input")
                 self.look_for_login_required_element("name_input")
                 self.look_for_continue_as_guest_button("name_input")
@@ -558,7 +568,6 @@ class GoogleMeetUIMethods:
                     logger.info("This is a signed in bot and name input is not present but the join now button is present. Assuming name input is not present because we don't need to fill it out, so returning.")
                     return
 
-                last_check_timed_out = attempt_to_look_for_name_input_index == num_attempts_to_look_for_name_input - 1
                 if last_check_timed_out:
                     logger.warning("Could not find name input. Timed out. Raising UiCouldNotLocateElementException")
                     raise UiCouldNotLocateElementException("Could not find name input. Timed out.", "name_input", e)
@@ -582,10 +591,23 @@ class GoogleMeetUIMethods:
             logger.info("Captions and translation button is already pressed, captions are already enabled")
             return
         logger.info("Found 'Captions and translation' variant of captions button. Pressing 'c' to enable captions...")
-        ActionChains(self.driver).send_keys("c").perform()
-        logger.info("Waiting for captions to be enabled...")
-        WebDriverWait(self.driver, 5).until(EC.presence_of_element_located((By.CSS_SELECTOR, 'button[aria-label="Captions and translation"][aria-pressed="true"]')))
-        logger.info("Confirmed captions were enabled")
+        self.ensure_x11_input()
+        num_attempts = 2
+        wait_seconds_per_attempt = 15
+        for attempt_index in range(num_attempts):
+            logger.info(f"Pressing 'c' to enable captions (attempt {attempt_index + 1} of {num_attempts})...")
+            self.x11_input.key_press("c")
+            self.x11_input.key_release("c")
+            logger.info("Waiting for captions to be enabled...")
+            try:
+                WebDriverWait(self.driver, wait_seconds_per_attempt).until(EC.presence_of_element_located((By.CSS_SELECTOR, 'button[aria-label="Captions and translation"][aria-pressed="true"]')))
+                logger.info("Confirmed captions were enabled")
+                return
+            except TimeoutException as e:
+                if attempt_index == num_attempts - 1:
+                    logger.warning(f"Captions were not enabled within {wait_seconds_per_attempt} seconds after pressing 'c' {num_attempts} times. Raising UiCouldNotLocateElementException")
+                    raise UiCouldNotLocateElementException(f"Captions were not enabled after pressing 'c' {num_attempts} times.", "enable_captions_via_keyboard_shortcut", e)
+                logger.warning(f"Captions were not enabled within {wait_seconds_per_attempt} seconds after pressing 'c'. Trying again...")
 
     def click_captions_button(self):
         num_attempts_to_look_for_captions_button = self.automatic_leave_configuration.waiting_room_timeout_seconds * 2
@@ -616,7 +638,6 @@ class GoogleMeetUIMethods:
                 self.click_this_meeting_is_being_recorded_join_now_button("click_captions_button")
                 self.click_others_may_see_your_meeting_differently_button("click_captions_button")
                 self.check_if_in_waiting_room("click_captions_button")
-                self.look_for_incoming_video_is_disabled_element()
                 self.check_if_waiting_room_timeout_exceeded(waiting_room_timeout_started_at, "click_captions_button")
 
                 last_check_timed_out = attempt_to_look_for_captions_button_index == num_attempts_to_look_for_captions_button - 1
@@ -720,19 +741,31 @@ class GoogleMeetUIMethods:
         logger.info("Clicking the close button")
         self.click_element(close_button, "close_button")
 
-    def look_for_incoming_video_is_disabled_element(self):
-        if not self.disable_incoming_video or self.confirmed_incoming_video_is_disabled:
+    def start_incoming_video_disabled_notice_watcher(self):
+        if not self.disable_incoming_video:
             return
-        incoming_video_is_set_to_audio_only_element = self.find_element_by_selector(By.XPATH, '//*[contains(text(), "Incoming video is set to audio only")]')
-        if incoming_video_is_set_to_audio_only_element:
-            logger.info("Confirmed incoming video is disabled")
-            self.confirmed_incoming_video_is_disabled = True
+        self.driver.execute_script("window.incomingVideoDisabledNoticeWatcher?.start();")
+
+    def stop_incoming_video_disabled_notice_watcher(self):
+        self.driver.execute_script("window.incomingVideoDisabledNoticeWatcher?.stop();")
+
+    def incoming_video_disabled_notice_was_found(self):
+        num_attempts = 7
+        poll_interval_seconds = 0.5
+        for attempt in range(num_attempts):
+            if self.driver.execute_script("return window.incomingVideoDisabledNoticeWatcher?.foundNotice() ?? false;") is True:
+                return True
+            if attempt < num_attempts - 1:
+                time.sleep(poll_interval_seconds)
+        return False
 
     def disable_incoming_video_in_ui(self):
         # First check if incoming video is already disabled. This is what we expect because
         # we are disabling it via setting localstorage.
-        self.look_for_incoming_video_is_disabled_element()
-        if self.confirmed_incoming_video_is_disabled:
+        notice_found = self.incoming_video_disabled_notice_was_found()
+        self.stop_incoming_video_disabled_notice_watcher()
+
+        if notice_found:
             logger.info("No need to disable incoming video via the UI. It is already disabled.")
             return
 
@@ -1159,6 +1192,44 @@ class GoogleMeetUIMethods:
                 raise OktaSessionError(f"Failed to establish Okta browser session. No 'sid' cookie after {timeout}s. Ensure {okta_domain} is a trusted origin in Okta Admin.")
             time.sleep(1)
 
+    # The cookie identifies this bot's session when Google redirects the browser to GoogleMeetSignInView.
+    def set_google_meet_sign_in_session_cookie(self, session_id):
+        if not session_id:
+            logger.warning("Could not set Google Meet sign in session cookie: session_id is missing")
+            return
+
+        if self.set_google_meet_sign_in_session_cookie_via_cdp(session_id):
+            return
+
+        logger.warning("Falling back to navigating to the Google Meet set cookie URL")
+        self.set_google_meet_sign_in_session_cookie_via_navigation(session_id)
+
+    def set_google_meet_sign_in_session_cookie_via_cdp(self, session_id):
+        cookie_params = get_google_meet_sign_in_session_cookie_cdp_params(session_id)
+        try:
+            self.driver.execute_cdp_cmd("Network.setCookie", cookie_params)
+            cookie_is_present = self.google_meet_sign_in_session_cookie_is_present(session_id, cookie_params["url"])
+        except Exception:
+            logger.exception("Could not set Google Meet sign in session cookie via CDP")
+            return False
+
+        if not cookie_is_present:
+            logger.warning(f"Google Meet sign in session cookie was not found after setting it via CDP. url: {cookie_params['url']}, secure: {cookie_params['secure']}")
+            return False
+
+        logger.info(f"Set Google Meet sign in session cookie via CDP for {cookie_params['url']}")
+        return True
+
+    def set_google_meet_sign_in_session_cookie_via_navigation(self, session_id):
+        google_meet_set_cookie_url = get_google_meet_set_cookie_url(session_id)
+        logger.info(f"Navigating to Google Meet set cookie URL: {mask_url_query_param_values(google_meet_set_cookie_url)}")
+        self.driver.get(google_meet_set_cookie_url)
+
+    # Network.getCookies only returns cookies Chrome would send to the url, so this also catches e.g. a Secure cookie on an http url.
+    def google_meet_sign_in_session_cookie_is_present(self, session_id, url):
+        cookies = self.driver.execute_cdp_cmd("Network.getCookies", {"urls": [url]}).get("cookies", [])
+        return any(c.get("name") == GOOGLE_MEET_SIGN_IN_SESSION_COOKIE_NAME and c.get("value") == session_id for c in cookies)
+
     def login_to_google_meet_account(self):
         if settings.USE_OKTA_LOGIN_FOR_SIGNED_IN_GOOGLE_MEET_BOTS:
             try:
@@ -1170,9 +1241,7 @@ class GoogleMeetUIMethods:
         self.google_meet_bot_login_session = self.create_google_meet_bot_login_session_callback()
         logger.info("Logging in to Google Meet account")
         session_id = self.google_meet_bot_login_session.get("session_id")
-        google_meet_set_cookie_url = get_google_meet_set_cookie_url(session_id)
-        logger.info(f"Navigating to Google Meet set cookie URL: {mask_url_query_param_values(google_meet_set_cookie_url)}")
-        self.driver.get(google_meet_set_cookie_url)
+        self.set_google_meet_sign_in_session_cookie(session_id)
 
         # There's two ways you can login to Google. You can type in a specific email or you can go to this
         # special url for the whole domain
@@ -1227,8 +1296,6 @@ class GoogleMeetUIMethods:
 
     # returns nothing if succeeded, raises an exception if failed
     def attempt_to_join_meeting(self):
-        self.confirmed_incoming_video_is_disabled = False
-
         if self.google_meet_bot_login_is_available and self.google_meet_bot_login_should_be_used:
             self.login_to_google_meet_account_with_retries()
 
@@ -1260,6 +1327,8 @@ class GoogleMeetUIMethods:
 
         self.verify_expected_audio_configuration()
 
+        self.start_incoming_video_disabled_notice_watcher()
+
         logger.info("Waiting for the 'Ask to join' or 'Join now' button...")
         join_button = self.locate_element(
             step="join_button",
@@ -1268,7 +1337,7 @@ class GoogleMeetUIMethods:
         )
         logger.info("Clicking the join button...")
         if self.ui_interaction_mode == "humanized":
-            self.humanized_navigate_to_and_click_element(join_button)
+            self.humanized_navigate_to_and_click_element(join_button, fallback_to_forceful_click_for_zero_size_element=True)
         else:
             self.click_element_with_fallback_to_forceful_click(join_button, "join_button")
 
