@@ -37,13 +37,17 @@ def shutting_down_handler(sig, how, exitcode, **kwargs):
     kill_child_processes()
 
 
-# Only connect the handler when bots run in-process. Celery's response to SIGTERM is a
-# warm shutdown: stop consuming and let in-flight tasks finish before exiting. This
-# handler fires at the start of that warm shutdown and SIGTERMs every prefork child,
-# so busy children die with WorkerLostError and their tasks are abandoned (and, with
-# acks_late, requeued and re-run elsewhere). With the kubernetes and
-# docker-compose-multi-host launch methods, run_bot never executes in the worker, so
-# there are no bot subprocesses to clean up and the warm shutdown should be honoured
-# so the pod's termination grace period is actually used.
-if settings.BOTS_RUN_IN_CELERY_WORKER:
+# Celery's response to SIGTERM is a warm shutdown: stop consuming and let in-flight
+# tasks finish before exiting. This handler fires at the start of that warm shutdown
+# and SIGTERMs every prefork child, so busy children die with WorkerLostError and their
+# tasks are abandoned (and, with acks_late, requeued and re-run elsewhere). With the
+# kubernetes and docker-compose-multi-host launch methods, run_bot never executes in the
+# worker, so there are no bot subprocesses to clean up and the warm shutdown can be
+# honoured so the pod's termination grace period is actually used. This is opt-in via
+# ENABLE_CELERY_WORKER_WARM_SHUTDOWN; by default the handler is always connected.
+def should_kill_child_processes_on_worker_shutdown():
+    return settings.BOTS_RUN_IN_CELERY_WORKER or not settings.ENABLE_CELERY_WORKER_WARM_SHUTDOWN
+
+
+if should_kill_child_processes_on_worker_shutdown():
     worker_shutting_down.connect(shutting_down_handler)

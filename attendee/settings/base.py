@@ -219,6 +219,10 @@ if BOTS_RUN_IN_CELERY_WORKER:
     # Needed because latest Zoom SDK has segfault issue unless we recreate the process after each bot.
     CELERY_WORKER_MAX_TASKS_PER_CHILD = 1
 
+# Opt-in. When enabled and bots do not run in the Celery worker, the worker no longer SIGTERMs its whole
+# process group on shutdown, so Celery's warm shutdown can let in-flight tasks finish. See bots/tasks/run_bot_task.py.
+ENABLE_CELERY_WORKER_WARM_SHUTDOWN = os.getenv("ENABLE_CELERY_WORKER_WARM_SHUTDOWN", "false") == "true"
+
 IS_A_BOT_POD = os.getenv("IS_A_BOT_POD", "false") == "true"
 
 if IS_A_BOT_POD and os.getenv("CONSERVE_BOT_POD_REDIS_CONNECTIONS", "false") == "true":
