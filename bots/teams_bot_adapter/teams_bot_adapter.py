@@ -123,7 +123,12 @@ class TeamsBotAdapter(WebBotAdapter, TeamsUIMethods):
             self.deliver_chat_message_via_keys(chatInput, text)
 
     def deliver_chat_message_programmatically(self, text, text_contains_html):
-        content = text if text_contains_html else html.escape(text, quote=False)
+        if text_contains_html:
+            content = text
+        else:
+            content = html.escape(text, quote=False).replace("\t", "    ")
+            # Leading spaces and all but the first space in a run would collapse when rendered as HTML
+            content = re.sub(r"^ |(?<= ) ", "&nbsp;", content, flags=re.MULTILINE)
         content = content.replace("\n", "<br>")
         try:
             result = self.driver.execute_async_script(
