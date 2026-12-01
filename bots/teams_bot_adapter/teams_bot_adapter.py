@@ -106,6 +106,7 @@ class TeamsBotAdapter(WebBotAdapter, TeamsUIMethods):
 
         if settings.TEAMS_SEND_CHAT_MESSAGES_PROGRAMMATICALLY:
             if self.deliver_chat_message_programmatically(text, text_contains_html):
+                logger.info(f"Chat message sent programmatically.")
                 return
             logger.warning("Failed to send chat message programmatically. Falling back to the UI.")
 
