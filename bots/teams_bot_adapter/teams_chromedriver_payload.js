@@ -3780,9 +3780,9 @@ window.botOutputManager = botOutputManager;
         }],
     };
 
-    // Teams' clientMessageId generator returns a 19-digit random numeric string.
+    // Teams' clientMessageId is a 19-digit random numeric string; keep it in [1e18, 9e18) so it always fits in a signed int64.
     const generateClientMessageId = () =>
-        Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => String(n)).join("").padEnd(19, "0").slice(0, 19);
+        String(crypto.getRandomValues(new BigUint64Array(1))[0] % 8000000000000000000n + 1000000000000000000n);
 
     // html=true sends messageType "RichText/Html" (content should be HTML, e.g. "<p>hi</p>").
     // convId defaults to the meeting chat thread, e.g. "19:meeting_XXXX@thread.v2".
