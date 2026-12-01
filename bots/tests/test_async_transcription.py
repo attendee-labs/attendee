@@ -5,6 +5,7 @@ These tests verify the end-to-end flow for async transcription with Assembly AI,
 which uses the grouped utterances approach rather than individual utterance processing.
 """
 
+import json
 import os
 from unittest import mock
 
@@ -26,6 +27,8 @@ from bots.models import (
     Recording,
     RecordingStates,
     RecordingTypes,
+    ThirdPartyTranscriptionJob,
+    ThirdPartyTranscriptionJobStates,
     TranscriptionFailureReasons,
     TranscriptionProviders,
     TranscriptionTypes,
@@ -41,7 +44,8 @@ from bots.tasks.process_async_transcription_task import (
     process_async_transcription,
 )
 from bots.tasks.process_utterance_group_for_async_transcription_task import process_utterance_group_for_async_transcription
-from bots.transcription_utils import split_transcription_by_utterance
+from bots.tasks.process_utterance_group_for_async_transcription_upon_third_party_job_termination_task import process_utterance_group_for_async_transcription_upon_third_party_job_termination
+from bots.transcription_utils import should_create_third_party_transcription_job_for_utterance_group, split_transcription_by_utterance
 
 
 @mock.patch.dict(os.environ, {"AWS_RECORDING_STORAGE_BUCKET_NAME": "test-bucket", "CHARGE_CREDITS_FOR_BOTS": "false"})
@@ -1006,3 +1010,458 @@ class TestGetTranscriptForAsyncTranscription(AsyncTranscriptionTestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("is not complete or failed", response.json()["error"])
                 self.assertIn(AsyncTranscriptionStates.state_to_api_code(state), response.json()["error"])
+
+
+def _mock_response(status_code, json_data=None, text=""):
+    response = mock.Mock()
+    response.status_code = status_code
+    response.json.return_value = json_data
+    response.text = text
+    return response
+
+
+class ElevenLabsAsyncTranscriptionTestCase(AsyncTranscriptionTestCase):
+    """Base test case for async transcription with ElevenLabs."""
+
+    def setUp(self):
+        super().setUp()
+        self.elevenlabs_credentials = Credentials.objects.create(
+            project=self.project,
+            credential_type=Credentials.CredentialTypes.ELEVENLABS,
+        )
+        self.elevenlabs_credentials.set_credentials({"api_key": "test_elevenlabs_api_key"})
+
+        self.async_transcription = AsyncTranscription.objects.create(
+            recording=self.recording,
+            settings={"transcription_settings": {"elevenlabs": {}}},
+            state=AsyncTranscriptionStates.IN_PROGRESS,
+            started_at=timezone.now(),
+        )
+
+    def _create_utterances(self, count=2, duration_ms=1000, transcription_attempt_count=0):
+        chunks = self._create_audio_chunks(count=count, duration_ms=duration_ms)
+        return [
+            Utterance.objects.create(
+                recording=self.recording,
+                async_transcription=self.async_transcription,
+                participant=self.participant,
+                audio_chunk=chunk,
+                timestamp_ms=chunk.timestamp_ms,
+                duration_ms=chunk.duration_ms,
+                transcription_attempt_count=transcription_attempt_count,
+            )
+            for chunk in chunks
+        ]
+
+    def _create_third_party_transcription_job(self, utterances, state=ThirdPartyTranscriptionJobStates.PENDING, failure_data=None, provider_job_id="request-123"):
+        third_party_transcription_job = ThirdPartyTranscriptionJob.objects.create(
+            recording=self.recording,
+            provider=TranscriptionProviders.ELEVENLABS,
+            provider_job_id=provider_job_id,
+            provider_job_data={"transcription_id": "transcription-456"},
+            state=state,
+            failure_data=failure_data,
+        )
+        third_party_transcription_job.utterances.set(utterances)
+        return third_party_transcription_job
+
+    def _elevenlabs_transcript_response_json(self):
+        # With two 1 second utterances and 3 seconds of silence between them, the second utterance starts at 4 seconds
+        return {
+            "text": "hello world",
+            "language_code": "en",
+            "language_probability": 0.98,
+            "words": [
+                {"text": "hello", "start": 0.1, "end": 0.5, "type": "word", "speaker_id": "speaker_0"},
+                {"text": " ", "start": 0.5, "end": 4.2, "type": "spacing"},
+                {"text": "world", "start": 4.2, "end": 4.6, "type": "word", "speaker_id": "speaker_0"},
+            ],
+        }
+
+
+class TestElevenLabsUsesGroupedUtterances(ElevenLabsAsyncTranscriptionTestCase):
+    def test_elevenlabs_transcription_uses_grouped_utterances(self):
+        self.assertEqual(self.async_transcription.transcription_provider, TranscriptionProviders.ELEVENLABS)
+        self.assertTrue(self.async_transcription.use_grouped_utterances)
+
+    @mock.patch("bots.transcription_utils.requests.post")
+    @mock.patch("bots.transcription_utils.get_mp3_for_utterance_group")
+    def test_utterance_group_is_transcribed_synchronously_by_default(self, mock_get_mp3, mock_post):
+        utterances = self._create_utterances(count=2)
+        mock_get_mp3.return_value = b"fake-mp3-data"
+        mock_post.return_value = _mock_response(200, self._elevenlabs_transcript_response_json())
+
+        process_utterance_group_for_async_transcription([u.id for u in utterances])
+
+        self.assertNotIn("webhook", mock_post.call_args.kwargs["data"])
+        self.assertEqual(mock_post.call_args.kwargs["headers"]["xi-api-key"], "test_elevenlabs_api_key")
+        self.assertFalse(ThirdPartyTranscriptionJob.objects.exists())
+
+        for utterance in utterances:
+            utterance.refresh_from_db()
+            self.assertIsNone(utterance.failure_data)
+        self.assertEqual(utterances[0].transcription["transcript"], "hello")
+        self.assertEqual(utterances[1].transcription["transcript"], "world")
+        self.assertAlmostEqual(utterances[1].transcription["words"][0]["start"], 0.2, places=2)
+
+
+class TestShouldCreateThirdPartyTranscriptionJob(ElevenLabsAsyncTranscriptionTestCase):
+    def test_disabled_by_default_for_elevenlabs(self):
+        utterances = self._create_utterances(count=1)
+        self.assertFalse(should_create_third_party_transcription_job_for_utterance_group(utterances))
+
+    @mock.patch.dict(os.environ, {"USE_THIRD_PARTY_TRANSCRIPTION_JOBS_FOR_ELEVENLABS_ASYNC_TRANSCRIPTION": "true"})
+    def test_enabled_with_env_var_for_elevenlabs(self):
+        utterances = self._create_utterances(count=1)
+        self.assertTrue(should_create_third_party_transcription_job_for_utterance_group(utterances))
+
+    @mock.patch.dict(os.environ, {"USE_THIRD_PARTY_TRANSCRIPTION_JOBS_FOR_ELEVENLABS_ASYNC_TRANSCRIPTION": "true"})
+    def test_never_enabled_for_other_providers(self):
+        self.async_transcription.settings = {"transcription_settings": {"assembly_ai": {}}}
+        self.async_transcription.save()
+        utterances = self._create_utterances(count=1)
+        self.assertFalse(should_create_third_party_transcription_job_for_utterance_group(utterances))
+
+
+@mock.patch.dict(os.environ, {"USE_THIRD_PARTY_TRANSCRIPTION_JOBS_FOR_ELEVENLABS_ASYNC_TRANSCRIPTION": "true"})
+class TestCreateThirdPartyTranscriptionJob(ElevenLabsAsyncTranscriptionTestCase):
+    """Tests for submitting an utterance group to ElevenLabs as a third party transcription job."""
+
+    @mock.patch("bots.transcription_utils.requests.post")
+    @mock.patch("bots.transcription_utils.get_mp3_for_utterance_group")
+    def test_creates_a_pending_job_without_writing_transcriptions(self, mock_get_mp3, mock_post):
+        utterances = self._create_utterances(count=3)
+        mock_get_mp3.return_value = b"fake-mp3-data"
+        mock_post.return_value = _mock_response(202, {"request_id": "request-abc", "transcription_id": "transcription-def"})
+
+        process_utterance_group_for_async_transcription([u.id for u in utterances])
+
+        self.assertTrue(mock_post.call_args.kwargs["data"]["webhook"])
+        self.assertEqual(mock_post.call_args.args[0], "https://api.elevenlabs.io/v1/speech-to-text")
+
+        third_party_transcription_job = ThirdPartyTranscriptionJob.objects.get()
+        self.assertEqual(third_party_transcription_job.recording, self.recording)
+        self.assertEqual(third_party_transcription_job.provider, TranscriptionProviders.ELEVENLABS)
+        self.assertEqual(third_party_transcription_job.provider_job_id, "request-abc")
+        self.assertEqual(third_party_transcription_job.provider_job_data, {"transcription_id": "transcription-def"})
+        self.assertEqual(third_party_transcription_job.state, ThirdPartyTranscriptionJobStates.PENDING)
+        self.assertEqual(set(third_party_transcription_job.utterances.values_list("id", flat=True)), {u.id for u in utterances})
+
+        for utterance in utterances:
+            utterance.refresh_from_db()
+            self.assertIsNone(utterance.transcription)
+            self.assertIsNone(utterance.failure_data)
+
+    @mock.patch("bots.transcription_utils.requests.post")
+    @mock.patch("bots.transcription_utils.get_mp3_for_utterance_group")
+    def test_invalid_credentials_marks_all_utterances_failed(self, mock_get_mp3, mock_post):
+        utterances = self._create_utterances(count=2)
+        mock_get_mp3.return_value = b"fake-mp3-data"
+        mock_post.return_value = _mock_response(401)
+
+        process_utterance_group_for_async_transcription([u.id for u in utterances])
+
+        self.assertFalse(ThirdPartyTranscriptionJob.objects.exists())
+        for utterance in utterances:
+            utterance.refresh_from_db()
+            self.assertIsNone(utterance.transcription)
+            self.assertEqual(utterance.failure_data["reason"], TranscriptionFailureReasons.CREDENTIALS_INVALID)
+
+    @mock.patch("bots.transcription_utils.requests.post")
+    @mock.patch("bots.transcription_utils.get_mp3_for_utterance_group")
+    def test_missing_credentials_marks_all_utterances_failed(self, mock_get_mp3, mock_post):
+        self.elevenlabs_credentials.delete()
+        utterances = self._create_utterances(count=2)
+
+        process_utterance_group_for_async_transcription([u.id for u in utterances])
+
+        mock_post.assert_not_called()
+        self.assertFalse(ThirdPartyTranscriptionJob.objects.exists())
+        for utterance in utterances:
+            utterance.refresh_from_db()
+            self.assertEqual(utterance.failure_data["reason"], TranscriptionFailureReasons.CREDENTIALS_NOT_FOUND)
+
+    @mock.patch("bots.transcription_utils.requests.post")
+    @mock.patch("bots.transcription_utils.get_mp3_for_utterance_group")
+    def test_response_missing_transcription_id_is_retried(self, mock_get_mp3, mock_post):
+        utterances = self._create_utterances(count=2)
+        mock_get_mp3.return_value = b"fake-mp3-data"
+        mock_post.return_value = _mock_response(202, {"request_id": "request-abc"})
+
+        with self.assertRaises(Exception):
+            process_utterance_group_for_async_transcription([u.id for u in utterances])
+
+        self.assertFalse(ThirdPartyTranscriptionJob.objects.exists())
+        utterances[0].refresh_from_db()
+        self.assertEqual(utterances[0].transcription_attempt_count, 1)
+        self.assertIsNone(utterances[0].failure_data)
+
+    @mock.patch("bots.transcription_utils.requests.post")
+    @mock.patch("bots.transcription_utils.get_mp3_for_utterance_group")
+    def test_retryable_failure_after_max_attempts_marks_all_utterances_failed(self, mock_get_mp3, mock_post):
+        utterances = self._create_utterances(count=2, transcription_attempt_count=5)
+        mock_get_mp3.return_value = b"fake-mp3-data"
+        mock_post.return_value = _mock_response(500, text="server error")
+
+        process_utterance_group_for_async_transcription([u.id for u in utterances])
+
+        self.assertFalse(ThirdPartyTranscriptionJob.objects.exists())
+        for utterance in utterances:
+            utterance.refresh_from_db()
+            self.assertEqual(utterance.failure_data["reason"], TranscriptionFailureReasons.TRANSCRIPTION_REQUEST_FAILED)
+            self.assertEqual(utterance.failure_data["status_code"], 500)
+
+
+class TestElevenLabsWebhook(ElevenLabsAsyncTranscriptionTestCase):
+    """Tests for the ElevenLabs speech-to-text webhook endpoint."""
+
+    def setUp(self):
+        super().setUp()
+        self.client = Client()
+        self.utterances = self._create_utterances(count=2)
+        self.third_party_transcription_job = self._create_third_party_transcription_job(self.utterances)
+
+        patcher = mock.patch("bots.external_webhooks_views.process_utterance_group_for_async_transcription_upon_third_party_job_termination")
+        self.mock_termination_task = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _post_webhook(self, payload):
+        body = payload if isinstance(payload, str) else json.dumps(payload)
+        return self.client.post("/external_webhooks/elevenlabs", data=body, content_type="application/json")
+
+    def test_transcription_event_completes_job_and_launches_termination_task(self):
+        response = self._post_webhook({"type": "speech_to_text_transcription", "data": {"request_id": "request-123"}})
+
+        self.assertEqual(response.status_code, 200)
+        self.third_party_transcription_job.refresh_from_db()
+        self.assertEqual(self.third_party_transcription_job.state, ThirdPartyTranscriptionJobStates.COMPLETE)
+        self.assertIsNone(self.third_party_transcription_job.failure_data)
+        self.mock_termination_task.delay.assert_called_once_with(self.third_party_transcription_job.id)
+
+    def test_error_event_fails_job_and_launches_termination_task(self):
+        response = self._post_webhook({"type": "webhook_error", "request_id": "request-123", "error_message": "Audio could not be decoded"})
+
+        self.assertEqual(response.status_code, 200)
+        self.third_party_transcription_job.refresh_from_db()
+        self.assertEqual(self.third_party_transcription_job.state, ThirdPartyTranscriptionJobStates.FAILED)
+        self.assertEqual(self.third_party_transcription_job.failure_data, {"error_message": "Audio could not be decoded"})
+        self.mock_termination_task.delay.assert_called_once_with(self.third_party_transcription_job.id)
+
+    def test_duplicate_event_does_not_launch_termination_task_twice(self):
+        payload = {"type": "speech_to_text_transcription", "data": {"request_id": "request-123"}}
+
+        self.assertEqual(self._post_webhook(payload).status_code, 200)
+        self.assertEqual(self._post_webhook(payload).status_code, 200)
+
+        self.mock_termination_task.delay.assert_called_once_with(self.third_party_transcription_job.id)
+
+    def test_error_event_after_completion_does_not_change_job(self):
+        self._post_webhook({"type": "speech_to_text_transcription", "data": {"request_id": "request-123"}})
+        self._post_webhook({"type": "webhook_error", "request_id": "request-123", "error_message": "late error"})
+
+        self.third_party_transcription_job.refresh_from_db()
+        self.assertEqual(self.third_party_transcription_job.state, ThirdPartyTranscriptionJobStates.COMPLETE)
+        self.assertIsNone(self.third_party_transcription_job.failure_data)
+        self.mock_termination_task.delay.assert_called_once()
+
+    def test_unknown_request_id_is_ignored(self):
+        response = self._post_webhook({"type": "speech_to_text_transcription", "data": {"request_id": "unknown-request"}})
+
+        self.assertEqual(response.status_code, 200)
+        self.third_party_transcription_job.refresh_from_db()
+        self.assertEqual(self.third_party_transcription_job.state, ThirdPartyTranscriptionJobStates.PENDING)
+        self.mock_termination_task.delay.assert_not_called()
+
+    def test_job_from_another_provider_with_same_id_is_ignored(self):
+        self.third_party_transcription_job.provider = TranscriptionProviders.ASSEMBLY_AI
+        self.third_party_transcription_job.save()
+
+        response = self._post_webhook({"type": "speech_to_text_transcription", "data": {"request_id": "request-123"}})
+
+        self.assertEqual(response.status_code, 200)
+        self.third_party_transcription_job.refresh_from_db()
+        self.assertEqual(self.third_party_transcription_job.state, ThirdPartyTranscriptionJobStates.PENDING)
+        self.mock_termination_task.delay.assert_not_called()
+
+    def test_unhandled_event_type_is_ignored(self):
+        response = self._post_webhook({"type": "some_other_event", "data": {"request_id": "request-123"}})
+
+        self.assertEqual(response.status_code, 200)
+        self.third_party_transcription_job.refresh_from_db()
+        self.assertEqual(self.third_party_transcription_job.state, ThirdPartyTranscriptionJobStates.PENDING)
+        self.mock_termination_task.delay.assert_not_called()
+
+    def test_invalid_json_returns_400(self):
+        response = self._post_webhook("not json")
+
+        self.assertEqual(response.status_code, 400)
+        self.mock_termination_task.delay.assert_not_called()
+
+
+class TestProcessUtteranceGroupUponThirdPartyJobTermination(ElevenLabsAsyncTranscriptionTestCase):
+    """Tests for the process_utterance_group_for_async_transcription_upon_third_party_job_termination task."""
+
+    @mock.patch("bots.transcription_utils.requests.get")
+    def test_completed_job_fetches_transcript_and_splits_it_across_utterances(self, mock_get):
+        utterances = self._create_utterances(count=2)
+        third_party_transcription_job = self._create_third_party_transcription_job(utterances, state=ThirdPartyTranscriptionJobStates.COMPLETE)
+        mock_get.return_value = _mock_response(200, self._elevenlabs_transcript_response_json())
+
+        process_utterance_group_for_async_transcription_upon_third_party_job_termination(third_party_transcription_job.id)
+
+        mock_get.assert_called_once()
+        self.assertEqual(mock_get.call_args.args[0], "https://api.elevenlabs.io/v1/speech-to-text/transcripts/transcription-456")
+        self.assertEqual(mock_get.call_args.kwargs["headers"]["xi-api-key"], "test_elevenlabs_api_key")
+
+        for utterance in utterances:
+            utterance.refresh_from_db()
+            self.assertIsNone(utterance.failure_data)
+            self.assertEqual(utterance.transcription["language"], "en")
+
+        self.assertEqual(utterances[0].transcription["transcript"], "hello")
+        self.assertEqual(utterances[0].transcription["words"], [{"word": "hello", "start": 0.1, "end": 0.5, "speaker": "speaker_0"}])
+        self.assertEqual(utterances[1].transcription["transcript"], "world")
+        self.assertAlmostEqual(utterances[1].transcription["words"][0]["start"], 0.2, places=2)
+        self.assertAlmostEqual(utterances[1].transcription["words"][0]["end"], 0.6, places=2)
+        self.assertEqual(utterances[0].transcription_attempt_count, 1)
+
+    @mock.patch("bots.transcription_utils.requests.get")
+    def test_low_language_probability_writes_empty_transcripts(self, mock_get):
+        utterances = self._create_utterances(count=2)
+        third_party_transcription_job = self._create_third_party_transcription_job(utterances, state=ThirdPartyTranscriptionJobStates.COMPLETE)
+        mock_get.return_value = _mock_response(200, {**self._elevenlabs_transcript_response_json(), "language_probability": 0.2})
+
+        process_utterance_group_for_async_transcription_upon_third_party_job_termination(third_party_transcription_job.id)
+
+        for utterance in utterances:
+            utterance.refresh_from_db()
+            self.assertIsNone(utterance.failure_data)
+            self.assertEqual(utterance.transcription["transcript"], "")
+            self.assertEqual(utterance.transcription["words"], [])
+
+    @mock.patch("bots.transcription_utils.requests.get")
+    def test_failed_job_marks_all_utterances_failed_without_fetching_transcript(self, mock_get):
+        utterances = self._create_utterances(count=2)
+        third_party_transcription_job = self._create_third_party_transcription_job(
+            utterances,
+            state=ThirdPartyTranscriptionJobStates.FAILED,
+            failure_data={"error_message": "Audio could not be decoded"},
+        )
+
+        process_utterance_group_for_async_transcription_upon_third_party_job_termination(third_party_transcription_job.id)
+
+        mock_get.assert_not_called()
+        for utterance in utterances:
+            utterance.refresh_from_db()
+            self.assertIsNone(utterance.transcription)
+            self.assertEqual(utterance.failure_data["reason"], TranscriptionFailureReasons.THIRD_PARTY_TRANSCRIPTION_JOB_FAILED)
+            self.assertEqual(utterance.failure_data["provider_failure_data"], {"error_message": "Audio could not be decoded"})
+
+    @mock.patch("bots.transcription_utils.requests.get")
+    def test_pending_job_is_skipped(self, mock_get):
+        utterances = self._create_utterances(count=2)
+        third_party_transcription_job = self._create_third_party_transcription_job(utterances, state=ThirdPartyTranscriptionJobStates.PENDING)
+
+        process_utterance_group_for_async_transcription_upon_third_party_job_termination(third_party_transcription_job.id)
+
+        mock_get.assert_not_called()
+        for utterance in utterances:
+            utterance.refresh_from_db()
+            self.assertIsNone(utterance.transcription)
+            self.assertIsNone(utterance.failure_data)
+            self.assertEqual(utterance.transcription_attempt_count, 0)
+
+    @mock.patch("bots.transcription_utils.requests.get")
+    def test_missing_job_is_skipped(self, mock_get):
+        process_utterance_group_for_async_transcription_upon_third_party_job_termination(999999)
+
+        mock_get.assert_not_called()
+
+    @mock.patch("bots.transcription_utils.requests.get")
+    def test_already_transcribed_utterances_are_not_fetched_again(self, mock_get):
+        utterances = self._create_utterances(count=2)
+        utterances[0].transcription = {"transcript": "already done", "words": []}
+        utterances[0].save()
+        third_party_transcription_job = self._create_third_party_transcription_job(utterances, state=ThirdPartyTranscriptionJobStates.COMPLETE)
+
+        process_utterance_group_for_async_transcription_upon_third_party_job_termination(third_party_transcription_job.id)
+
+        mock_get.assert_not_called()
+        utterances[0].refresh_from_db()
+        self.assertEqual(utterances[0].transcription["transcript"], "already done")
+
+    @mock.patch("bots.transcription_utils.requests.get")
+    def test_retryable_transcript_retrieval_failure_is_retried(self, mock_get):
+        utterances = self._create_utterances(count=2)
+        third_party_transcription_job = self._create_third_party_transcription_job(utterances, state=ThirdPartyTranscriptionJobStates.COMPLETE)
+        mock_get.return_value = _mock_response(500, text="server error")
+
+        with self.assertRaises(Exception):
+            process_utterance_group_for_async_transcription_upon_third_party_job_termination(third_party_transcription_job.id)
+
+        for utterance in utterances:
+            utterance.refresh_from_db()
+            self.assertIsNone(utterance.transcription)
+            self.assertIsNone(utterance.failure_data)
+        self.assertEqual(utterances[0].transcription_attempt_count, 1)
+
+    @mock.patch("bots.transcription_utils.requests.get")
+    def test_retryable_failure_after_max_attempts_marks_all_utterances_failed(self, mock_get):
+        utterances = self._create_utterances(count=2, transcription_attempt_count=5)
+        third_party_transcription_job = self._create_third_party_transcription_job(utterances, state=ThirdPartyTranscriptionJobStates.COMPLETE)
+        mock_get.return_value = _mock_response(429)
+
+        process_utterance_group_for_async_transcription_upon_third_party_job_termination(third_party_transcription_job.id)
+
+        for utterance in utterances:
+            utterance.refresh_from_db()
+            self.assertIsNone(utterance.transcription)
+            self.assertEqual(utterance.failure_data["reason"], TranscriptionFailureReasons.RATE_LIMIT_EXCEEDED)
+
+    @mock.patch("bots.transcription_utils.requests.get")
+    def test_invalid_credentials_marks_all_utterances_failed(self, mock_get):
+        utterances = self._create_utterances(count=2)
+        third_party_transcription_job = self._create_third_party_transcription_job(utterances, state=ThirdPartyTranscriptionJobStates.COMPLETE)
+        mock_get.return_value = _mock_response(401)
+
+        process_utterance_group_for_async_transcription_upon_third_party_job_termination(third_party_transcription_job.id)
+
+        for utterance in utterances:
+            utterance.refresh_from_db()
+            self.assertEqual(utterance.failure_data["reason"], TranscriptionFailureReasons.CREDENTIALS_INVALID)
+
+
+@override_settings(CELERY_TASK_ALWAYS_EAGER=True, CELERY_TASK_EAGER_PROPAGATES=True)
+@mock.patch.dict(os.environ, {"USE_THIRD_PARTY_TRANSCRIPTION_JOBS_FOR_ELEVENLABS_ASYNC_TRANSCRIPTION": "true"})
+class TestEndToEndElevenLabsThirdPartyTranscriptionJob(ElevenLabsAsyncTranscriptionTestCase):
+    """Submitting the group, receiving the ElevenLabs webhook and writing the transcriptions."""
+
+    @mock.patch("bots.transcription_utils.requests.get")
+    @mock.patch("bots.transcription_utils.requests.post")
+    @mock.patch("bots.transcription_utils.get_mp3_for_utterance_group")
+    def test_webhook_triggers_transcriptions_to_be_written(self, mock_get_mp3, mock_post, mock_get):
+        utterances = self._create_utterances(count=2)
+        mock_get_mp3.return_value = b"fake-mp3-data"
+        mock_post.return_value = _mock_response(202, {"request_id": "request-abc", "transcription_id": "transcription-456"})
+        mock_get.return_value = _mock_response(200, self._elevenlabs_transcript_response_json())
+
+        process_utterance_group_for_async_transcription([u.id for u in utterances])
+
+        for utterance in utterances:
+            utterance.refresh_from_db()
+            self.assertIsNone(utterance.transcription)
+        mock_get.assert_not_called()
+
+        response = Client().post(
+            "/external_webhooks/elevenlabs",
+            data=json.dumps({"type": "speech_to_text_transcription", "data": {"request_id": "request-abc"}}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(ThirdPartyTranscriptionJob.objects.get().state, ThirdPartyTranscriptionJobStates.COMPLETE)
+        for utterance in utterances:
+            utterance.refresh_from_db()
+            self.assertIsNone(utterance.failure_data)
+        self.assertEqual(utterances[0].transcription["transcript"], "hello")
+        self.assertEqual(utterances[1].transcription["transcript"], "world")

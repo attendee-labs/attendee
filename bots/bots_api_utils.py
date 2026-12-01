@@ -16,6 +16,7 @@ from attendee.telemetry import tag_current_span_with_bot
 from .meeting_url_utils import meeting_type_from_url
 from .models import (
     Bot,
+    BotChatMessageReactionRequest,
     BotChatMessageRequest,
     BotEventManager,
     BotEventTypes,
@@ -104,11 +105,14 @@ def create_bot_chat_message_request(bot, chat_message_data):
             if not participant:
                 raise ValidationError(f"No participant found with uuid {to_user_uuid}. Use the /participants endpoint to get the list of participants.", params={"to_user_uuid": to_user_uuid})
 
+        additional_data = {key: value for key, value in {"thread_id": chat_message_data.get("thread_id")}.items() if value is not None}
+
         bot_chat_message_request = BotChatMessageRequest.objects.create(
             bot=bot,
             to_user_uuid=to_user_uuid,
             to=chat_message_data["to"],
             message=chat_message_data["message"],
+            additional_data=additional_data,
         )
     except ValidationError as e:
         raise e
@@ -118,6 +122,29 @@ def create_bot_chat_message_request(bot, chat_message_data):
         raise ValidationError(f"Error creating the bot chat message request: {error_message_first_line}.")
 
     return bot_chat_message_request
+
+
+def create_bot_chat_message_reaction_request(bot, chat_message, reaction_data):
+    """
+    Creates a BotChatMessageReactionRequest for the given bot with the provided data.
+
+    Args:
+        bot: The Bot instance
+        chat_message: The bot's ChatMessage to react to
+        reaction_data: Validated data containing emoji and action
+
+    Returns:
+        BotChatMessageReactionRequest: The created chat message reaction request
+    """
+    if not chat_message.platform_message_uuid:
+        raise ValidationError(f"Chat message {chat_message.object_id} can't be reacted to because it has no meeting platform message id.")
+
+    return BotChatMessageReactionRequest.objects.create(
+        bot=bot,
+        chat_message=chat_message,
+        emoji=reaction_data["emoji"],
+        action=reaction_data["action"],
+    )
 
 
 def create_bot_media_request_for_image(bot, image):
@@ -151,6 +178,13 @@ def validate_meeting_url_and_credentials(meeting_url, project):
             relative_url = reverse("bots:project-credentials", kwargs={"object_id": project.object_id})
             settings_url = build_site_url(relative_url)
             return {"error": f"Zoom App credentials are required to create a Zoom bot. Please add Zoom credentials at {settings_url}"}
+
+    if meeting_type_from_url(meeting_url) == MeetingTypes.WEBEX:
+        webex_service_app = project.webex_service_apps.first()
+        if not webex_service_app or not webex_service_app.refresh_token:
+            relative_url = reverse("bots:project-credentials", kwargs={"object_id": project.object_id})
+            settings_url = build_site_url(relative_url)
+            return {"error": f"An authorized Webex Service App is required to create a Webex bot. Please add and authorize it at {settings_url}"}
 
     return None
 
@@ -430,7 +464,8 @@ def patch_bot(bot: Bot, data: dict) -> tuple[Bot | None, dict | None]:
                 bot.settings["recording_settings"] = validated_data.get("recording_settings")
 
             # join_at, meeting_url, bot_name and bot_image can only be updated when the bot is scheduled state. For updating image after the bot is in a meeting, use the output_image endpoint.
-            update_only_legal_for_scheduled_bots = bot.join_at != previous_join_at or bot.meeting_url != previous_meeting_url or bot.name != previous_bot_name or validated_data.get("bot_image") or validated_data.get("recording_settings")
+            clear_bot_image = "bot_image" in validated_data and validated_data["bot_image"] is None
+            update_only_legal_for_scheduled_bots = bot.join_at != previous_join_at or bot.meeting_url != previous_meeting_url or bot.name != previous_bot_name or validated_data.get("bot_image") or clear_bot_image or validated_data.get("recording_settings")
             if bot.state != BotStates.SCHEDULED:
                 if update_only_legal_for_scheduled_bots:
                     return None, {"error": f"Bot is in state {BotStates.state_to_api_code(bot.state)} but join_at, meeting_url, bot_name, bot_image and recording_settings can only be updated when in the scheduled state"}
@@ -444,6 +479,8 @@ def patch_bot(bot: Bot, data: dict) -> tuple[Bot | None, dict | None]:
                 # If we reached here, we successfully created a new image request for the bot. If there was an existing one, we should delete it.
                 if existing_bot_image_request:
                     existing_bot_image_request.delete()
+            elif clear_bot_image:
+                bot.media_requests.filter(media_type=BotMediaRequestMediaTypes.IMAGE, state=BotMediaRequestStates.ENQUEUED).delete()
 
             return bot, None
 

@@ -1,14 +1,16 @@
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.core.exceptions import ValidationError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from accounts.models import Organization
+from bots.bot_controller import BotController
 from bots.bots_api_utils import BotCreationSource, build_internal_site_url, build_site_url, create_bot, create_webhook_subscription, patch_bot, validate_bot_concurrency_limit, validate_meeting_url_and_credentials
 from bots.calendars_api_utils import create_calendar
-from bots.models import Bot, BotEventManager, BotEventTypes, BotLoginGroup, BotLoginPlatform, BotStates, CalendarEvent, CalendarPlatform, Project, TranscriptionProviders, WebhookSubscription, WebhookTriggerTypes, ZoomOAuthApp
+from bots.models import Bot, BotEventManager, BotEventTypes, BotLoginGroup, BotLoginPlatform, BotStates, CalendarEvent, CalendarPlatform, Project, TranscriptionProviders, TranscriptionTypes, WebhookSubscription, WebhookTriggerTypes, ZoomOAuthApp
+from bots.serializers import CreateAsyncTranscriptionSerializer
 
 
 class TestBuildSiteUrl(TestCase):
@@ -116,7 +118,106 @@ class TestCreateBot(TestCase):
         self.assertIsNotNone(bot.recordings.first())
         self.assertIsNone(error)
         self.assertEqual(bot.recordings.first().transcription_provider, TranscriptionProviders.DEEPGRAM)
+        self.assertEqual(bot.recordings.first().transcription_type, TranscriptionTypes.NON_REALTIME)
         self.assertEqual(bot.use_zoom_web_adapter(), False)
+
+    def test_create_zoom_native_bot_with_transcription_disabled(self):
+        ZoomOAuthApp.objects.create(project=self.project, client_id="123")
+        bot, error = create_bot(
+            data={
+                "meeting_url": "https://zoom.us/j/123456789",
+                "bot_name": "Test Bot",
+                "recording_settings": {"format": "none"},
+                "websocket_settings": {"audio": {"url": "wss://example.com/audio"}},
+                "zoom_settings": {"sdk": "native"},
+                "transcription_settings": {"enabled": False},
+            },
+            source=BotCreationSource.API,
+            project=self.project,
+        )
+
+        self.assertIsNotNone(bot)
+        self.assertIsNone(error)
+        self.assertEqual(bot.settings["transcription_settings"], {"enabled": False})
+        self.assertEqual(bot.recordings.first().transcription_provider, TranscriptionProviders.NO_TRANSCRIPTION)
+        self.assertEqual(bot.recordings.first().transcription_type, TranscriptionTypes.NON_REALTIME)
+
+        controller = BotController(bot.id)
+        self.assertFalse(controller.should_capture_audio_chunks())
+        self.assertIsNone(controller.get_per_participant_audio_chunk_callback())
+
+        controller.get_zoom_oauth_credentials_and_tokens = lambda: ({"client_id": "123", "client_secret": "secret"}, {})
+        controller.gstreamer_pipeline = None
+        with patch("bots.zoom_bot_adapter.ZoomBotAdapter") as zoom_bot_adapter:
+            controller.get_zoom_bot_adapter()
+
+        adapter_kwargs = zoom_bot_adapter.call_args.kwargs
+        self.assertIsNone(adapter_kwargs["add_audio_chunk_callback"])
+        self.assertTrue(adapter_kwargs["use_mixed_audio"])
+        self.assertIsNotNone(adapter_kwargs["add_mixed_audio_chunk_callback"])
+
+        with patch("bots.zoom_rtms_adapter.ZoomRTMSAdapter") as zoom_rtms_adapter:
+            controller.get_zoom_rtms_adapter()
+
+        rtms_adapter_kwargs = zoom_rtms_adapter.call_args.kwargs
+        self.assertIsNone(rtms_adapter_kwargs["add_audio_chunk_callback"])
+        self.assertIsNone(rtms_adapter_kwargs["upsert_caption_callback"])
+
+    def test_zoom_native_audio_activity_is_tracked_without_transcription_callback(self):
+        from bots.zoom_bot_adapter import ZoomBotAdapter
+
+        adapter = object.__new__(ZoomBotAdapter)
+        adapter.my_participant_id = None
+        adapter.recording_is_paused = False
+        adapter.last_audio_received_at = None
+        adapter.add_audio_chunk_callback = None
+        audio_data = MagicMock()
+
+        with patch("bots.zoom_bot_adapter.zoom_bot_adapter.time.time", return_value=123.0):
+            adapter.on_one_way_audio_raw_data_received_callback(audio_data, node_id=456)
+
+        self.assertEqual(adapter.last_audio_received_at, 123.0)
+        audio_data.GetBuffer.assert_not_called()
+
+    def test_create_zoom_native_bot_with_transcription_enabled_uses_explicit_provider(self):
+        ZoomOAuthApp.objects.create(project=self.project, client_id="123")
+        bot, error = create_bot(
+            data={
+                "meeting_url": "https://zoom.us/j/123456789",
+                "bot_name": "Test Bot",
+                "transcription_settings": {"enabled": True, "deepgram": {"language": "en"}},
+                "zoom_settings": {"sdk": "native"},
+            },
+            source=BotCreationSource.API,
+            project=self.project,
+        )
+
+        self.assertIsNotNone(bot)
+        self.assertIsNone(error)
+        self.assertEqual(bot.recordings.first().transcription_provider, TranscriptionProviders.DEEPGRAM)
+        self.assertEqual(bot.recordings.first().transcription_type, TranscriptionTypes.NON_REALTIME)
+
+    def test_create_google_meet_bot_with_transcription_disabled(self):
+        bot, error = create_bot(
+            data={
+                "meeting_url": "https://meet.google.com/abc-defg-hij",
+                "bot_name": "Test Bot",
+                "transcription_settings": {"enabled": False},
+            },
+            source=BotCreationSource.API,
+            project=self.project,
+        )
+
+        self.assertIsNotNone(bot)
+        self.assertIsNone(error)
+        self.assertEqual(bot.recordings.first().transcription_provider, TranscriptionProviders.NO_TRANSCRIPTION)
+        self.assertEqual(bot.recordings.first().transcription_type, TranscriptionTypes.NON_REALTIME)
+
+    def test_async_transcription_rejects_disabled_transcription(self):
+        serializer = CreateAsyncTranscriptionSerializer(data={"transcription_settings": {"enabled": False}})
+
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("transcription_settings", serializer.errors)
 
     def test_create_zoom_bot_with_default_settings_and_web_adapter(self):
         ZoomOAuthApp.objects.create(project=self.project, client_id="123")
@@ -979,6 +1080,64 @@ class TestPatchBot(TestCase):
             updated_bot.media_requests.filter(media_type=BotMediaRequestMediaTypes.IMAGE).exists(),
         )
         self.assertEqual(updated_bot.media_requests.filter(media_type=BotMediaRequestMediaTypes.IMAGE).first().media_blob.content_type, "image/jpeg")
+
+    def _create_scheduled_bot_with_image(self):
+        future_time = timezone.now() + timedelta(hours=1)
+        valid_red_pixel_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        bot, error = create_bot(
+            data={
+                "meeting_url": "https://meet.google.com/abc-defg-hij",
+                "bot_name": "Original Name",
+                "join_at": future_time.isoformat(),
+                "bot_image": {"type": "image/png", "data": valid_red_pixel_png_b64},
+            },
+            source=BotCreationSource.API,
+            project=self.project,
+        )
+        self.assertIsNotNone(bot)
+        self.assertIsNone(error)
+        return bot
+
+    def test_patch_bot_with_null_image_clears_image(self):
+        """Test that patching with bot_image=null removes the existing image."""
+        from bots.models import BotMediaRequestMediaTypes, BotMediaRequestStates
+
+        bot = self._create_scheduled_bot_with_image()
+        self.assertTrue(bot.media_requests.filter(media_type=BotMediaRequestMediaTypes.IMAGE, state=BotMediaRequestStates.ENQUEUED).exists())
+
+        updated_bot, patch_error = patch_bot(bot, {"bot_image": None})
+
+        self.assertIsNotNone(updated_bot)
+        self.assertIsNone(patch_error)
+        self.assertFalse(updated_bot.media_requests.filter(media_type=BotMediaRequestMediaTypes.IMAGE).exists())
+        self.assertEqual(updated_bot.name, "Original Name")
+
+    def test_patch_bot_without_image_preserves_image(self):
+        """Test that patching without bot_image keeps the existing image."""
+        from bots.models import BotMediaRequestMediaTypes, BotMediaRequestStates
+
+        bot = self._create_scheduled_bot_with_image()
+
+        updated_bot, patch_error = patch_bot(bot, {"bot_name": "Updated Name"})
+
+        self.assertIsNotNone(updated_bot)
+        self.assertIsNone(patch_error)
+        self.assertEqual(updated_bot.media_requests.filter(media_type=BotMediaRequestMediaTypes.IMAGE, state=BotMediaRequestStates.ENQUEUED).count(), 1)
+
+    def test_patch_bot_with_null_image_not_in_scheduled_state(self):
+        """Test that clearing the image of a bot not in scheduled state fails."""
+        bot, error = create_bot(
+            data={"meeting_url": "https://meet.google.com/abc-defg-hij", "bot_name": "Test Bot"},
+            source=BotCreationSource.API,
+            project=self.project,
+        )
+        self.assertIsNotNone(bot)
+        self.assertEqual(bot.state, BotStates.JOINING)
+
+        updated_bot, patch_error = patch_bot(bot, {"bot_image": None})
+
+        self.assertIsNone(updated_bot)
+        self.assertEqual(patch_error["error"], "Bot is in state joining but join_at, meeting_url, bot_name, bot_image and recording_settings can only be updated when in the scheduled state")
 
     def test_patch_bot_without_recording_settings_preserves_them(self):
         """Test that patching a bot without specifying recording_settings does NOT change any of its recording settings."""

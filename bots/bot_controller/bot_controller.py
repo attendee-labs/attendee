@@ -25,6 +25,7 @@ from bots.meeting_url_utils import meeting_type_from_url, parse_zoom_registrant_
 from bots.models import (
     AudioChunk,
     Bot,
+    BotChatMessageReactionRequestManager,
     BotChatMessageRequestManager,
     BotChatMessageRequestStates,
     BotDebugScreenshot,
@@ -60,6 +61,7 @@ from bots.per_participant_realtime_video_configuration import (
     PerParticipantRealtimeVideoConfiguration,
     PerParticipantRealtimeVideoSourceConfiguration,
 )
+from bots.per_participant_video_snapshot_store import PerParticipantVideoSnapshotStore
 from bots.webhook_payloads import chat_message_webhook_payload, participant_event_webhook_payload, utterance_webhook_payload
 from bots.webhook_utils import trigger_webhook
 from bots.websocket_payloads import mixed_audio_websocket_payload, per_participant_audio_websocket_payload, per_participant_video_websocket_payload
@@ -73,6 +75,7 @@ from .bot_resource_snapshot_taker import BotResourceSnapshotTaker
 from .closed_caption_manager import ClosedCaptionManager
 from .grouped_closed_caption_manager import GroupedClosedCaptionManager
 from .gstreamer_pipeline import GstreamerPipeline
+from .media_capture_health_monitor import CaptionsWithoutPerParticipantAudioCheck, MediaCaptureHealthMonitor, MediaCaptureIssue, MediaCaptureIssueType
 from .per_participant_non_streaming_audio_input_manager import PerParticipantNonStreamingAudioInputManager
 from .per_participant_streaming_audio_input_manager import PerParticipantStreamingAudioInputManager
 from .pipeline_configuration import PipelineConfiguration
@@ -109,7 +112,7 @@ class BotController:
             return self.per_participant_non_streaming_audio_input_manager
 
     def save_utterances_for_individual_audio_chunks(self):
-        return self.get_recording_transcription_provider() != TranscriptionProviders.CLOSED_CAPTION_FROM_PLATFORM
+        return self.get_recording_transcription_provider() not in (TranscriptionProviders.NO_TRANSCRIPTION, TranscriptionProviders.CLOSED_CAPTION_FROM_PLATFORM)
 
     def save_utterances_for_closed_captions(self):
         return self.get_recording_transcription_provider() == TranscriptionProviders.CLOSED_CAPTION_FROM_PLATFORM
@@ -128,7 +131,7 @@ class BotController:
     #   - the per-participant audio input manager, which transcribes it and stores the audio chunks for post-meeting transcription
     #   - the websocket client, when per-participant audio is being streamed via websocket
     #   - the room sync client, when per-participant audio is being mirrored into a LiveKit room
-    def get_per_participant_audio_chunk_callback(self):
+    def get_per_participant_audio_chunk_sinks(self):
         sinks = []
 
         if self.should_capture_audio_chunks():
@@ -137,6 +140,11 @@ class BotController:
             sinks.append(("websocket client", self.send_per_participant_audio_chunk_to_websocket_client))
         if self.pipeline_configuration.room_sync_stream_per_participant_audio:
             sinks.append(("room sync client", self.send_per_participant_audio_chunk_to_room_sync_client))
+
+        return sinks
+
+    def get_per_participant_audio_chunk_callback(self):
+        sinks = self.get_per_participant_audio_chunk_sinks()
 
         if not sinks:
             return None
@@ -198,6 +206,7 @@ class BotController:
 
         return GoogleMeetBotAdapter(
             display_name=self.bot_in_db.name,
+            bot_media_device_state_changed_by_other_participant_callback=self.on_bot_media_device_state_changed_by_other_participant,
             send_message_callback=self.on_message_from_adapter,
             add_audio_chunk_callback=self.get_per_participant_audio_chunk_callback(),
             meeting_url=self.bot_in_db.meeting_url,
@@ -229,6 +238,7 @@ class BotController:
                 self.create_google_meet_bot_login_session,
             ),
             ui_interaction_mode=self.bot_in_db.google_meet_ui_interaction_mode(),
+            media_capture_health_signal_callback=self.on_media_capture_health_signal,
         )
 
     def retrieve_teams_bot_login_credentials(self):
@@ -271,6 +281,7 @@ class BotController:
 
         return TeamsBotAdapter(
             display_name=self.bot_in_db.name,
+            bot_media_device_state_changed_by_other_participant_callback=self.on_bot_media_device_state_changed_by_other_participant,
             send_message_callback=self.on_message_from_adapter,
             add_audio_chunk_callback=self.get_per_participant_audio_chunk_callback(),
             meeting_url=self.bot_in_db.meeting_url,
@@ -303,6 +314,58 @@ class BotController:
             disable_incoming_video=self.disable_incoming_video_for_web_bots(),
             modify_dom_for_video_recording=self.should_modify_dom_for_video_recording_for_web_bots(),
             teams_bot_identification_credentials=self.get_teams_bot_identification_credentials(),
+            media_capture_health_signal_callback=self.on_media_capture_health_signal,
+        )
+
+    def get_webex_service_app(self):
+        return self.bot_in_db.project.webex_service_apps.first()
+
+    def create_webex_guest_token(self):
+        from bots.webex_bot_adapter.webex_guest_token import WebexAuthError, create_guest_token_from_refresh_token
+
+        # The Service App is read on the main thread so no extra sql connection is added, and the requests to Webex stay on the adapter's thread
+        webex_service_app = self.main_thread_executor.run(self.get_webex_service_app)
+        if not webex_service_app or not webex_service_app.refresh_token:
+            raise WebexAuthError("Authorized Webex Service App not found")
+
+        return create_guest_token_from_refresh_token(
+            webex_service_app.client_id,
+            webex_service_app.client_secret,
+            webex_service_app.refresh_token,
+            subject=f"attendee-{self.bot_in_db.object_id}",
+            display_name=self.bot_in_db.name,
+        )
+
+    def get_webex_bot_adapter(self):
+        from bots.webex_bot_adapter import WebexBotAdapter
+
+        return WebexBotAdapter(
+            display_name=self.bot_in_db.name,
+            bot_media_device_state_changed_by_other_participant_callback=self.on_bot_media_device_state_changed_by_other_participant,
+            send_message_callback=self.on_message_from_adapter,
+            add_audio_chunk_callback=self.get_per_participant_audio_chunk_callback(),
+            meeting_url=self.bot_in_db.meeting_url,
+            add_video_frame_callback=None,
+            wants_any_video_frames_callback=None,
+            add_mixed_audio_chunk_callback=self.add_mixed_audio_chunk_callback if self.pipeline_configuration.websocket_stream_audio else None,
+            add_per_participant_video_frame_callback=self.add_per_participant_video_frame_callback if self.pipeline_configuration.websocket_stream_per_participant_video else None,
+            upsert_caption_callback=self.closed_caption_manager.upsert_caption if self.save_utterances_for_closed_captions() else None,
+            upsert_chat_message_callback=self.on_new_chat_message,
+            add_participant_event_callback=self.on_new_participant_event,
+            automatic_leave_configuration=self.automatic_leave_configuration,
+            per_participant_realtime_video_configuration=self.per_participant_realtime_video_configuration,
+            room_sync_source_participant_configuration=self.get_room_sync_source_participant_configuration(),
+            add_encoded_mp4_chunk_callback=None,
+            recording_view=self.bot_in_db.recording_view(),
+            should_create_debug_recording=self.bot_in_db.create_debug_recording(),
+            start_recording_screen_callback=self.screen_and_audio_recorder.start_recording if self.screen_and_audio_recorder else None,
+            stop_recording_screen_callback=self.screen_and_audio_recorder.stop_recording if self.screen_and_audio_recorder else None,
+            video_frame_size=self.bot_in_db.recording_dimensions(),
+            record_chat_messages_when_paused=self.bot_in_db.record_chat_messages_when_paused(),
+            disable_incoming_video=self.disable_incoming_video_for_web_bots(),
+            record_participant_speech_start_stop_events=self.bot_in_db.record_participant_speech_start_stop_events(),
+            create_guest_token_callback=self.create_webex_guest_token,
+            media_capture_health_signal_callback=self.on_media_capture_health_signal,
         )
 
     def get_zoom_oauth_credentials_via_credentials_record(self):
@@ -350,6 +413,7 @@ class BotController:
 
         return ZoomWebBotAdapter(
             display_name=self.bot_in_db.name,
+            bot_media_device_state_changed_by_other_participant_callback=self.on_bot_media_device_state_changed_by_other_participant,
             send_message_callback=self.on_message_from_adapter,
             add_audio_chunk_callback=self.get_per_participant_audio_chunk_callback(),
             meeting_url=self.bot_in_db.meeting_url,
@@ -378,6 +442,8 @@ class BotController:
             modify_dom_for_video_recording=self.should_modify_dom_for_video_recording_for_web_bots(),
             record_participant_speech_start_stop_events=self.bot_in_db.record_participant_speech_start_stop_events(),
             zoom_tokens=zoom_tokens,
+            add_per_participant_video_snapshot_callback=self.add_per_participant_video_snapshot_callback,
+            media_capture_health_signal_callback=self.on_media_capture_health_signal,
         )
 
     def get_zoom_bot_adapter(self):
@@ -386,7 +452,6 @@ class BotController:
         zoom_oauth_credentials, zoom_tokens = self.get_zoom_oauth_credentials_and_tokens()
 
         return ZoomBotAdapter(
-            use_one_way_audio=self.pipeline_configuration.transcribe_audio or self.pipeline_configuration.websocket_stream_per_participant_audio,
             use_mixed_audio=self.pipeline_configuration.record_audio or self.pipeline_configuration.rtmp_stream_audio or self.pipeline_configuration.websocket_stream_audio,
             use_video=self.pipeline_configuration.record_video or self.pipeline_configuration.rtmp_stream_video,
             display_name=self.bot_in_db.name,
@@ -416,12 +481,11 @@ class BotController:
         zoom_oauth_credentials, zoom_tokens = self.get_zoom_oauth_credentials_and_tokens()
 
         return ZoomRTMSAdapter(
-            use_one_way_audio=self.pipeline_configuration.transcribe_audio or self.pipeline_configuration.websocket_stream_per_participant_audio,
             use_mixed_audio=self.pipeline_configuration.record_audio or self.pipeline_configuration.rtmp_stream_audio or self.pipeline_configuration.websocket_stream_audio,
             use_video=self.pipeline_configuration.record_video or self.pipeline_configuration.rtmp_stream_video,
             send_message_callback=self.on_message_from_adapter,
             add_audio_chunk_callback=self.get_per_participant_audio_chunk_callback(),
-            upsert_caption_callback=self.closed_caption_manager.upsert_caption,
+            upsert_caption_callback=self.closed_caption_manager.upsert_caption if self.save_utterances_for_closed_captions() else None,
             zoom_client_id=zoom_oauth_credentials["client_id"],
             zoom_client_secret=zoom_oauth_credentials["client_secret"],
             zoom_rtms=self.bot_in_db.zoom_rtms(),
@@ -478,6 +542,8 @@ class BotController:
         meeting_type = self.get_meeting_type()
         if meeting_type == MeetingTypes.TEAMS:
             return self.adapter.get_per_participant_audio_utterance_delay_ms()
+        elif meeting_type == MeetingTypes.WEBEX:
+            return self.adapter.get_per_participant_audio_utterance_delay_ms()
         return 0
 
     def get_per_participant_audio_sample_rate(self):
@@ -493,6 +559,8 @@ class BotController:
             return 48000
         elif meeting_type == MeetingTypes.TEAMS:
             return 48000
+        elif meeting_type == MeetingTypes.WEBEX:
+            return 48000
 
     def mixed_audio_sample_rate(self):
         meeting_type = self.get_meeting_type()
@@ -507,6 +575,8 @@ class BotController:
             return 48000
         elif meeting_type == MeetingTypes.TEAMS:
             return 48000
+        elif meeting_type == MeetingTypes.WEBEX:
+            return 48000
 
     def get_audio_format(self):
         meeting_type = self.get_meeting_type()
@@ -520,6 +590,8 @@ class BotController:
         elif meeting_type == MeetingTypes.GOOGLE_MEET:
             return GstreamerPipeline.AUDIO_FORMAT_FLOAT
         elif meeting_type == MeetingTypes.TEAMS:
+            return GstreamerPipeline.AUDIO_FORMAT_FLOAT
+        elif meeting_type == MeetingTypes.WEBEX:
             return GstreamerPipeline.AUDIO_FORMAT_FLOAT
 
     def get_sleep_time_between_audio_output_chunks_seconds(self):
@@ -567,6 +639,25 @@ class BotController:
         logger.info("Telling room sync client to shutdown...")
         self.room_sync_client.cleanup()
 
+    def create_media_capture_health_monitor(self):
+        checks = []
+        # Per-participant audio is only collected when it's used for transcription, websocket streaming or room sync. Otherwise there is never any audio, so this check would always fire.
+        if self.get_per_participant_audio_chunk_sinks():
+            checks.append(CaptionsWithoutPerParticipantAudioCheck())
+
+        logger.info(f"Creating media capture health monitor with checks: {[type(check).__name__ for check in checks]}")
+        return MediaCaptureHealthMonitor(checks=checks, on_issue_detected=self.on_media_capture_issue_detected)
+
+    def on_media_capture_health_signal(self, signal):
+        GLib.idle_add(lambda: self.media_capture_health_monitor.record_signal(signal))
+
+    def on_media_capture_issue_detected(self, issue: MediaCaptureIssue):
+        logger.error(f"Media capture issue detected: {issue.message}")
+        log_entry_type = {
+            MediaCaptureIssueType.CAPTIONS_WITHOUT_PER_PARTICIPANT_AUDIO: BotLogEntryTypes.PER_PARTICIPANT_AUDIO_CAPTURE_FAILURE,
+        }[issue.issue_type]
+        BotLogManager.create_bot_log_entry(bot=self.bot_in_db, level=BotLogEntryLevels.ERROR, entry_type=log_entry_type, message=issue.message)
+
     def get_bot_adapter(self):
         meeting_type = self.get_meeting_type()
         if meeting_type == MeetingTypes.ZOOM:
@@ -580,6 +671,8 @@ class BotController:
             return self.get_google_meet_bot_adapter()
         elif meeting_type == MeetingTypes.TEAMS:
             return self.get_teams_bot_adapter()
+        elif meeting_type == MeetingTypes.WEBEX:
+            return self.get_webex_bot_adapter()
 
     def get_first_buffer_timestamp_ms(self):
         if self.screen_and_audio_recorder:
@@ -649,6 +742,7 @@ class BotController:
                 region_name=external_media_storage_credentials.get("region_name"),
                 access_key_id=external_media_storage_credentials.get("access_key_id"),
                 access_key_secret=external_media_storage_credentials.get("access_key_secret"),
+                ignore_configured_endpoint_urls=True,
             )
             file_uploader.upload_file(self.get_recording_file_location())
             file_uploader.wait_for_upload()
@@ -783,6 +877,8 @@ class BotController:
         self.pubsub = None
         self.pubsub_channel = f"bot_{self.bot_in_db.id}"
 
+        self.last_handled_per_participant_video_snapshot_request_id = None
+
         self.automatic_leave_configuration = AutomaticLeaveConfiguration(**self.bot_in_db.automatic_leave_settings())
 
         self.per_participant_realtime_video_configuration = PerParticipantRealtimeVideoConfiguration(
@@ -793,6 +889,8 @@ class BotController:
         self.pipeline_configuration = self.get_pipeline_configuration()
 
         self.main_thread_executor = MainThreadExecutor()
+
+        self.media_capture_health_monitor = None
 
     def get_pipeline_configuration(self):
         if self.bot_in_db.rtmp_destination_url():
@@ -862,6 +960,8 @@ class BotController:
         elif meeting_type == MeetingTypes.GOOGLE_MEET:
             return False
         elif meeting_type == MeetingTypes.TEAMS:
+            return False
+        elif meeting_type == MeetingTypes.WEBEX:
             return False
 
     def should_create_websocket_client_manager(self):
@@ -974,6 +1074,8 @@ class BotController:
             )
 
         self.room_sync_client = self.get_room_sync_client()
+
+        self.media_capture_health_monitor = self.create_media_capture_health_monitor()
 
         self.adapter = self.get_bot_adapter()
 
@@ -1191,8 +1293,67 @@ class BotController:
 
         chat_message_requests = self.bot_in_db.chat_message_requests.filter(state=BotChatMessageRequestStates.ENQUEUED).order_by("created_at", "id")
         for chat_message_request in chat_message_requests:
-            self.adapter.send_chat_message(text=chat_message_request.message, to_user_uuid=chat_message_request.to_user_uuid)
+            self.adapter.send_chat_message(
+                text=chat_message_request.message,
+                to_user_uuid=chat_message_request.to_user_uuid,
+                thread_id=chat_message_request.thread_id,
+            )
             BotChatMessageRequestManager.set_chat_message_request_sent(chat_message_request)
+
+    def take_action_based_on_per_participant_video_snapshot_request(self):
+        with PerParticipantVideoSnapshotStore() as snapshot_store:
+            snapshot_request = snapshot_store.get_request(self.bot_in_db.id)
+            # A repeated sync command for a request we've already started on shouldn't capture again
+            if not snapshot_request or snapshot_request.id == self.last_handled_per_participant_video_snapshot_request_id:
+                return
+            self.last_handled_per_participant_video_snapshot_request_id = snapshot_request.id
+
+            if not BotEventManager.is_state_that_can_capture_per_participant_video_snapshot(self.bot_in_db.state):
+                snapshot_store.set_result(snapshot_request.id, error=f"Bot is in state {BotStates.state_to_api_code(self.bot_in_db.state)} and cannot capture per participant video frames")
+                return
+
+        logger.info(f"Capturing per participant video snapshot for request {snapshot_request.id}")
+        self.adapter.capture_per_participant_video_snapshot(
+            request_id=snapshot_request.id,
+            per_participant_realtime_video_configuration=PerParticipantRealtimeVideoConfiguration(
+                webcam_configuration=PerParticipantRealtimeVideoSourceConfiguration(resolution=snapshot_request.webcam_resolution),
+                screenshare_configuration=PerParticipantRealtimeVideoSourceConfiguration(resolution=snapshot_request.screenshare_resolution),
+            ),
+        )
+
+    def add_per_participant_video_snapshot_callback(self, request_id: str, frames: list, error: str | None):
+        # Called from the adapter's websocket thread, which also carries the meeting audio and video,
+        # so the Redis write happens on the main loop instead
+        GLib.idle_add(lambda: self.save_per_participant_video_snapshot_result(request_id, frames, error))
+
+    def save_per_participant_video_snapshot_result(self, request_id: str, frames: list, error: str | None):
+        if error:
+            logger.warning(f"Failed to capture per participant video snapshot for request {request_id}: {error}")
+        else:
+            logger.info(f"Captured per participant video snapshot for request {request_id} with {len(frames)} frames")
+
+        # If the web server already stopped waiting, the result just expires unread.
+        # If the write fails, the web server times out waiting for this snapshot; nothing else is affected.
+        try:
+            # The timeout bounds how long the main loop can be held up by this write
+            with PerParticipantVideoSnapshotStore(socket_timeout_seconds=2) as snapshot_store:
+                snapshot_store.set_result(request_id, frames=frames, error=error)
+        except Exception as e:
+            logger.warning(f"Failed to save per participant video snapshot result for request {request_id}: {e}")
+
+    def take_action_based_on_chat_message_reaction_requests_in_db(self):
+        if not self.adapter.is_ready_to_send_chat_messages():
+            logger.info("Bot adapter is not ready to send chat messages, so not sending chat message reaction requests")
+            return
+
+        reaction_requests = self.bot_in_db.chat_message_reaction_requests.filter(state=BotChatMessageRequestStates.ENQUEUED).select_related("chat_message").order_by("created_at", "id")
+        for reaction_request in reaction_requests:
+            self.adapter.send_chat_message_reaction(
+                message_uuid=reaction_request.chat_message.platform_message_uuid,
+                emoji=reaction_request.emoji,
+                action=reaction_request.action,
+            )
+            BotChatMessageReactionRequestManager.set_chat_message_reaction_request_sent(reaction_request)
 
     def take_action_based_on_voice_agent_settings_in_db(self):
         if self.bot_in_db.should_launch_webpage_streamer():
@@ -1301,6 +1462,14 @@ class BotController:
                 logger.info(f"Syncing chat message requests for bot {self.bot_in_db.object_id}")
                 self.bot_in_db.refresh_from_db()
                 self.take_action_based_on_chat_message_requests_in_db()
+            elif command == "sync_per_participant_video_snapshot_requests":
+                logger.info(f"Syncing per participant video snapshot requests for bot {self.bot_in_db.object_id}")
+                self.bot_in_db.refresh_from_db()
+                self.take_action_based_on_per_participant_video_snapshot_request()
+            elif command == "sync_chat_message_reaction_requests":
+                logger.info(f"Syncing chat message reaction requests for bot {self.bot_in_db.object_id}")
+                self.bot_in_db.refresh_from_db()
+                self.take_action_based_on_chat_message_reaction_requests_in_db()
             elif command == "pause_recording":
                 logger.info(f"Pausing recording for bot {self.bot_in_db.object_id}")
                 self.bot_in_db.refresh_from_db()
@@ -1420,6 +1589,9 @@ class BotController:
 
             # Process captions
             self.closed_caption_manager.process_captions()
+
+            # Check that media is being captured
+            self.media_capture_health_monitor.evaluate()
 
             # Check if auto-leave conditions are met
             self.adapter.check_auto_leave_conditions()
@@ -1637,6 +1809,15 @@ class BotController:
     def on_new_chat_message(self, chat_message):
         GLib.idle_add(lambda: self.upsert_chat_message(chat_message))
 
+    def on_bot_media_device_state_changed_by_other_participant(self, event):
+        GLib.idle_add(lambda: self.handle_bot_media_device_state_changed_by_other_participant(event))
+
+    def handle_bot_media_device_state_changed_by_other_participant(self, event):
+        if self.room_sync_client is None:
+            return
+
+        self.room_sync_client.handle_bot_media_device_state_changed_by_other_participant(event)
+
     def on_message_that_webpage_streamer_connection_can_start(self):
         GLib.idle_add(lambda: self.take_action_based_on_voice_agent_settings_in_db())
 
@@ -1653,8 +1834,7 @@ class BotController:
             return
 
         # Mirror participant joins/leaves into the LiveKit room if room sync is enabled
-        # Don't sync the bot itself into the room
-        if self.room_sync_client is not None and not participant["participant_is_the_bot"]:
+        if self.room_sync_client is not None:
             self.room_sync_client.handle_participant_event(event, participant=participant)
 
         # Create participant record if it doesn't exist
@@ -2044,8 +2224,7 @@ class BotController:
                 return
 
             logger.info("Received message that we were blocked by platform repeatedly, so recreating pod")
-            # Run task to restart the bot pod with 1 minute delay
-            restart_bot_pod.apply_async(args=[self.bot_in_db.id], countdown=60)
+            restart_bot_pod.apply_async(args=[self.bot_in_db.id], countdown=settings.BLOCKED_BY_PLATFORM_POD_RESTART_DELAY_SECONDS)
             # Don't do the normal cleanup tasks because we'll be restarting the pod
             if self.main_loop and self.main_loop.is_running():
                 logger.info("Quitting main loop")
@@ -2254,6 +2433,7 @@ class BotController:
         if message.get("message") == BotAdapter.Messages.READY_TO_SEND_CHAT_MESSAGE:
             logger.info("Received message that bot is ready to send chat message")
             self.take_action_based_on_chat_message_requests_in_db()
+            self.take_action_based_on_chat_message_reaction_requests_in_db()
             return
 
         if message.get("message") == BotAdapter.Messages.READY_TO_SHOW_BOT_IMAGE:
@@ -2327,6 +2507,12 @@ class BotController:
         if message.get("message") == BotAdapter.Messages.WEBINAR_BOT_PROMOTED_TO_PANELIST:
             logger.info("Received message that webinar bot was promoted to panelist")
             BotLogManager.create_bot_log_entry(bot=self.bot_in_db, level=BotLogEntryLevels.INFO, entry_type=BotLogEntryTypes.WEBINAR_PANELIST_PROMOTION, message="Bot was promoted to panelist in webinar")
+            return
+
+        if message.get("message") == BotAdapter.Messages.AUTO_LEAVE_SILENCE_PENDING:
+            logger.info("Received message that bot will leave soon due to silence")
+            # Info level, not warning: leaving due to silence is expected behavior, not a problem
+            BotLogManager.create_bot_log_entry(bot=self.bot_in_db, level=BotLogEntryLevels.INFO, entry_type=BotLogEntryTypes.AUTO_LEAVE_SILENCE_PENDING, message=f"No audio detected for {message['seconds_of_silence']} seconds. Bot will leave the meeting in {message['seconds_until_leave']} seconds if no audio is detected.")
             return
 
         raise Exception(f"Received unexpected message from bot adapter: {message}")

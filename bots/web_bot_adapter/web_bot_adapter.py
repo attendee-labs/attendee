@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+import random
 import signal
 import subprocess
 import threading
@@ -22,12 +23,12 @@ from websockets.sync.client import connect
 from websockets.sync.server import serve
 
 from bots.automatic_leave_configuration import AutomaticLeaveConfiguration
-from bots.automatic_leave_utils import participant_is_another_bot
+from bots.automatic_leave_utils import participant_is_another_bot, silence_detection_should_activate
 from bots.bot_adapter import BotAdapter
+from bots.media_capture_health_signals import MediaCaptureHealthSignal, MediaCaptureHealthSignalDebouncer
 from bots.models import ParticipantEventTypes, RecordingViews
 from bots.per_participant_realtime_video_configuration import PerParticipantRealtimeVideoConfiguration
 from bots.room_sync_source_participant_configuration import RoomSyncSourceParticipantConfiguration
-from bots.room_sync_utils import add_bot_indicator_to_display_name
 from bots.utils import half_ceil, mask_url_query_param_values, scale_i420
 
 from .debug_screen_recorder import DebugScreenRecorder
@@ -60,13 +61,15 @@ class WebBotAdapter(BotAdapter):
         should_create_debug_recording: bool,
         start_recording_screen_callback,
         stop_recording_screen_callback,
+        bot_media_device_state_changed_by_other_participant_callback,
         video_frame_size: tuple[int, int],
         record_chat_messages_when_paused: bool,
         disable_incoming_video: bool,
         record_participant_speech_start_stop_events: bool,
         room_sync_source_participant_configuration: RoomSyncSourceParticipantConfiguration | None,
+        media_capture_health_signal_callback,
     ):
-        self.display_name = display_name if not room_sync_source_participant_configuration else add_bot_indicator_to_display_name(display_name)
+        self.display_name = display_name
         self.send_message_callback = send_message_callback
         self.add_audio_chunk_callback = add_audio_chunk_callback
         self.add_mixed_audio_chunk_callback = add_mixed_audio_chunk_callback
@@ -76,7 +79,10 @@ class WebBotAdapter(BotAdapter):
         self.add_encoded_mp4_chunk_callback = add_encoded_mp4_chunk_callback
         self.upsert_caption_callback = upsert_caption_callback
         self.upsert_chat_message_callback = upsert_chat_message_callback
+        self.bot_media_device_state_changed_by_other_participant_callback = bot_media_device_state_changed_by_other_participant_callback
         self.add_participant_event_callback = add_participant_event_callback
+        self.media_capture_health_signal_callback = media_capture_health_signal_callback
+        self.media_capture_health_signal_debouncer = MediaCaptureHealthSignalDebouncer(interval_seconds=180)
         self.start_recording_screen_callback = start_recording_screen_callback
         self.stop_recording_screen_callback = stop_recording_screen_callback
         self.recording_view = recording_view
@@ -101,6 +107,7 @@ class WebBotAdapter(BotAdapter):
         self.cleaned_up = False
 
         self.websocket_port = None
+        self.websocket_host = None
         self.websocket_server = None
         self.websocket_thread = None
         self.last_websocket_message_processed_time = None
@@ -127,6 +134,8 @@ class WebBotAdapter(BotAdapter):
         self.debug_screen_recorder = None
 
         self.silence_detection_activated = False
+        # The last audio timestamp we logged a pending silence auto-leave for, so we log once per stretch of silence
+        self.silence_pending_logged_for_last_audio_at = None
         self.joined_at = None
         self.recording_permission_granted_at = None
 
@@ -178,6 +187,20 @@ class WebBotAdapter(BotAdapter):
             return True
 
         return False
+
+    def handle_meeting_id_change(self, json_data):
+        previous_meeting_id = json_data.get("previousMeetingId")
+        new_meeting_id = json_data.get("newMeetingId")
+        if not new_meeting_id:
+            return
+
+        # Only accept the change if it is a change from the meeting id we currently have
+        if self.meeting_uuid and previous_meeting_id != self.meeting_uuid:
+            logger.info(f"Ignoring meeting id change because previous meeting id does not match. meeting_uuid: {self.meeting_uuid} previous_meeting_id: {previous_meeting_id} new_meeting_id: {new_meeting_id}")
+            return
+
+        logger.info(f"meeting_uuid changed from {self.meeting_uuid} to {new_meeting_id}")
+        self.meeting_uuid = new_meeting_id
 
     # In Teams someone can send a chat message into the meeting even if
     # they are not in the meeting. We lazily insert them as inactive participants
@@ -302,6 +325,7 @@ class WebBotAdapter(BotAdapter):
             audio_data = (audio_data * 32768.0).astype(np.int16)
 
             self.add_audio_chunk_callback(participant_id, datetime.datetime.utcnow(), audio_data.tobytes())
+            self.send_media_capture_health_signal(MediaCaptureHealthSignal.PER_PARTICIPANT_AUDIO)
 
     def process_per_participant_video_frame(self, message):
         if self.recording_paused:
@@ -324,6 +348,9 @@ class WebBotAdapter(BotAdapter):
 
     def number_of_participants_ever_in_meeting_excluding_other_bots(self):
         return len([participant_uuid for participant_uuid, participant in self.participants_info.items() if participant_uuid in self.participant_uuids_that_were_ever_in_meeting and not participant_is_another_bot(participant["fullName"], participant["isCurrentUser"], self.automatic_leave_configuration)])
+
+    def number_of_participants_currently_in_meeting_excluding_other_bots(self):
+        return len([participant for participant in self.participants_info.values() if participant["active"] and not participant_is_another_bot(participant["fullName"], participant["isCurrentUser"], self.automatic_leave_configuration)])
 
     def update_only_one_participant_in_meeting_at(self):
         if not self.joined_at:
@@ -386,6 +413,21 @@ class WebBotAdapter(BotAdapter):
         self.last_audio_message_processed_time = time.time()
         self.upsert_caption_callback(json_data["caption"])
 
+    def send_media_capture_health_signal(self, signal: MediaCaptureHealthSignal):
+        if not self.media_capture_health_signal_callback:
+            return
+
+        if not self.media_capture_health_signal_debouncer.should_emit(signal, time.time()):
+            return
+
+        self.media_capture_health_signal_callback(signal)
+
+    def handle_caption_activity(self):
+        if self.recording_paused:
+            return
+
+        self.send_media_capture_health_signal(MediaCaptureHealthSignal.CAPTION_ACTIVITY)
+
     def handle_participant_speech_start_stop_event(self, json_data):
         self.add_participant_event_callback({"participant_uuid": json_data["participantId"], "event_type": ParticipantEventTypes.SPEECH_START if json_data["isSpeechStart"] else ParticipantEventTypes.SPEECH_STOP, "event_data": {}, "timestamp_ms": int(json_data["timestamp"])})
 
@@ -399,6 +441,16 @@ class WebBotAdapter(BotAdapter):
         self.lazily_insert_participant_for_chat_message(json_data)
 
         self.upsert_chat_message_callback(json_data)
+
+    def handle_per_participant_video_snapshot_result(self, json_data):
+        # Overridden by adapters that support per participant video snapshots
+        logger.warning("Received per participant video snapshot result for request %s, but this adapter does not support snapshots", json_data.get("requestId"))
+
+    def handle_bot_media_device_state_changed_by_other_participant(self, json_data):
+        if not self.bot_media_device_state_changed_by_other_participant_callback:
+            return
+
+        self.bot_media_device_state_changed_by_other_participant_callback(json_data)
 
     def mask_transcript_if_required(self, json_data):
         if not settings.MASK_TRANSCRIPT_IN_LOGS:
@@ -440,6 +492,9 @@ class WebBotAdapter(BotAdapter):
                     if json_data_is_dict:
                         if json_data.get("type") == "CaptionUpdate":
                             logger.info("Received JSON message: %s", self.mask_transcript_if_required(json_data))
+                        elif json_data.get("type") == "PerParticipantVideoSnapshotResult":
+                            # Don't log the frames themselves
+                            logger.info("Received JSON message: PerParticipantVideoSnapshotResult for request %s with %s frames", json_data.get("requestId"), len(json_data.get("frames") or []))
                         else:
                             logger.info("Received JSON message: %s", json_data)
 
@@ -450,8 +505,17 @@ class WebBotAdapter(BotAdapter):
                         elif json_data.get("type") == "CaptionUpdate":
                             self.handle_caption_update(json_data)
 
+                        elif json_data.get("type") == "CaptionActivity":
+                            self.handle_caption_activity()
+
                         elif json_data.get("type") == "ChatMessage":
                             self.handle_chat_message(json_data)
+
+                        elif json_data.get("type") == "PerParticipantVideoSnapshotResult":
+                            self.handle_per_participant_video_snapshot_result(json_data)
+
+                        elif json_data.get("type") == "BotMediaDeviceStateChangedByOtherParticipant":
+                            self.handle_bot_media_device_state_changed_by_other_participant(json_data)
 
                         elif json_data.get("type") == "ParticipantSpeechStartStopEvent":
                             self.handle_participant_speech_start_stop_event(json_data)
@@ -494,6 +558,9 @@ class WebBotAdapter(BotAdapter):
                             if json_data.get("change") == "failed_to_join":
                                 self.handle_failed_to_join(json_data.get("reason"))
 
+                        elif json_data.get("type") == "MeetingIdChange":
+                            self.handle_meeting_id_change(json_data)
+
                         elif json_data.get("type") == "RecordingPermissionChange":
                             if json_data.get("change") == "granted":
                                 self.after_bot_can_record_meeting()
@@ -501,7 +568,7 @@ class WebBotAdapter(BotAdapter):
                                 self.after_bot_recording_permission_denied()
 
                         elif json_data.get("type") == "ClosedCaptionStatusChange":
-                            if json_data.get("change") == "save_caption_not_allowed":
+                            if json_data.get("change") in ("save_caption_not_allowed", "could_not_enable_closed_captions"):
                                 self.could_not_enable_closed_captions()
 
                 elif message_type == 2:  # VIDEO
@@ -526,24 +593,35 @@ class WebBotAdapter(BotAdapter):
 
         websocket_handler = self.handle_websocket if self.livekit_websocket_bridge is None else self.handle_websocket_with_livekit_bridge
 
-        if settings.ENABLE_BOT_WEBSOCKET_PORT_SELECTION_BY_OS:
-            # Port 0 lets the OS pick a free port, so bots sharing a network namespace
-            # (celery workers, host networking) can't collide on a fixed port.
-            self.websocket_server = serve(
-                websocket_handler,
-                "localhost",
-                0,
-                compression=None,
-                max_size=None,
-            )
-            port = self.websocket_server.socket.getsockname()[1]
-            logger.info(f"Websocket server started on ws://localhost:{port}")
-            self.websocket_port = port
-            self.websocket_server.serve_forever()
-            return
-
         port = self.get_websocket_port()
         max_retries = 10
+
+        if settings.ENABLE_BOT_WEBSOCKET_PORT_SELECTION_BY_OS:
+            # Bots sharing a network namespace (celery workers, host networking) each bind the platform's
+            # fixed port on their own random loopback IP (all of 127.0.0.0/8 is loopback on Linux).
+            # init_driver maps localhost to that IP in Chrome, so the page still connects to ws://localhost:<port>,
+            # which keeps CSPs that only allow a specific port (e.g. Teams' connect-src ws://localhost:8097) happy.
+            for attempt in range(max_retries):
+                host = f"127.{random.randint(1, 254)}.{random.randint(0, 255)}.{random.randint(1, 254)}"
+                try:
+                    self.websocket_server = serve(
+                        websocket_handler,
+                        host,
+                        port,
+                        compression=None,
+                        max_size=None,
+                    )
+                except OSError as e:
+                    if e.errno == 98:  # Address already in use
+                        logger.info(f"{host}:{port} is already in use, trying another loopback IP...")
+                        continue
+                    raise
+                logger.info(f"Websocket server started on ws://{host}:{port}")
+                self.websocket_host = host
+                self.websocket_port = port
+                self.websocket_server.serve_forever()
+                return
+            raise Exception(f"Could not find available loopback IP after {max_retries} attempts")
 
         for attempt in range(max_retries):
             try:
@@ -589,7 +667,8 @@ class WebBotAdapter(BotAdapter):
     def capture_screenshot_and_mhtml_file(self):
         # Take a screenshot and mhtml file of the page, because it is helpful to have for debugging
         current_time = datetime.datetime.now()
-        timestamp = current_time.strftime("%Y%m%d_%H%M%S")
+        # Microseconds keep this from colliding with another capture taken in the same second
+        timestamp = current_time.strftime("%Y%m%d_%H%M%S_%f")
         screenshot_path = f"/tmp/ui_element_not_found_{timestamp}.png"
         try:
             self.driver.save_screenshot(screenshot_path)
@@ -641,24 +720,7 @@ class WebBotAdapter(BotAdapter):
         )
 
     def send_debug_screenshot_message(self, step, exception, inner_exception):
-        current_time = datetime.datetime.now()
-        timestamp = current_time.strftime("%Y%m%d_%H%M%S")
-        screenshot_path = f"/tmp/ui_element_not_found_{timestamp}.png"
-        try:
-            self.driver.save_screenshot(screenshot_path)
-        except Exception as e:
-            logger.warning(f"Error saving screenshot: {e}")
-            screenshot_path = None
-
-        mhtml_file_path = f"/tmp/page_snapshot_{timestamp}.mhtml"
-        try:
-            result = self.driver.execute_cdp_cmd("Page.captureSnapshot", {})
-            mhtml_bytes = result["data"]  # Extract the data from the response dictionary
-            with open(mhtml_file_path, "w", encoding="utf-8") as f:
-                f.write(mhtml_bytes)
-        except Exception as e:
-            logger.warning(f"Error saving mhtml: {e}")
-            mhtml_file_path = None
+        screenshot_path, mhtml_file_path, current_time = self.capture_screenshot_and_mhtml_file()
 
         self.send_message_callback(
             {
@@ -813,6 +875,7 @@ class WebBotAdapter(BotAdapter):
         options.add_argument("--disable-application-cache")
         options.add_argument("--disable-dev-shm-usage")
         options.add_argument("--disable-blink-features=AutomationControlled")
+        options.add_argument("--disable-features=LocalNetworkAccessChecks")
         options.add_experimental_option("excludeSwitches", ["enable-automation"])
 
         if os.getenv("ENABLE_CHROME_SANDBOX", "false").lower() != "true":
@@ -831,17 +894,27 @@ class WebBotAdapter(BotAdapter):
         if settings.MONITOR_DOMAIN_ALLOWLIST_IN_CHROME:
             options.set_capability("webSocketUrl", True)
 
+        if self.websocket_host:
+            options.add_argument(f"--host-resolver-rules=MAP localhost {self.websocket_host}")
+
         self.add_subclass_specific_chrome_options(options)
 
         if self.driver:
             self.teardown_driver(graceful_shutdown_fn=self.default_graceful_driver_shutdown)
             self.driver = None
 
-        self.driver = webdriver.Chrome(options=options, service=Service(executable_path="/usr/local/bin/chromedriver"))
+        chrome_timezone = os.getenv("CHROME_TIMEZONE")
+        if chrome_timezone:
+            logger.info(f"Setting Chrome timezone to {chrome_timezone}")
+        service = Service(
+            executable_path="/usr/local/bin/chromedriver",
+            env={**os.environ, "TZ": chrome_timezone} if chrome_timezone else None,
+        )
+        self.driver = webdriver.Chrome(options=options, service=service)
         self.start_domain_allow_list_listener()
         logger.info(f"web driver server initialized at port {self.driver.service.port}")
 
-        initial_data_code = f"window.initialData = {{websocketPort: {self.websocket_port}, videoFrameWidth: {self.video_frame_size[0]}, videoFrameHeight: {self.video_frame_size[1]}, botName: {json.dumps(self.display_name)}, addClickRipple: {'true' if self.should_create_debug_recording else 'false'}, recordingView: '{self.recording_view}', sendMixedAudio: {'true' if self.add_mixed_audio_chunk_callback else 'false'}, sendPerParticipantAudio: {'true' if self.add_audio_chunk_callback else 'false'}, perParticipantRealtimeVideoConfiguration: {json.dumps(self.per_participant_realtime_video_configuration.to_dict())}, roomSyncSourceParticipantConfiguration: {json.dumps(self.room_sync_source_participant_configuration.to_dict()) if self.room_sync_source_participant_configuration else 'null'}, sendPerParticipantVideo: {'true' if self.add_per_participant_video_frame_callback else 'false'}, collectCaptions: {'true' if self.upsert_caption_callback else 'false'}, recordParticipantSpeechStartStopEvents: {'true' if self.record_participant_speech_start_stop_events else 'false'}}}"
+        initial_data_code = f"window.initialData = {{websocketPort: {self.websocket_port}, videoFrameWidth: {self.video_frame_size[0]}, videoFrameHeight: {self.video_frame_size[1]}, botName: {json.dumps(self.display_name)}, addClickRipple: {'true' if self.should_create_debug_recording else 'false'}, recordingView: '{self.recording_view}', sendMixedAudio: {'true' if self.add_mixed_audio_chunk_callback else 'false'}, sendPerParticipantAudio: {'true' if self.add_audio_chunk_callback else 'false'}, perParticipantRealtimeVideoConfiguration: {json.dumps(self.per_participant_realtime_video_configuration.to_dict())}, roomSyncSourceParticipantConfiguration: {json.dumps(self.room_sync_source_participant_configuration.to_dict()) if self.room_sync_source_participant_configuration else 'null'}, sendPerParticipantVideo: {'true' if self.add_per_participant_video_frame_callback else 'false'}, collectCaptions: {'true' if self.upsert_caption_callback else 'false'}, sendCaptionActivity: {'true' if self.media_capture_health_signal_callback else 'false'}, recordParticipantSpeechStartStopEvents: {'true' if self.record_participant_speech_start_stop_events else 'false'}}}"
 
         # Get directory of current file
         current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -1083,7 +1156,7 @@ class WebBotAdapter(BotAdapter):
                 num_expected_exceptions += 1
                 if num_expected_exceptions % 5 == 0:
                     num_retries += 1
-                    logger.info(f"Failed to join meeting and the {e.__class__.__name__} exception is expected and {num_expected_exceptions} expected exceptions have occurred, so incrementing num_retries. This usually indicates that the meeting has not started yet, so we will wait for the configured amount of time which is 180 seconds before retrying")
+                    logger.info(f"Failed to join meeting and the {e.__class__.__name__} exception is expected and {num_expected_exceptions} expected exceptions have occurred, so incrementing num_retries. This usually indicates that the meeting has not started yet, so we will restart the pod after {settings.BLOCKED_BY_PLATFORM_POD_RESTART_DELAY_SECONDS} seconds and retry")
                     # We're going to start a new pod to see if that fixes the issue
                     self.send_message_callback({"message": self.Messages.BLOCKED_BY_PLATFORM_REPEATEDLY})
                     return
@@ -1347,13 +1420,20 @@ class WebBotAdapter(BotAdapter):
                 self.send_message_callback({"message": self.Messages.ADAPTER_REQUESTED_BOT_LEAVE_MEETING, "leave_reason": BotAdapter.LEAVE_REASON.AUTO_LEAVE_ONLY_PARTICIPANT_IN_MEETING})
                 return
 
-        if not self.silence_detection_activated and self.joined_at is not None and time.time() - self.joined_at > self.automatic_leave_configuration.silence_activate_after_seconds:
+        if not self.silence_detection_activated and self.joined_at is not None and silence_detection_should_activate(automatic_leave_configuration=self.automatic_leave_configuration, seconds_since_joined=time.time() - self.joined_at, get_number_of_participants_currently_in_meeting_excluding_other_bots=self.number_of_participants_currently_in_meeting_excluding_other_bots):
             self.silence_detection_activated = True
             self.last_audio_message_processed_time = time.time()
-            logger.info(f"Silence detection activated after {self.automatic_leave_configuration.silence_activate_after_seconds} seconds")
+            logger.info(f"Silence detection activated after {time.time() - self.joined_at:.0f} seconds")
 
         if self.last_audio_message_processed_time is not None and self.silence_detection_activated:
-            if time.time() - self.last_audio_message_processed_time > self.automatic_leave_configuration.silence_timeout_seconds:
+            seconds_of_silence = time.time() - self.last_audio_message_processed_time
+            silence_pending_log_after_seconds = self.automatic_leave_configuration.silence_pending_log_after_seconds
+            if silence_pending_log_after_seconds is not None and seconds_of_silence > silence_pending_log_after_seconds and self.silence_pending_logged_for_last_audio_at != self.last_audio_message_processed_time:
+                self.silence_pending_logged_for_last_audio_at = self.last_audio_message_processed_time
+                logger.info(f"Logging pending silence auto-leave because there was no audio for {silence_pending_log_after_seconds} seconds")
+                self.send_message_callback({"message": self.Messages.AUTO_LEAVE_SILENCE_PENDING, "seconds_of_silence": silence_pending_log_after_seconds, "seconds_until_leave": self.automatic_leave_configuration.silence_timeout_seconds - silence_pending_log_after_seconds})
+
+            if seconds_of_silence > self.automatic_leave_configuration.silence_timeout_seconds:
                 logger.info(f"Auto-leaving meeting because there was no audio for {self.automatic_leave_configuration.silence_timeout_seconds} seconds")
                 self.send_message_callback({"message": self.Messages.ADAPTER_REQUESTED_BOT_LEAVE_MEETING, "leave_reason": BotAdapter.LEAVE_REASON.AUTO_LEAVE_SILENCE})
                 return
@@ -1432,8 +1512,11 @@ class WebBotAdapter(BotAdapter):
         # Call the JavaScript function to enqueue the PCM chunk
         self.driver.execute_script("window.botOutputManager.playPCMAudio(arguments[0], arguments[1]);", audio_data, sample_rate)
 
-    def send_chat_message(self, text, to_user_uuid):
+    def send_chat_message(self, text, to_user_uuid, thread_id=None):
         logger.info("send_chat_message not supported in web bots")
+
+    def send_chat_message_reaction(self, message_uuid, emoji, action):
+        logger.info("send_chat_message_reaction not supported in this bot")
 
     # Sub-classes can override this to add class-specific initial data code
     def subclass_specific_initial_data_code(self):
