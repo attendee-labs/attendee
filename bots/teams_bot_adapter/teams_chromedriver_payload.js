@@ -3711,6 +3711,104 @@ window.botOutputManager = botOutputManager;
     };
 })();
 
+// Sends chat messages through the Teams Apollo client instead of typing into the chat input.
+(function () {
+    let cachedApolloClient = null;
+
+    const isApolloClient = (c) => c && typeof c.mutate === "function" && c.cache && c.link;
+
+    // Walk up the React fiber tree to find <ApolloProvider client=...>.
+    function findApolloClient() {
+        if (isApolloClient(cachedApolloClient)) return cachedApolloClient;
+        // Only set if devtools are enabled
+        if (isApolloClient(window.__APOLLO_CLIENT__)) {
+            cachedApolloClient = window.__APOLLO_CLIENT__;
+            return cachedApolloClient;
+        }
+        for (const el of document.querySelectorAll("body *")) {
+            const key = Object.keys(el).find((k) => k.startsWith("__reactFiber$"));
+            if (!key) continue;
+            for (let f = el[key]; f; f = f.return) {
+                const p = f.memoizedProps;
+                if (isApolloClient(p?.client)) {
+                    cachedApolloClient = p.client;
+                    return cachedApolloClient;
+                }
+                if (isApolloClient(p?.value?.client)) {
+                    cachedApolloClient = p.value.client;
+                    return cachedApolloClient;
+                }
+            }
+        }
+        return null;
+    }
+
+    // Equivalent to:
+    //   mutation sendMessage($convId:ID!,$message:SendMessageInput!,$action:SendMessageAction!)
+    //     { sendMessage(convId:$convId,message:$message,action:$action) { id } }
+    // Built by hand so we don't need the bundle's gql() function.
+    const name = (value) => ({ kind: "Name", value });
+    const variable = (n) => ({ kind: "Variable", name: name(n) });
+    const SEND_MESSAGE = {
+        kind: "Document",
+        definitions: [{
+            kind: "OperationDefinition",
+            operation: "mutation",
+            name: name("sendMessage"),
+            directives: [],
+            variableDefinitions: [["convId", "ID"], ["message", "SendMessageInput"], ["action", "SendMessageAction"]].map(
+                ([n, t]) => ({
+                    kind: "VariableDefinition",
+                    variable: variable(n),
+                    type: { kind: "NonNullType", type: { kind: "NamedType", name: name(t) } },
+                    directives: [],
+                })
+            ),
+            selectionSet: {
+                kind: "SelectionSet",
+                selections: [{
+                    kind: "Field",
+                    name: name("sendMessage"),
+                    arguments: ["convId", "message", "action"].map((n) => ({ kind: "Argument", name: name(n), value: variable(n) })),
+                    directives: [],
+                    selectionSet: {
+                        kind: "SelectionSet",
+                        selections: [{ kind: "Field", name: name("id"), arguments: [], directives: [] }],
+                    },
+                }],
+            },
+        }],
+    };
+
+    // Teams' clientMessageId generator returns a 19-digit random numeric string.
+    const generateClientMessageId = () =>
+        Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => String(n)).join("").padEnd(19, "0").slice(0, 19);
+
+    // html=true sends messageType "RichText/Html" (content should be HTML, e.g. "<p>hi</p>").
+    // convId defaults to the meeting chat thread, e.g. "19:meeting_XXXX@thread.v2".
+    window.sendTeamsChatMessage = async function (content, { html = false, convId, replyChainId } = {}) {
+        const resolvedConvId = convId ?? window.callManager?.getThreadId();
+        if (!resolvedConvId) throw new Error("Meeting chat thread id not found");
+
+        const client = findApolloClient();
+        if (!client) throw new Error("Apollo client not found");
+
+        return client.mutate({
+            mutation: SEND_MESSAGE,
+            variables: {
+                convId: resolvedConvId,
+                action: "Create",
+                message: {
+                    content,
+                    messageType: html ? "RichText/Html" : "Text",
+                    clientMessageId: generateClientMessageId(),
+                    ...(replyChainId ? { replyChainId } : {}),
+                },
+            },
+        });
+    };
+})();
+
 class ConnectionStateManager {
     constructor() {
         this.didMeetingEndButShouldRetryJoin = false;
