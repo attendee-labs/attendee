@@ -84,6 +84,13 @@ class ChatMessageReactionTest(TestCase):
         mock_send_sync_command.assert_called_once_with(self.bot, "sync_chat_message_reaction_requests")
         self.assertEqual(BotChatMessageReactionRequest.objects.get(bot=self.bot).emoji, "❤️")
 
+    def test_status_emoji_are_accepted(self):
+        for emoji in ["❌", "⏹️", "🕵️", "👋"]:
+            with self.subTest(emoji=emoji):
+                response, _ = self._post_reaction({"message_id": self.chat_message.object_id, "emoji": emoji})
+
+                self.assertEqual(response.status_code, 200, response.content)
+
     def test_unknown_chat_message_returns_404(self):
         response, mock_send_sync_command = self._post_reaction({"message_id": "msg_doesnotexist0000", "emoji": "👀"})
 
