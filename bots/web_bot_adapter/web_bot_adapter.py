@@ -1080,8 +1080,10 @@ class WebBotAdapter(BotAdapter):
     def repeatedly_attempt_to_join_meeting(self):
         logger.info(f"Trying to join meeting at {self.meeting_url}")
 
-        # Expected exceptions are ones that we expect to happen and are not a big deal, so we only increment num_retries once every three expected exceptions
+        # Expected exceptions are ones that we expect to happen and are not a big deal, so they are tracked separately
+        # from num_retries. After max_expected_exceptions of them we request a pod restart.
         num_expected_exceptions = 0
+        max_expected_exceptions = 5
         num_retries = 0
         max_retries = 3
         authorized_user_not_in_meeting_first_seen_at = None
@@ -1148,20 +1150,14 @@ class WebBotAdapter(BotAdapter):
                 logger.warning(f"Failed to join meeting and the {e.__class__.__name__} exception is infinitely retryable so retrying")
 
             except UiRetryableExpectedException as e:
-                if num_retries >= max_retries:
-                    logger.info(f"Failed to join meeting and the {e.__class__.__name__} exception is retryable but the number of retries exceeded the limit and there were {num_expected_exceptions} expected exceptions, so returning")
-                    self.send_debug_screenshot_message(step=e.step, exception=e, inner_exception=e.inner_exception)
-                    return
-
                 num_expected_exceptions += 1
-                if num_expected_exceptions % 5 == 0:
-                    num_retries += 1
-                    logger.info(f"Failed to join meeting and the {e.__class__.__name__} exception is expected and {num_expected_exceptions} expected exceptions have occurred, so incrementing num_retries. This usually indicates that the meeting has not started yet, so we will restart the pod after {settings.BLOCKED_BY_PLATFORM_POD_RESTART_DELAY_SECONDS} seconds and retry")
+                if num_expected_exceptions >= max_expected_exceptions:
+                    logger.info(f"Failed to join meeting and the {e.__class__.__name__} exception is expected and {num_expected_exceptions} expected exceptions have occurred. This usually indicates that the meeting has not started yet, so we will restart the pod after {settings.BLOCKED_BY_PLATFORM_POD_RESTART_DELAY_SECONDS} seconds and retry")
                     # We're going to start a new pod to see if that fixes the issue
                     self.send_message_callback({"message": self.Messages.BLOCKED_BY_PLATFORM_REPEATEDLY})
                     return
                 else:
-                    logger.info(f"Failed to join meeting and the {e.__class__.__name__} exception is expected so not incrementing num_retries, but {num_expected_exceptions} expected exceptions have occurred")
+                    logger.info(f"Failed to join meeting and the {e.__class__.__name__} exception is expected so retrying, {num_expected_exceptions} expected exceptions have occurred")
 
             except UiRetryableException as e:
                 if num_retries >= max_retries:
