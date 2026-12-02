@@ -68,7 +68,7 @@ class ChatMessageReactionTest(TestCase):
         self.assertIn("action", response.json())
 
     def test_emoji_not_in_allow_list_is_rejected(self):
-        for emoji in ["🦄", "❤", "👍🏽", "not an emoji"]:
+        for emoji in ["🦄", "❤", "👍🏽", "\U0001f575\ufe0f", "🫠", "🫡", "not an emoji"]:
             with self.subTest(emoji=emoji):
                 response, mock_send_sync_command = self._post_reaction({"message_id": self.chat_message.object_id, "emoji": emoji})
 
@@ -85,7 +85,7 @@ class ChatMessageReactionTest(TestCase):
         self.assertEqual(BotChatMessageReactionRequest.objects.get(bot=self.bot).emoji, "❤️")
 
     def test_status_emoji_are_accepted(self):
-        for emoji in ["❌", "⏹️", "🕵️", "👋"]:
+        for emoji in ["❌", "⏹️", "\U0001f575", "👋"]:
             with self.subTest(emoji=emoji):
                 response, _ = self._post_reaction({"message_id": self.chat_message.object_id, "emoji": emoji})
 

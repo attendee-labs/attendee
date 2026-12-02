@@ -1167,7 +1167,8 @@ class PerParticipantVideoSnapshotSerializer(serializers.Serializer):
     frames = PerParticipantVideoFrameSerializer(many=True, help_text="One frame per participant video source that was visible to the bot when the snapshot was taken. Empty if nothing matching the request was visible.")
 
 
-# Fully qualified forms, so reactions match the ones Zoom's emoji picker sends.
+# The exact strings Zoom's emoji picker sends (mostly fully qualified), so a bot's reaction and a participant's
+# land on the same count. Emoji missing from Zoom's emoji data show as a blank reaction, so they aren't listed.
 ALLOWED_CHAT_MESSAGE_REACTION_EMOJIS = (
     "😂",
     "❤️",
@@ -1224,7 +1225,6 @@ ALLOWED_CHAT_MESSAGE_REACTION_EMOJIS = (
     "💡",
     "📈",
     "🤯",
-    "🫡",
     "🧠",
     "🤝",
     "💰",
@@ -1252,8 +1252,7 @@ ALLOWED_CHAT_MESSAGE_REACTION_EMOJIS = (
     "⭐",
     "🧐",
     "😬",
-    "🫠",
-    "🕵️",
+    "\U0001f575",  # 🕵 without U+FE0F, as Zoom's picker sends it
     "👆",
     "👇",
 )
