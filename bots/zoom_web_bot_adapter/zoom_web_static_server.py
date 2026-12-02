@@ -4,6 +4,8 @@ import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+from django.conf import settings
+
 
 class _COOPCOEPHandler(SimpleHTTPRequestHandler):
     # directory is set dynamically below
@@ -53,7 +55,7 @@ def start_zoom_web_static_server() -> int:
     # With celery, it will keep running after the task finishes.
     # The static file server is only used for to load the page, so we could probably also
     # shut it down even if we were using kubernetes, but erroring on the side of caution.
-    if os.getenv("LAUNCH_BOT_METHOD") != "kubernetes":
+    if settings.LAUNCH_BOT_METHOD != "kubernetes":
         timeout_seconds = 60 * 60  # 1 hour
         shutdown_timer = threading.Timer(timeout_seconds, _shutdown)
         shutdown_timer.daemon = True

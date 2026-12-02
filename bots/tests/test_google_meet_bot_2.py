@@ -187,7 +187,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
         self.bot.save()
 
         # Set bot launch method to kubernetes
-        with patch.dict(os.environ, {"LAUNCH_BOT_METHOD": "kubernetes"}):
+        with override_settings(LAUNCH_BOT_METHOD="kubernetes"):
             # Import and run the command
             from bots.management.commands.clean_up_bots_with_heartbeat_timeout_or_that_never_launched import Command
 
@@ -255,7 +255,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
         self.bot.state = BotStates.JOINED_RECORDING
         self.bot.save()
 
-        with patch.dict(os.environ, {"LAUNCH_BOT_METHOD": "kubernetes"}):
+        with override_settings(LAUNCH_BOT_METHOD="kubernetes"):
             from bots.management.commands.clean_up_bots_with_heartbeat_timeout_or_that_never_launched import Command
 
             command = Command()
@@ -491,7 +491,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
         self.bot.save()
 
         # Set bot launch method to kubernetes
-        with patch.dict(os.environ, {"LAUNCH_BOT_METHOD": "kubernetes"}):
+        with override_settings(LAUNCH_BOT_METHOD="kubernetes"):
             # Import and run the command
             from bots.management.commands.clean_up_bots_with_heartbeat_timeout_or_that_never_launched import Command
 
@@ -541,7 +541,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
         self.bot.created_at = two_days_ago
         self.bot.save()
 
-        with patch.dict(os.environ, {"LAUNCH_BOT_METHOD": "kubernetes"}):
+        with override_settings(LAUNCH_BOT_METHOD="kubernetes"):
             from bots.management.commands.clean_up_bots_with_heartbeat_timeout_or_that_never_launched import Command
 
             Command().handle()
@@ -602,7 +602,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
         self.bot.save()
 
         # Set bot launch method to kubernetes
-        with patch.dict(os.environ, {"LAUNCH_BOT_METHOD": "kubernetes"}):
+        with override_settings(LAUNCH_BOT_METHOD="kubernetes"):
             # Import and run the command
             from bots.management.commands.clean_up_bots_with_heartbeat_timeout_or_that_never_launched import Command
 
@@ -645,7 +645,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
         self.bot.save()
 
         # Set bot launch method to kubernetes
-        with patch.dict(os.environ, {"LAUNCH_BOT_METHOD": "kubernetes"}):
+        with override_settings(LAUNCH_BOT_METHOD="kubernetes"):
             # Import and run the command
             from bots.management.commands.clean_up_bots_with_heartbeat_timeout_or_that_never_launched import Command
 
