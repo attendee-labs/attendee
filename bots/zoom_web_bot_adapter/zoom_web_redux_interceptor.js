@@ -259,6 +259,83 @@ class LiveTranscriptListWatcher {
 const liveTranscriptListWatcher = new LiveTranscriptListWatcher();
 window.liveTranscriptListWatcher = liveTranscriptListWatcher;
 
+// The SDK puts each meeting chat message in newChat.meetingChat, but on some accounts it never
+// fires onReceiveChatMsg for it, so the bot records no chat at all. This reads the messages from
+// the store, as LiveTranscriptListWatcher does for captions. A message's msgId is the
+// content.messageId onReceiveChatMsg carries, and both paths go through markSent, so a message
+// is sent once whichever path sees it first.
+class MeetingChatListWatcher {
+    // Messages sent more than this before the bot loaded are chat history (continuous meeting
+    // chat), which onReceiveChatMsg doesn't report either.
+    static HISTORY_GRACE_MS = 60 * 1000;
+
+    constructor() {
+      this.startedAtMs = Date.now();
+      this.sentTextByMsgId = new Map(); // msgId -> text last sent, so an edit is sent again
+      this.lastList = null;
+      this.lastLength = -1;
+      this.reportedMissingText = false;
+    }
+
+    // Records that the message with this id and text is being sent. False when it already was.
+    markSent(msgId, text) {
+      if (this.sentTextByMsgId.get(msgId) === text) return false;
+      this.sentTextByMsgId.set(msgId, text);
+      return true;
+    }
+
+    processMeetingChatChange(meetingChat) {
+      if (!Array.isArray(meetingChat)) return;
+      // Most store updates are not chat: skip them unless the list changed.
+      if (meetingChat === this.lastList && meetingChat.length === this.lastLength) return;
+      this.lastList = meetingChat;
+      this.lastLength = meetingChat.length;
+
+      for (const item of meetingChat) {
+        try {
+          this.processItem(item);
+        } catch (error) {
+          window.ws?.sendJson({ type: 'ChatMessageError', error: error.message });
+        }
+      }
+    }
+
+    processItem(item) {
+      if (!item || !item.msgId || item.isMyMessage) return;
+
+      const text = typeof item.content?.text === 'string' ? item.content.text : null;
+      if (text === null) {
+        // A file, or a shape this code does not know; say so once.
+        if (!item.isFile && !this.reportedMissingText) {
+          this.reportedMissingText = true;
+          window.ws?.sendJson({ type: 'ChatMessageError', error: 'meetingChat item has no content.text; keys: ' + Object.keys(item.content || {}).join(',') });
+        }
+        return;
+      }
+
+      const sentAtMs = parseInt(item.t, 10);
+      if (!this.sentTextByMsgId.has(item.msgId) && sentAtMs < this.startedAtMs - MeetingChatListWatcher.HISTORY_GRACE_MS) {
+        this.sentTextByMsgId.set(item.msgId, text);
+        return;
+      }
+      if (!this.markSent(item.msgId, text)) return;
+
+      // isChatMessageToBot and getChatMessageThreadInfo are defined in zoom_web_chromedriver_page.js.
+      window.ws?.sendJson({
+        type: 'ChatMessage',
+        message_uuid: item.msgId,
+        participant_uuid: String(item.senderId),
+        timestamp: Math.floor((Number.isNaN(sentAtMs) ? Date.now() : sentAtMs) / 1000),
+        text: text,
+        to_bot: isChatMessageToBot(item),
+        additional_data: getChatMessageThreadInfo(item.msgId),
+      });
+    }
+}
+
+const meetingChatListWatcher = new MeetingChatListWatcher();
+window.meetingChatListWatcher = meetingChatListWatcher;
+
 function onReduxStoreFound() {
     const store = window.__reduxStore;
     if (!store) return;
@@ -274,6 +351,7 @@ function onReduxStoreFound() {
     store.subscribe(() => {
       const next = store.getState();
       window.liveTranscriptListWatcher.processLiveTranscriptChange(next.newLiveTranscription?.newLTMessage || {});
+      window.meetingChatListWatcher.processMeetingChatChange(next.newChat?.meetingChat);
     });
   }
   

@@ -290,6 +290,10 @@ function startMeeting(signature) {
         console.log('onReceiveChatMsg', chatMessage);
 
         try {
+            // MeetingChatListWatcher (zoom_web_redux_interceptor.js) may have sent it from the store already.
+            if (window.meetingChatListWatcher && !window.meetingChatListWatcher.markSent(chatMessage.content.messageId, chatMessage.content.text))
+                return;
+
             window.ws.sendJson({
                 type: 'ChatMessage',
                 message_uuid: chatMessage.content.messageId,
