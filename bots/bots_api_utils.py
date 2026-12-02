@@ -104,6 +104,7 @@ def create_bot_chat_message_request(bot, chat_message_data):
                 raise ValidationError(f"No participant found with uuid {to_user_uuid}. Use the /participants endpoint to get the list of participants.", params={"to_user_uuid": to_user_uuid})
 
         additional_data = {key: value for key, value in {"thread_id": chat_message_data.get("thread_id")}.items() if value is not None}
+        additional_data["request_id"] = BotChatMessageRequest.new_request_id()
 
         bot_chat_message_request = BotChatMessageRequest.objects.create(
             bot=bot,

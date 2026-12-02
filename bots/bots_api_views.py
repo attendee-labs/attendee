@@ -10,8 +10,9 @@ from drf_spectacular.utils import (
     OpenApiParameter,
     OpenApiResponse,
     extend_schema,
+    inline_serializer,
 )
-from rest_framework import status
+from rest_framework import serializers, status
 from rest_framework.generics import GenericAPIView
 from rest_framework.pagination import CursorPagination
 from rest_framework.response import Response
@@ -1150,7 +1151,15 @@ class SendChatMessageView(APIView):
         description="Causes the bot to send a chat message in the meeting.",
         request=BotChatMessageRequestSerializer,
         responses={
-            200: OpenApiResponse(description="Chat message request created successfully"),
+            200: OpenApiResponse(
+                response=inline_serializer(
+                    name="SendChatMessageResponse",
+                    fields={
+                        "request_id": serializers.CharField(help_text="Identifies this request. When the bot's message appears in the meeting chat, its chat message (in the chat_messages.update webhook and the chat messages list) carries this id as additional_data.chat_message_request_id, so you can react to it or reply in its thread."),
+                    },
+                ),
+                description="Chat message request created successfully",
+            ),
             400: OpenApiResponse(description="Invalid input"),
             404: OpenApiResponse(description="Bot not found"),
         },
@@ -1189,12 +1198,12 @@ class SendChatMessageView(APIView):
 
         # Create the chat message request
         try:
-            create_bot_chat_message_request(bot, validated_data)
+            chat_message_request = create_bot_chat_message_request(bot, validated_data)
 
             # Send sync command to notify bot of new chat message request
             send_sync_command(bot, "sync_chat_message_requests")
 
-            return Response(status=status.HTTP_200_OK)
+            return Response({"request_id": chat_message_request.request_id}, status=status.HTTP_200_OK)
 
         except ValidationError as e:
             logging.error(f"Error creating chat message request for bot {bot.object_id}: {str(e)}")

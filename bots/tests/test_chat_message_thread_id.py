@@ -32,15 +32,15 @@ class ChatMessageThreadIdTest(TestCase):
     def test_send_chat_message_stores_thread_id(self):
         chat_message_request = self._send_chat_message({"message": "Reply in thread", "thread_id": "1-{2857095b-fb9d-4bb1-b327-577ca242b1c2}"})
 
-        self.assertEqual(chat_message_request.additional_data, {"thread_id": "1-{2857095b-fb9d-4bb1-b327-577ca242b1c2}"})
         self.assertEqual(chat_message_request.thread_id, "1-{2857095b-fb9d-4bb1-b327-577ca242b1c2}")
+        self.assertEqual(set(chat_message_request.additional_data), {"thread_id", "request_id"})
 
     def test_send_chat_message_without_thread_id(self):
         for data in [{"message": "No thread"}, {"message": "Null thread", "thread_id": None}]:
             with self.subTest(data=data):
                 chat_message_request = self._send_chat_message(data)
 
-                self.assertEqual(chat_message_request.additional_data, {})
+                self.assertEqual(set(chat_message_request.additional_data), {"request_id"})
                 self.assertIsNone(chat_message_request.thread_id)
                 chat_message_request.delete()
 

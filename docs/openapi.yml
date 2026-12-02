@@ -1055,6 +1055,10 @@ paths:
       - {}
       responses:
         '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendChatMessageResponse'
           description: Chat message request created successfully
         '400':
           description: Invalid input
@@ -3918,6 +3922,17 @@ components:
         * `360p` - 360p
         * `720p` - 720p
         * `1080p` - 1080p
+    SendChatMessageResponse:
+      type: object
+      properties:
+        request_id:
+          type: string
+          description: Identifies this request. When the bot's message appears in
+            the meeting chat, its chat message (in the chat_messages.update webhook
+            and the chat messages list) carries this id as additional_data.chat_message_request_id,
+            so you can react to it or reply in its thread.
+      required:
+      - request_id
     SourceEnum:
       enum:
       - webcam

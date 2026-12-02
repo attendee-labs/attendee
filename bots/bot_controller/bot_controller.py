@@ -1917,7 +1917,7 @@ class BotController:
             logger.warning(f"Warning: No recording in progress found so cannot save chat message. Message: {chat_message}")
             return
 
-        chat_message_in_db, _ = ChatMessage.objects.update_or_create(
+        chat_message_in_db, created = ChatMessage.objects.update_or_create(
             bot=self.bot_in_db,
             source_uuid=f"{recording_in_progress.object_id}-{chat_message['message_uuid']}",
             defaults={
@@ -1928,6 +1928,11 @@ class BotController:
                 "additional_data": chat_message.get("additional_data", {}),
             },
         )
+
+        # A message the bot posted for a send_chat_message request names that request, so the caller
+        # can find the message it sent (to react to it or reply in its thread).
+        if created and participant.is_the_bot:
+            BotChatMessageRequestManager.link_sent_chat_message(self.bot_in_db, chat_message_in_db)
 
         # Create webhook event
         trigger_webhook(

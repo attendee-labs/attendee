@@ -3243,6 +3243,8 @@ class BotChatMessageToOptions(models.TextChoices):
 
 
 class BotChatMessageRequest(models.Model):
+    REQUEST_ID_PREFIX = "cmr_"
+
     bot = models.ForeignKey(Bot, on_delete=models.CASCADE, related_name="chat_message_requests")
 
     to_user_uuid = models.CharField(max_length=255, null=True, blank=True)
@@ -3266,8 +3268,46 @@ class BotChatMessageRequest(models.Model):
     def thread_id(self):
         return (self.additional_data or {}).get("thread_id")
 
+    @property
+    def request_id(self):
+        return (self.additional_data or {}).get("request_id")
+
+    @classmethod
+    def new_request_id(cls):
+        return cls.REQUEST_ID_PREFIX + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(16))
+
 
 class BotChatMessageRequestManager:
+    # How long after a request is sent its message may still show up in the meeting chat
+    SENT_CHAT_MESSAGE_MATCH_WINDOW_MS = 2 * 60 * 1000
+
+    @classmethod
+    def link_sent_chat_message(cls, bot: Bot, chat_message: "ChatMessage"):
+        """Records which send_chat_message request a chat message the bot posted came from, on both.
+
+        Meeting platforms don't hand back an id when the bot sends a message, so the bot's own message
+        is matched to the oldest sent, unmatched request with the same text.
+        """
+        sent_after_ms = int(timezone.now().timestamp() * 1000) - cls.SENT_CHAT_MESSAGE_MATCH_WINDOW_MS
+        text = " ".join(chat_message.text.split())
+        candidates = (
+            bot.chat_message_requests.filter(
+                state=BotChatMessageRequestStates.SENT,
+                sent_at_timestamp_ms__gte=sent_after_ms,
+                additional_data__has_key="request_id",
+            )
+            .exclude(additional_data__has_key="chat_message_id")
+            .order_by("sent_at_timestamp_ms", "id")
+        )
+        for chat_message_request in candidates:
+            if " ".join(chat_message_request.message.split()) != text:
+                continue
+            chat_message_request.additional_data = {**chat_message_request.additional_data, "chat_message_id": chat_message.object_id}
+            chat_message_request.save()
+            chat_message.additional_data = {**(chat_message.additional_data or {}), "chat_message_request_id": chat_message_request.request_id}
+            chat_message.save()
+            return
+
     @classmethod
     def set_chat_message_request_sent(cls, chat_message_request: BotChatMessageRequest):
         if chat_message_request.state == BotChatMessageRequestStates.SENT:
