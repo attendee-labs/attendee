@@ -209,10 +209,19 @@ CELERY_TASK_ROUTES = {
     },
 }
 
-if os.getenv("LAUNCH_BOT_METHOD") != "kubernetes" and os.getenv("LAUNCH_BOT_METHOD") != "docker-compose-multi-host":
+# With the kubernetes and docker-compose-multi-host launch methods, bots run in a separate pod/container
+# via `python manage.py run_bot` and the Celery worker only runs short scheduling, webhook and transcription
+# tasks. Otherwise (unset or "celery") the run_bot task itself executes inside the worker.
+BOTS_RUN_IN_CELERY_WORKER = os.getenv("LAUNCH_BOT_METHOD") not in ("kubernetes", "docker-compose-multi-host")
+
+if BOTS_RUN_IN_CELERY_WORKER:
     # This setting means that each celery worker process will be recreated after each task.
     # Needed because latest Zoom SDK has segfault issue unless we recreate the process after each bot.
     CELERY_WORKER_MAX_TASKS_PER_CHILD = 1
+
+# Opt-in. When enabled and bots do not run in the Celery worker, the worker no longer SIGTERMs its whole
+# process group on shutdown, so Celery's warm shutdown can let in-flight tasks finish. See bots/tasks/run_bot_task.py.
+ENABLE_CELERY_WORKER_WARM_SHUTDOWN = os.getenv("ENABLE_CELERY_WORKER_WARM_SHUTDOWN", "false") == "true"
 
 IS_A_BOT_POD = os.getenv("IS_A_BOT_POD", "false") == "true"
 
