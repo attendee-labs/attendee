@@ -54,6 +54,10 @@ class ZoomWebUIMethods:
             self.attempt_to_join_webinar()
             return
 
+        # Show the bot's image as soon as it is admitted, instead of after the caption setup below,
+        # which can take several seconds of UI waits.
+        self.ready_to_show_bot_image()
+
         # Then find a button with the arial-label "More meeting control " and click it
         logger.info("Waiting for more meeting control button")
         more_meeting_control_button = WebDriverWait(self.driver, 10).until(EC.presence_of_element_located((By.CSS_SELECTOR, "div[aria-label='More meeting control ']")))
@@ -111,8 +115,6 @@ class ZoomWebUIMethods:
 
         if self.disable_incoming_video:
             self.disable_incoming_video_in_ui()
-
-        self.ready_to_show_bot_image()
 
     def attempt_to_join_webinar(self):
         # Webinar attendees are promoted to panelist before they can enable captions.
