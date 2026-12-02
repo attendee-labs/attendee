@@ -220,7 +220,6 @@ class BotRunnerPoolEndToEndTest(TestCase):
             os.environ,
             {
                 "CUBER_RELEASE_VERSION": APP_VERSION,
-                "LAUNCH_BOT_METHOD": "kubernetes",
                 "USE_BOT_RUNNER_POOL": "true",
                 "BOT_POD_SPEC_DEFAULT": "",
                 "BOT_POD_SPEC_SCHEDULED": "",
@@ -228,6 +227,10 @@ class BotRunnerPoolEndToEndTest(TestCase):
         )
         env_patcher.start()
         self.addCleanup(env_patcher.stop)
+
+        settings_override = override_settings(LAUNCH_BOT_METHOD="kubernetes")
+        settings_override.enable()
+        self.addCleanup(settings_override.disable)
 
         for patcher in (
             patch("kubernetes.config.load_incluster_config"),

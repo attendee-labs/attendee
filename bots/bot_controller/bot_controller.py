@@ -1404,7 +1404,7 @@ class BotController:
 
     def bot_was_restarted_instead_of_terminated(self):
         # Only relevant for Kubernetes-launched bots
-        if os.getenv("LAUNCH_BOT_METHOD") != "kubernetes":
+        if settings.LAUNCH_BOT_METHOD != "kubernetes":
             return False
 
         if os.getenv("RESTART_PREJOIN_TERMINATED_BOTS", "false") != "true":
@@ -2218,6 +2218,20 @@ class BotController:
                     event_sub_type=BotEventSubTypes.FATAL_ERROR_UI_ELEMENT_NOT_FOUND,
                     event_metadata={
                         "blocked_by_platform_while_in_waiting_room": True,
+                    },
+                )
+                self.cleanup()
+                return
+
+            launch_method = settings.LAUNCH_BOT_METHOD
+            if launch_method != "kubernetes":
+                BotEventManager.create_event(
+                    bot=self.bot_in_db,
+                    event_type=BotEventTypes.FATAL_ERROR,
+                    event_sub_type=BotEventSubTypes.FATAL_ERROR_UI_ELEMENT_NOT_FOUND,
+                    event_metadata={
+                        "blocked_by_platform_repeatedly": True,
+                        "launch_bot_method": launch_method,
                     },
                 )
                 self.cleanup()

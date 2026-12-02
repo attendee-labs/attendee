@@ -354,7 +354,7 @@ class TestTeamsBot(TransactionTestCase):
             self.recording.refresh_from_db()
             self.assertEqual(self.recording.state, RecordingStates.FAILED)
 
-    @patch.dict("os.environ", {"LAUNCH_BOT_METHOD": "kubernetes"})
+    @override_settings(LAUNCH_BOT_METHOD="kubernetes")
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
     @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")

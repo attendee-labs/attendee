@@ -4,6 +4,8 @@ import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+from django.conf import settings
+
 
 class _WebexPageHandler(SimpleHTTPRequestHandler):
     # Whitelist of allowed files
@@ -39,7 +41,7 @@ def start_webex_static_server() -> int:
     # Schedule automatic shutdown after an hour if we're not on kubernetes.
     # In kubernetes, the server will be shutdown when the pod dies.
     # With celery, it will keep running after the task finishes.
-    if os.getenv("LAUNCH_BOT_METHOD") != "kubernetes":
+    if settings.LAUNCH_BOT_METHOD != "kubernetes":
         timeout_seconds = 60 * 60  # 1 hour
         shutdown_timer = threading.Timer(timeout_seconds, _shutdown)
         shutdown_timer.daemon = True
