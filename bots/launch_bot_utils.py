@@ -24,6 +24,8 @@ def launch_bot(bot):
         # Assign task to specific queue so that it gets picked up by a worker running in a bot launcher VM.
         run_bot_in_ephemeral_container.apply_async(args=[bot.id], queue="bot_launcher_vm")
         logger.info(f"Bot {bot.object_id} ({bot.id}) launched via run_bot_in_ephemeral_container task in queue bot_launcher_vm")
+    elif os.getenv("LAUNCH_BOT_METHOD") == "ecs":
+        _launch_bot_ecs_task(bot)
     else:
         # Default to launching bot via celery
         from .tasks.run_bot_task import run_bot
@@ -82,19 +84,33 @@ def _launch_bot_pod_directly(bot):
     logger.info(f"Bot {bot.object_id} ({bot.id}) launched via Kubernetes: {create_pod_result}")
     if not create_pod_result.get("created"):
         logger.error(f"Bot {bot.object_id} ({bot.id}) failed to launch via Kubernetes.")
-        try:
-            event_metadata = None
-            if settings.STORE_INFRASTRUCTURE_INFORMATION_IN_BOT_EVENT_METADATA:
-                event_metadata = {"create_pod_result": json.dumps(create_pod_result)}
+        _create_bot_not_launched_event(bot, {"create_pod_result": json.dumps(create_pod_result)})
 
-            BotEventManager.create_event(
-                bot=bot,
-                event_type=BotEventTypes.FATAL_ERROR,
-                event_sub_type=BotEventSubTypes.FATAL_ERROR_BOT_NOT_LAUNCHED,
-                event_metadata=event_metadata,
-            )
-        except Exception as e:
-            logger.error(f"Failed to create fatal error bot not launched event for bot {bot.object_id} ({bot.id}): {str(e)}")
+
+def _launch_bot_ecs_task(bot):
+    from .ecs_utils import run_bot_task
+
+    run_task_result = run_bot_task(bot)
+    logger.info(f"Bot {bot.object_id} ({bot.id}) launched via ECS: {run_task_result}")
+    if not run_task_result.get("created"):
+        logger.error(f"Bot {bot.object_id} ({bot.id}) failed to launch via ECS.")
+        _create_bot_not_launched_event(bot, {"run_task_result": json.dumps(run_task_result, default=str)})
+
+
+def _create_bot_not_launched_event(bot, infrastructure_metadata):
+    try:
+        event_metadata = None
+        if settings.STORE_INFRASTRUCTURE_INFORMATION_IN_BOT_EVENT_METADATA:
+            event_metadata = infrastructure_metadata
+
+        BotEventManager.create_event(
+            bot=bot,
+            event_type=BotEventTypes.FATAL_ERROR,
+            event_sub_type=BotEventSubTypes.FATAL_ERROR_BOT_NOT_LAUNCHED,
+            event_metadata=event_metadata,
+        )
+    except Exception as e:
+        logger.error(f"Failed to create fatal error bot not launched event for bot {bot.object_id} ({bot.id}): {str(e)}")
 
 
 def launch_adhoc_bot_from_view(bot):

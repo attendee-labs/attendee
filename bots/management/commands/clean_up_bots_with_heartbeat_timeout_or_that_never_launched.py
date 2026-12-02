@@ -36,6 +36,13 @@ class Command(BaseCommand):
                 return retrieve_bot_pod_information(v1, self.namespace, find_bot_pod_name(v1, self.namespace, bot))
             except Exception:
                 logger.exception(f"Failed to gather bot pod information for bot {bot.object_id}")
+        elif os.getenv("LAUNCH_BOT_METHOD") == "ecs":
+            from bots.ecs_utils import retrieve_bot_task_information
+
+            try:
+                return {"ecs_tasks": retrieve_bot_task_information(bot)}
+            except Exception:
+                logger.exception(f"Failed to gather ECS task information for bot {bot.object_id}")
         return None
 
     def terminate_bot(self, bot, event_sub_type):
@@ -66,6 +73,18 @@ class Command(BaseCommand):
             self._terminate_kubernetes_pod(bot)
         elif settings.LAUNCH_BOT_METHOD == "docker-compose-multi-host":
             self._terminate_ephemeral_docker_container(bot)
+        elif os.getenv("LAUNCH_BOT_METHOD") == "ecs":
+            self._terminate_ecs_task(bot, event_sub_type)
+
+    def _terminate_ecs_task(self, bot, event_sub_type):
+        from bots.ecs_utils import stop_bot_task
+
+        try:
+            stopped = stop_bot_task(bot, reason=f"Attendee terminated bot {bot.object_id}: {event_sub_type}")
+            if stopped:
+                logger.info(f"Stopped ECS tasks for bot {bot.object_id}: {stopped}")
+        except Exception as e:
+            logger.warning(f"Error stopping ECS task for bot {bot.object_id}: {e}")
 
     def _terminate_kubernetes_pod(self, bot):
         v1 = self.create_k8s_client()
