@@ -24,7 +24,7 @@ def launch_bot(bot):
         # Assign task to specific queue so that it gets picked up by a worker running in a bot launcher VM.
         run_bot_in_ephemeral_container.apply_async(args=[bot.id], queue="bot_launcher_vm")
         logger.info(f"Bot {bot.object_id} ({bot.id}) launched via run_bot_in_ephemeral_container task in queue bot_launcher_vm")
-    elif os.getenv("LAUNCH_BOT_METHOD") == "ecs":
+    elif settings.LAUNCH_BOT_METHOD == "ecs":
         _launch_bot_ecs_task(bot)
     else:
         # Default to launching bot via celery
