@@ -2005,6 +2005,15 @@ components:
 
             * `add` - add
             * `remove` - remove
+        fallback_emoji:
+          type: string
+          nullable: true
+          minLength: 1
+          description: Zoom only. The reaction to use instead of emoji in meetings
+            that limit chat reactions to 👏 👍 😂 😮 ❤️ 🎉, when emoji isn't one of them.
+            Must be one of those. Pass the same value when removing the reaction, so
+            whichever one the bot put up is removed.
+          maxLength: 100
       required:
       - emoji
       - message_id
