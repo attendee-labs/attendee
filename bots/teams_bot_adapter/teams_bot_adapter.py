@@ -1,3 +1,4 @@
+import html
 import json
 import logging
 import re
@@ -102,17 +103,56 @@ class TeamsBotAdapter(WebBotAdapter, TeamsUIMethods):
         self.driver.execute_script(f"window.botOutputManager.playVideoWithBlobUrl({json.dumps(video_url)}, {json.dumps(loop)}, {json.dumps(mute_video)})")
 
     def send_chat_message(self, text, to_user_uuid, thread_id=None):
+        text_contains_html = bool(re.search(r"<\s*(?:p|br|a|b|i)(?:\s|>|/)", text, flags=re.IGNORECASE))
+
+        if settings.TEAMS_SEND_CHAT_MESSAGES_PROGRAMMATICALLY:
+            if self.deliver_chat_message_programmatically(text, text_contains_html):
+                logger.info("Chat message sent programmatically.")
+                return
+            logger.warning("Failed to send chat message programmatically. Falling back to the UI.")
+
         chatInput = self.driver.execute_script('return document.querySelector(\'[aria-label="Type a message"], [placeholder="Type a message"]\')')
 
         if not chatInput:
             logger.error("Could not find chat input")
             return
 
-        text_contains_html = bool(re.search(r"<\s*(?:p|br|a|b|i)(?:\s|>|/)", text, flags=re.IGNORECASE))
         if text_contains_html:
             self.deliver_chat_message_via_xclip(chatInput, text)
         else:
             self.deliver_chat_message_via_keys(chatInput, text)
+
+    def deliver_chat_message_programmatically(self, text, text_contains_html):
+        if text_contains_html:
+            content = text
+        else:
+            content = html.escape(text, quote=False).replace("\t", "    ")
+            # Leading spaces and all but the first space in a run would collapse when rendered as HTML
+            content = re.sub(r"^ |(?<= ) ", "&nbsp;", content, flags=re.MULTILINE)
+        content = content.replace("\n", "<br>")
+        try:
+            result = self.driver.execute_async_script(
+                """
+                const [content, callback] = arguments;
+                if (!window.sendTeamsChatMessage) {
+                    callback({ ok: false, error: 'window.sendTeamsChatMessage not available' });
+                    return;
+                }
+                window.sendTeamsChatMessage(content, { html: true })
+                    .then((response) => callback({ ok: !response?.errors?.length, error: response?.errors ? JSON.stringify(response.errors) : null }))
+                    .catch((e) => callback({ ok: false, error: (e && e.message) ? e.message : String(e) }));
+                """,
+                content,
+            )
+        except Exception as e:
+            logger.warning(f"Error running sendTeamsChatMessage: {e}")
+            return False
+
+        if not result or not result.get("ok"):
+            logger.warning(f"sendTeamsChatMessage failed: {result.get('error') if result else 'no result'}")
+            return False
+
+        return True
 
     def deliver_chat_message_via_xclip(self, chatInput, text):
         try:

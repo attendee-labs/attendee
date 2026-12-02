@@ -3711,6 +3711,110 @@ window.botOutputManager = botOutputManager;
     };
 })();
 
+// Sends chat messages through the Teams Apollo client instead of typing into the chat input.
+(function () {
+    let cachedApolloClient = null;
+
+    const isApolloClient = (c) => c && typeof c.mutate === "function" && c.cache && c.link;
+    const clientFromProps = (p) => (isApolloClient(p?.client) ? p.client : isApolloClient(p?.value?.client) ? p.value.client : null);
+    const getFiber = (el) => {
+        const key = el && Object.keys(el).find((k) => k.startsWith("__reactFiber$"));
+        return key ? el[key] : null;
+    };
+
+    function nearestApolloClient(el) {
+        for (let f = getFiber(el); f; f = f.return) {
+            const client = clientFromProps(f.memoizedProps);
+            if (client) return client;
+        }
+        return null;
+    }
+
+    // Walk up the React fiber tree to find <ApolloProvider client=...>.
+    // Signed-in meetings have more than one client, so prefer the one the chat panel itself uses.
+    function findApolloClient() {
+        const chatInputClient = nearestApolloClient(document.querySelector('[aria-label="Type a message"], [placeholder="Type a message"]'));
+        if (chatInputClient) {
+            cachedApolloClient = chatInputClient;
+            return cachedApolloClient;
+        }
+        if (isApolloClient(cachedApolloClient)) return cachedApolloClient;
+        for (const el of document.querySelectorAll("body *")) {
+            const client = nearestApolloClient(el);
+            if (client) {
+                cachedApolloClient = client;
+                return cachedApolloClient;
+            }
+        }
+        return null;
+    }
+
+    // Equivalent to:
+    //   mutation sendMessage($convId:ID!,$message:SendMessageInput!,$action:SendMessageAction!)
+    //     { sendMessage(convId:$convId,message:$message,action:$action) { id } }
+    // Built by hand so we don't need the bundle's gql() function.
+    const name = (value) => ({ kind: "Name", value });
+    const variable = (n) => ({ kind: "Variable", name: name(n) });
+    const SEND_MESSAGE = {
+        kind: "Document",
+        definitions: [{
+            kind: "OperationDefinition",
+            operation: "mutation",
+            name: name("sendMessage"),
+            directives: [],
+            variableDefinitions: [["convId", "ID"], ["message", "SendMessageInput"], ["action", "SendMessageAction"]].map(
+                ([n, t]) => ({
+                    kind: "VariableDefinition",
+                    variable: variable(n),
+                    type: { kind: "NonNullType", type: { kind: "NamedType", name: name(t) } },
+                    directives: [],
+                })
+            ),
+            selectionSet: {
+                kind: "SelectionSet",
+                selections: [{
+                    kind: "Field",
+                    name: name("sendMessage"),
+                    arguments: ["convId", "message", "action"].map((n) => ({ kind: "Argument", name: name(n), value: variable(n) })),
+                    directives: [],
+                    selectionSet: {
+                        kind: "SelectionSet",
+                        selections: [{ kind: "Field", name: name("id"), arguments: [], directives: [] }],
+                    },
+                }],
+            },
+        }],
+    };
+
+    // Teams' clientMessageId is a 19-digit random numeric string; keep it in [1e18, 9e18) so it always fits in a signed int64.
+    const generateClientMessageId = () =>
+        String(crypto.getRandomValues(new BigUint64Array(1))[0] % 8000000000000000000n + 1000000000000000000n);
+
+    // html=true sends messageType "RichText/Html" (content should be HTML, e.g. "<p>hi</p>").
+    // convId defaults to the meeting chat thread, e.g. "19:meeting_XXXX@thread.v2".
+    window.sendTeamsChatMessage = async function (content, { html = false, convId, replyChainId } = {}) {
+        const resolvedConvId = convId ?? window.callManager?.getThreadId();
+        if (!resolvedConvId) throw new Error("Meeting chat thread id not found");
+
+        const client = findApolloClient();
+        if (!client) throw new Error("Apollo client not found");
+
+        return client.mutate({
+            mutation: SEND_MESSAGE,
+            variables: {
+                convId: resolvedConvId,
+                action: "Create",
+                message: {
+                    content,
+                    messageType: html ? "RichText/Html" : "Text",
+                    clientMessageId: generateClientMessageId(),
+                    ...(replyChainId ? { replyChainId } : {}),
+                },
+            },
+        });
+    };
+})();
+
 class ConnectionStateManager {
     constructor() {
         this.didMeetingEndButShouldRetryJoin = false;
