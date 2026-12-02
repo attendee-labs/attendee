@@ -1486,6 +1486,10 @@ class BotController:
                 logger.info(f"Changing gallery view page for bot {self.bot_in_db.object_id}. Command: {command}")
                 self.bot_in_db.refresh_from_db()
                 self.change_gallery_view_page(next_page=(command == "change_gallery_view_page_next"))
+            elif command == "mute_microphone" or command == "unmute_microphone":
+                logger.info(f"Setting microphone for bot {self.bot_in_db.object_id}. Command: {command}")
+                self.bot_in_db.refresh_from_db()
+                self.set_microphone_muted(muted=(command == "mute_microphone"))
             else:
                 logger.info(f"Unknown command: {command}")
 
@@ -1500,6 +1504,15 @@ class BotController:
             logger.info(f"Bot {self.bot_in_db.object_id} is in state {BotStates.state_to_api_code(self.bot_in_db.state)} and cannot change gallery view pagination")
             return
         self.adapter.change_gallery_view_page(next_page)
+
+    def set_microphone_muted(self, muted: bool):
+        if not BotEventManager.is_state_that_can_play_media(self.bot_in_db.state):
+            logger.info(f"Bot {self.bot_in_db.object_id} is in state {BotStates.state_to_api_code(self.bot_in_db.state)} and cannot change its microphone")
+            return
+        if not hasattr(self.adapter, "set_microphone_muted"):
+            logger.info(f"Bot {self.bot_in_db.object_id} adapter can't change its microphone")
+            return
+        self.adapter.set_microphone_muted(muted)
 
     def pause_recording_for_pipeline_objects(self):
         pause_recording_success = self.screen_and_audio_recorder.pause_recording() if self.screen_and_audio_recorder else True

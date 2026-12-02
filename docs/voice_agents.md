@@ -55,6 +55,19 @@ To display your voice agent's video through screenshare instead of the webcam, u
 
 You cannot currently provide both `url` and `screenshare_url`.
 
+## Muting the microphone
+
+The bot's microphone stays unmuted while the webpage streams. To have the bot look like a person who unmutes to talk, mute and unmute it from your app as your agent starts and stops speaking:
+
+```bash
+curl -X POST https://app.attendee.dev/api/v1/bots/bot_xxxxxxxxxxx/microphone \
+  -H "Authorization: Token YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"muted": true}'
+```
+
+While muted, nothing the webpage plays reaches the meeting. Send `{"muted": false}` to unmute.
+
 ## Setting up your webpage to be loaded by Attendee
 
 In order to bring your voice agent into a meeting, Attendee will launch a container that loads the url you provided and streams its audio and video to the meeting. In order for that process to work, follow these guidelines:

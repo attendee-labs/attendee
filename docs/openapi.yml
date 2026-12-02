@@ -490,6 +490,58 @@ paths:
           description: Bot is not in a valid state to leave the meeting
         '404':
           description: Bot not found
+  /api/v1/bots/{object_id}/microphone:
+    post:
+      operationId: Set Microphone
+      description: Mutes or unmutes the bot's microphone in the meeting, so participants
+        see the bot mute and unmute like a person. While muted, nothing the bot plays
+        (audio, speech, video, or a voice agent webpage) reaches the meeting, and playing
+        audio doesn't unmute it. Unmuting turns the microphone on and lets the bot's
+        audio control it again as usual.
+      summary: Mute or unmute the bot's microphone
+      parameters:
+      - in: header
+        name: Authorization
+        schema:
+          type: string
+          default: Token YOUR_API_KEY_HERE
+        description: API key for authentication
+        required: true
+      - in: header
+        name: Content-Type
+        schema:
+          type: string
+          default: application/json
+        description: Should always be application/json
+        required: true
+      - in: path
+        name: object_id
+        schema:
+          type: string
+        description: Bot ID
+        required: true
+        examples:
+          BotIDExample:
+            value: bot_xxxxxxxxxxx
+            summary: Bot ID Example
+      tags:
+      - Bots
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetMicrophoneRequest'
+        required: true
+      security:
+      - {}
+      responses:
+        '200':
+          description: Microphone change requested
+        '400':
+          description: Invalid input, or the bot can't change its microphone right
+            now
+        '404':
+          description: Bot not found
   /api/v1/bots/{object_id}/output_audio:
     post:
       operationId: Output Audio
@@ -3918,6 +3970,14 @@ components:
         * `360p` - 360p
         * `720p` - 720p
         * `1080p` - 1080p
+    SetMicrophoneRequest:
+      type: object
+      properties:
+        muted:
+          type: boolean
+          description: True to mute the microphone, false to unmute it.
+      required:
+      - muted
     SourceEnum:
       enum:
       - webcam

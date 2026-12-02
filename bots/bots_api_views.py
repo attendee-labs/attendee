@@ -10,8 +10,9 @@ from drf_spectacular.utils import (
     OpenApiParameter,
     OpenApiResponse,
     extend_schema,
+    inline_serializer,
 )
-from rest_framework import status
+from rest_framework import serializers, status
 from rest_framework.generics import GenericAPIView
 from rest_framework.pagination import CursorPagination
 from rest_framework.response import Response
@@ -1540,6 +1541,59 @@ class ChangeGalleryViewPageView(APIView):
 
         except Bot.DoesNotExist:
             return Response({"error": "Bot not found"}, status=status.HTTP_404_NOT_FOUND)
+
+
+class MicrophoneView(APIView):
+    authentication_classes = [ApiKeyAuthentication]
+    throttle_classes = [ProjectPostThrottle]
+
+    @extend_schema(
+        operation_id="Set Microphone",
+        summary="Mute or unmute the bot's microphone",
+        description="Mutes or unmutes the bot's microphone in the meeting, so participants see the bot mute and unmute like a person. While muted, nothing the bot plays (audio, speech, video, or a voice agent webpage) reaches the meeting, and playing audio doesn't unmute it. Unmuting turns the microphone on and lets the bot's audio control it again as usual.",
+        request=inline_serializer(
+            name="SetMicrophoneRequest",
+            fields={"muted": serializers.BooleanField(help_text="True to mute the microphone, false to unmute it.")},
+        ),
+        responses={
+            200: OpenApiResponse(description="Microphone change requested"),
+            400: OpenApiResponse(description="Invalid input, or the bot can't change its microphone right now"),
+            404: OpenApiResponse(description="Bot not found"),
+        },
+        parameters=[
+            *TokenHeaderParameter,
+            OpenApiParameter(
+                name="object_id",
+                type=str,
+                location=OpenApiParameter.PATH,
+                description="Bot ID",
+                examples=[OpenApiExample("Bot ID Example", value="bot_xxxxxxxxxxx")],
+            ),
+        ],
+        tags=["Bots"],
+    )
+    def post(self, request, object_id):
+        try:
+            bot = Bot.objects.get(object_id=object_id, project=request.auth.project)
+        except Bot.DoesNotExist:
+            return Response({"error": "Bot not found"}, status=status.HTTP_404_NOT_FOUND)
+
+        muted = request.data.get("muted")
+        if not isinstance(muted, bool):
+            return Response({"muted": ["Must be true or false."]}, status=status.HTTP_400_BAD_REQUEST)
+
+        # The microphone is driven through the meeting's web client
+        if meeting_type_from_url(bot.meeting_url) == MeetingTypes.ZOOM and not bot.use_zoom_web_adapter():
+            return Response({"error": "Muting the microphone is only supported for Zoom bots using the web SDK"}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not BotEventManager.is_state_that_can_play_media(bot.state):
+            return Response(
+                {"error": f"Bot is in state {BotStates.state_to_api_code(bot.state)} and cannot change its microphone"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        send_sync_command(bot, "mute_microphone" if muted else "unmute_microphone")
+        return Response(status=status.HTTP_200_OK)
 
 
 class PauseRecordingView(APIView):

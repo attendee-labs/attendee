@@ -508,6 +508,8 @@ class BotOutputManager {
         this.sampleRate = 44100;
         this.numChannels = 1;
         this.turnOffMicTimeout = null;
+        // Set through the microphone API: while true, nothing the bot plays turns the mic on.
+        this.microphoneMutedByApi = false;
 
         this._originalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(
             navigator.mediaDevices
@@ -524,7 +526,7 @@ class BotOutputManager {
             turnOnInput: this.turnOnWebcam,
             turnOffInput: this.turnOffWebcam,
             ensureMicOn: () => this.ensureMicOn(),
-            ensureMicOff: () => this.ensureMicOff(),
+            ensureMicOff: () => this.disableMic(),
             getGainNode: () => this.gainNode,
             getAudioContext: () => this.audioContext,
             createSourceAudioTrack: () => this._createSourceAudioTrack(),
@@ -534,7 +536,7 @@ class BotOutputManager {
             turnOnInput: this.turnOnScreenshare,
             turnOffInput: this.turnOffScreenshare,
             ensureMicOn: () => this.ensureMicOn(),
-            ensureMicOff: () => this.ensureMicOff(),
+            ensureMicOff: () => this.disableMic(),
             getGainNode: () => this.gainNode,
             getAudioContext: () => this.audioContext,
             createSourceAudioTrack: () => this._createSourceAudioTrack(),
@@ -660,10 +662,29 @@ class BotOutputManager {
     }
 
     ensureMicOn() {
+        if (this.microphoneMutedByApi) return;
         try {
             this.turnOnMic && this.turnOnMic();
         } catch (e) {
             console.error("Error in turnOnMic callback:", e);
+        }
+    }
+
+    /**
+     * Mutes or unmutes the bot's microphone on request. Muted, the mic stays off whatever the bot
+     * plays; unmuted, it turns on now and the bot's audio controls it again as usual.
+     * @param {boolean} muted
+     */
+    setMicrophoneMuted(muted) {
+        this.microphoneMutedByApi = muted;
+        if (muted) {
+            if (this.turnOffMicTimeout) {
+                clearTimeout(this.turnOffMicTimeout);
+                this.turnOffMicTimeout = null;
+            }
+            this.disableMic();
+        } else {
+            this.ensureMicOn();
         }
     }
 

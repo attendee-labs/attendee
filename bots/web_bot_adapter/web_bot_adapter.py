@@ -1455,6 +1455,9 @@ class WebBotAdapter(BotAdapter):
     def webpage_streamer_stop_bot_output_media_stream(self):
         self.driver.execute_script("window.botOutputManager.stopBotOutputMediaStream();")
 
+    def set_microphone_muted(self, muted: bool):
+        self.driver.execute_script("window.botOutputManager?.setMicrophoneMuted(arguments[0]);", muted)
+
     def is_bot_ready_for_webpage_streamer(self):
         if not self.driver:
             return False

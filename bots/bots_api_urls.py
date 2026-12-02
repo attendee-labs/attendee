@@ -70,6 +70,11 @@ urlpatterns = [
         name="bot-per-participant-video-snapshot",
     ),
     path(
+        "bots/<str:object_id>/microphone",
+        bots_api_views.MicrophoneView.as_view(),
+        name="bot-microphone",
+    ),
+    path(
         "bots/<str:object_id>/pause_recording",
         bots_api_views.PauseRecordingView.as_view(),
         name="bot-pause-recording",
