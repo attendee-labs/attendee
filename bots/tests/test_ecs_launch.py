@@ -1,7 +1,7 @@
 import os
 from unittest.mock import MagicMock, patch
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from bots.ecs_utils import ecs_bot_task_started_by, run_bot_task, stop_bot_task
 
@@ -67,6 +67,7 @@ class EcsLaunchTest(TestCase):
         bot.id = 10**40
         self.assertLessEqual(len(ecs_bot_task_started_by(bot)), 36)
 
+    @override_settings(LAUNCH_BOT_METHOD="ecs")
     @patch("bots.launch_bot_utils.BotEventManager")
     @patch("bots.ecs_utils.run_bot_task", return_value={"created": False, "error": "AccessDenied"})
     def test_launch_bot_records_fatal_error_when_ecs_fails(self, _run_bot_task, bot_event_manager):
