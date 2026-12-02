@@ -1085,7 +1085,7 @@ class BotChatMessageRequestSerializer(serializers.Serializer):
         help_text="The UUID of the user to send the message to. Required if 'to' is 'specific_user'.",
     )
     to = serializers.ChoiceField(choices=BotChatMessageToOptions.values, help_text="Who to send the message to.", default=BotChatMessageToOptions.EVERYONE)
-    message = serializers.CharField(help_text="The message text to send. Does not support emojis currently. For Microsoft Teams, you can use basic HTML tags to format the message including <p>, <br>, <b>, <i>, and <a>.")
+    message = serializers.CharField(help_text="The message text to send. For Microsoft Teams, you can use basic HTML tags to format the message including <p>, <br>, <b>, <i>, and <a>.")
     thread_id = serializers.CharField(
         max_length=255,
         required=False,
@@ -1108,11 +1108,6 @@ class BotChatMessageRequestSerializer(serializers.Serializer):
     def validate_message(self, value):
         if len(value) > 10000:
             raise serializers.ValidationError("Message must be less than 10000 characters")
-
-        """Validate that the message only contains characters in the Basic Multilingual Plane (BMP)."""
-        for char in value:
-            if ord(char) > 0xFFFF:
-                raise serializers.ValidationError("Message cannot contain emojis or rare script characters.")
         return value
 
 

@@ -119,6 +119,10 @@ class TeamsBotAdapter(WebBotAdapter, TeamsUIMethods):
 
         if text_contains_html:
             self.deliver_chat_message_via_xclip(chatInput, text)
+        elif any(ord(char) > 0xFFFF for char in text):
+            # ChromeDriver's send_keys can only type characters in the Basic Multilingual Plane, so
+            # text with emoji is pasted from the clipboard instead, escaped as HTML.
+            self.deliver_chat_message_via_xclip(chatInput, html.escape(text, quote=False))
         else:
             self.deliver_chat_message_via_keys(chatInput, text)
 
