@@ -1257,6 +1257,9 @@ ALLOWED_CHAT_MESSAGE_REACTION_EMOJIS = (
     "👇",
 )
 
+# The only reactions a meeting that limits chat reactions allows
+LIMITED_CHAT_MESSAGE_REACTION_EMOJIS = ("👏", "👍", "😂", "😮", "❤️", "🎉")
+
 
 @extend_schema_serializer(
     examples=[
@@ -1287,10 +1290,22 @@ class BotChatMessageReactionRequestSerializer(serializers.Serializer):
         default=BotChatMessageReactionActions.ADD,
         help_text="Whether to add the reaction or remove a reaction the bot added earlier.",
     )
+    fallback_emoji = serializers.CharField(
+        max_length=100,
+        required=False,
+        allow_null=True,
+        trim_whitespace=True,
+        help_text=f"Zoom only. The reaction to use instead of emoji in meetings that limit chat reactions to {' '.join(LIMITED_CHAT_MESSAGE_REACTION_EMOJIS)}, when emoji isn't one of them. Must be one of those. Pass the same value when removing the reaction, so whichever one the bot put up is removed.",
+    )
 
     def validate_emoji(self, value):
         if value not in ALLOWED_CHAT_MESSAGE_REACTION_EMOJIS:
             raise serializers.ValidationError(f"Unsupported emoji. Must be one of: {' '.join(ALLOWED_CHAT_MESSAGE_REACTION_EMOJIS)}")
+        return value
+
+    def validate_fallback_emoji(self, value):
+        if value is not None and value not in LIMITED_CHAT_MESSAGE_REACTION_EMOJIS:
+            raise serializers.ValidationError(f"Unsupported fallback emoji. Must be one of: {' '.join(LIMITED_CHAT_MESSAGE_REACTION_EMOJIS)}")
         return value
 
 

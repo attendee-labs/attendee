@@ -3299,6 +3299,8 @@ class BotChatMessageReactionRequest(models.Model):
     chat_message = models.ForeignKey("ChatMessage", on_delete=models.CASCADE, related_name="reaction_requests")
 
     emoji = models.CharField(max_length=64, null=False)
+    # Used instead of emoji in meetings that limit chat reactions to a few emoji, when emoji isn't one of them
+    fallback_emoji = models.CharField(max_length=64, null=True, blank=True)
     action = models.CharField(choices=BotChatMessageReactionActions.choices, default=BotChatMessageReactionActions.ADD, null=False)
 
     state = models.IntegerField(

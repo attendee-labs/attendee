@@ -1351,6 +1351,7 @@ class BotController:
             self.adapter.send_chat_message_reaction(
                 message_uuid=reaction_request.chat_message.platform_message_uuid,
                 emoji=reaction_request.emoji,
+                fallback_emoji=reaction_request.fallback_emoji,
                 action=reaction_request.action,
             )
             BotChatMessageReactionRequestManager.set_chat_message_reaction_request_sent(reaction_request)
