@@ -157,7 +157,7 @@ class ZoomWebUIMethods:
         # Right after admission, Zoom shows the camera button but keeps it disabled until video is ready, and ignores clicks on it until then
         selector = ", ".join(f"{tag}[aria-label='{label}']:not([aria-disabled='true'])" for tag in ("button", "div") for label in ("start my video", "stop my video"))
         try:
-            WebDriverWait(self.driver, 3).until(EC.presence_of_element_located((By.CSS_SELECTOR, selector)))
+            WebDriverWait(self.driver, 3, poll_frequency=0.1).until(EC.presence_of_element_located((By.CSS_SELECTOR, selector)))
         except TimeoutException:
             logger.info("Camera button was not enabled within 3 seconds, continuing")
 
