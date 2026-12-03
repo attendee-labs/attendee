@@ -2041,12 +2041,8 @@ components:
           minLength: 1
           description: The message text to send. For Microsoft Teams, you can use
             basic HTML tags to format the message including <p>, <br>, <b>, <i>, and
-            <a>. To mention a participant, write @{participant_uuid}, using the uuid
-            from the participants endpoint. Only supported for the Zoom Web SDK bot,
-            where it becomes a native Zoom mention that notifies the participant.
-            When a native mention can't be made, it is sent as @ followed by the participant's
-            name, or as written if the participant is unknown. Other platforms send
-            it as written.
+            <a>. Mentions are supported for Zoom Web bots only. To mention a participant,
+            write @{participant_uuid}, using the uuid from the participants endpoint.
         thread_id:
           type: string
           nullable: true
