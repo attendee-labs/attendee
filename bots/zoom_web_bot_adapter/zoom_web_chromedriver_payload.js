@@ -1690,6 +1690,7 @@ const turnOnScreenshareArialLabel = "Share Screen"
 const turnOffScreenshareClass = "sharer-button--stop"
 
 async function turnOnCamera() {
+    window.attendeeTurnOnCameraWasCalled = true;
     // Click camera button to turn it on
     let cameraButton = null;
     const numAttempts = 30;

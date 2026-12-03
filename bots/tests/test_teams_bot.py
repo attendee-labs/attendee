@@ -79,6 +79,7 @@ class TestTeamsBot(TransactionTestCase):
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
     @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
+    @patch("bots.teams_bot_adapter.teams_bot_adapter.settings.ENABLE_IMMEDIATE_WEB_BOT_IMAGE_DISPLAY", True)
     def test_join_retry_on_failure(
         self,
         MockFileUploader,
@@ -97,15 +98,21 @@ class TestTeamsBot(TransactionTestCase):
         mock_display = MagicMock()
         MockDisplay.return_value = mock_display
 
+        test_png_bytes = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAAEklEQVR42mNk+P+/ngEKGHFyAK2mB3vQeaNWAAAAAElFTkSuQmCC")
+        image_blob = MediaBlob.get_or_create_from_blob(project=self.bot.project, blob=test_png_bytes, content_type="image/png")
+        image_request = BotMediaRequest.objects.create(bot=self.bot, media_blob=image_blob, media_type=BotMediaRequestMediaTypes.IMAGE)
+
         # Create bot controller
         controller = BotController(self.bot.id)
 
-        # Set up a side effect that raises an exception on first attempt, then succeeds on second attempt
-        with patch("bots.teams_bot_adapter.teams_ui_methods.TeamsUIMethods.attempt_to_join_meeting") as mock_attempt_to_join:
-            mock_attempt_to_join.side_effect = [
-                UiTeamsBlockingUsException("Teams is blocking us for whatever reason", "test_step"),  # First call fails
-                None,  # Second call succeeds
-            ]
+        # The first attempt shows the bot image before failing, so the retry must show it again in the new driver
+        def attempt_to_join_meeting_side_effect():
+            controller.adapter.ready_to_show_bot_image()
+            if mock_attempt_to_join.call_count == 1:
+                raise UiTeamsBlockingUsException("Teams is blocking us for whatever reason", "test_step")
+
+        with patch("bots.teams_bot_adapter.teams_ui_methods.TeamsUIMethods.attempt_to_join_meeting") as mock_attempt_to_join, patch.object(WebBotAdapter, "send_raw_image") as mock_send_raw_image:
+            mock_attempt_to_join.side_effect = attempt_to_join_meeting_side_effect
 
             # Run the bot in a separate thread since it has an event loop
             bot_thread = threading.Thread(target=controller.run)
@@ -124,6 +131,13 @@ class TestTeamsBot(TransactionTestCase):
 
             # Verify joining succeeded after retry by checking that these methods were called
             self.assertTrue(mock_driver.execute_script.called, "execute_script should be called after successful retry")
+
+            # Verify the image request was reset to enqueued on retry, so the image was shown once per attempt
+            self.assertEqual(mock_send_raw_image.call_count, 2, "send_raw_image should be called once for each join attempt")
+            for call in mock_send_raw_image.call_args_list:
+                self.assertEqual(bytes(call.args[0]), test_png_bytes)
+            image_request.refresh_from_db()
+            self.assertEqual(image_request.state, BotMediaRequestStates.FINISHED)
 
             # Now wait for the thread to finish naturally
             bot_thread.join(timeout=5)  # Give it time to clean up
