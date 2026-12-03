@@ -447,8 +447,12 @@ class BotVideoOutputStream {
 
             await this.videoElement.play();
             this.ensureInputOn();
-            // Rather than keeping the mic on for the whole stream, turn it on only while the stream is audible
-            this.startMicFollowingAudio(this.mediaStreamAudioSource);
+            if (window.initialData?.muteBotBetweenVoiceAgentTurns) {
+                // Rather than keeping the mic on for the whole stream, turn it on only while the stream is audible
+                this.startMicFollowingAudio(this.mediaStreamAudioSource);
+            } else {
+                this.ensureMicOn();
+            }
 
             this._startVideoDrawingLoop();
         }
