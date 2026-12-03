@@ -2367,6 +2367,7 @@ class Participant(models.Model):
     object_id = models.CharField(max_length=255, unique=True, editable=False, blank=True, null=True)
     is_the_bot = models.BooleanField(default=False, db_default=False)
     is_host = models.BooleanField(default=False, db_default=False)
+    conf_user_id = models.CharField(max_length=255, null=True, blank=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["bot", "uuid"], name="unique_participant_per_bot")]

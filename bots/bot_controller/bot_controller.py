@@ -1851,16 +1851,22 @@ class BotController:
             self.room_sync_client.handle_participant_event(event, participant=participant)
 
         # Create participant record if it doesn't exist
-        participant, _ = Participant.objects.get_or_create(
+        participant_info = participant
+        participant, created = Participant.objects.get_or_create(
             bot=self.bot_in_db,
-            uuid=participant["participant_uuid"],
+            uuid=participant_info["participant_uuid"],
             defaults={
-                "user_uuid": participant["participant_user_uuid"],
-                "full_name": participant["participant_full_name"],
-                "is_the_bot": participant["participant_is_the_bot"],
-                "is_host": participant["participant_is_host"],
+                "user_uuid": participant_info["participant_user_uuid"],
+                "full_name": participant_info["participant_full_name"],
+                "is_the_bot": participant_info["participant_is_the_bot"],
+                "is_host": participant_info["participant_is_host"],
+                "conf_user_id": participant_info.get("participant_conf_user_id"),
             },
         )
+
+        if not created and participant_info.get("participant_conf_user_id") and not participant.conf_user_id:
+            participant.conf_user_id = participant_info["participant_conf_user_id"]
+            participant.save(update_fields=["conf_user_id"])
 
         if event["event_type"] == ParticipantEventTypes.UPDATE:
             if "isHost" in event["event_data"]:
@@ -1914,16 +1920,22 @@ class BotController:
         if self.room_sync_client is not None and not participant["participant_is_the_bot"]:
             self.room_sync_client.handle_chat_message(chat_message)
 
-        participant, _ = Participant.objects.get_or_create(
+        participant_info = participant
+        participant, created = Participant.objects.get_or_create(
             bot=self.bot_in_db,
-            uuid=participant["participant_uuid"],
+            uuid=participant_info["participant_uuid"],
             defaults={
-                "user_uuid": participant["participant_user_uuid"],
-                "full_name": participant["participant_full_name"],
-                "is_the_bot": participant["participant_is_the_bot"],
-                "is_host": participant["participant_is_host"],
+                "user_uuid": participant_info["participant_user_uuid"],
+                "full_name": participant_info["participant_full_name"],
+                "is_the_bot": participant_info["participant_is_the_bot"],
+                "is_host": participant_info["participant_is_host"],
+                "conf_user_id": participant_info.get("participant_conf_user_id"),
             },
         )
+
+        if not created and participant_info.get("participant_conf_user_id") and not participant.conf_user_id:
+            participant.conf_user_id = participant_info["participant_conf_user_id"]
+            participant.save(update_fields=["conf_user_id"])
 
         recording_in_progress = self.get_recording_in_progress()
         if recording_in_progress is None:

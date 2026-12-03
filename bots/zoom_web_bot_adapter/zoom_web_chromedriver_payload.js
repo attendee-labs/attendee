@@ -1503,25 +1503,8 @@ class UserManager {
             isHost: zoomUser.isHost,
             humanized_status: zoomUser.state === "active" ? "in_meeting" : "not_in_meeting",
             isCurrentUser: zoomUser.self,
-            deviceUserId: this.getDeviceUserId(zoomUser)
+            confUserId: zoomUser.strConfUserID || null,
         };
-    }
-
-    // The SDK's user events don't include the user's strConfUserID, so look it up in the attendee list in redux.
-    // Keep the one we have if it isn't there, since a user who left is no longer in the list.
-    getDeviceUserId(zoomUser) {
-        const deviceId = zoomUser.userId.toString();
-        let attendee = null;
-        try {
-            const attendees = window.__reduxStore?.getState()?.attendeesList?.attendeesList;
-            attendee = Array.isArray(attendees) ? attendees.find(candidate => candidate.userId?.toString() === deviceId) : null;
-        } catch (e) {
-            this.deviceUserIdLookupErrorCount = (this.deviceUserIdLookupErrorCount || 0) + 1;
-            if (this.deviceUserIdLookupErrorCount % 100 === 1) {
-                this.ws.sendJson({ type: 'DeviceUserIdLookupError', error: e.message, count: this.deviceUserIdLookupErrorCount });
-            }
-        }
-        return attendee?.strConfUserID || this.allUsersMap.get(deviceId)?.deviceUserId || null;
     }
 
     detectScreenShareChange(zoomUser) {
@@ -1545,13 +1528,7 @@ class UserManager {
       });
     }
 
-    // The SDK fires its user events while a redux reducer is running, when the store can't be read
-    // (getState throws), so handle them once the dispatch has finished. Timers run in order, so events stay in order.
     singleUserSynced(user) {
-      setTimeout(() => this.handleSingleUserSynced(user), 0);
-    }
-
-    handleSingleUserSynced(user) {
       const convertedUser = this.convertUser(user);
       console.log('singleUserSynced called w', convertedUser);
       // Create array with new user and existing users, then filter for unique deviceIds
@@ -1588,7 +1565,7 @@ class UserManager {
                 parentDeviceId: user.parentDeviceId,
                 isCurrentUser: user.isCurrentUser,
                 isHost: user.isHost,
-                deviceUserId: user.deviceUserId
+                confUserId: user.confUserId || null,
             });
         }
 
@@ -1615,7 +1592,7 @@ class UserManager {
                 parentDeviceId: user.parentDeviceId,
                 isCurrentUser: user.isCurrentUser,
                 isHost: user.isHost,
-                deviceUserId: user.deviceUserId
+                confUserId: user.confUserId || null,
             });
         }
 

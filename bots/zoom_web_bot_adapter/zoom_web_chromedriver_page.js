@@ -568,14 +568,13 @@ function getZoomChatXmppDomain(state) {
     return ownMessage ? domainOf(ownMessage.ownerRes) : null;
 }
 
-// Turns [{participant_uuid, name}] into the mention items Zoom's chat send takes: each "@name" in the
-// text, by position, with the mentioned user's chat id. Matches the composer, where `end` is the index of
-// the name's last character. Returns an error string when a mention can't be resolved.
+// Turns [{participant_uuid, conf_user_id, name}] into the mention items Zoom's chat send takes:
+// each "@name" in the text, by position, with the mentioned user's chat JID built from conf_user_id
+// (the participant's strConfUserID stored server-side, so no live redux attendee-list lookup needed).
+// Matches the composer convention where `end` is the index of the name's last character.
+// Returns an error string when a mention can't be resolved.
 function buildZoomChatMentions(text, mentions) {
     const state = window.__reduxStore?.getState();
-    const attendees = state?.attendeesList?.attendeesList;
-    if (!Array.isArray(attendees))
-        return { error: 'Attendee list not found in redux' };
     const domain = getZoomChatXmppDomain(state);
     if (!domain)
         return { error: 'Zoom chat XMPP domain not found' };
@@ -583,9 +582,8 @@ function buildZoomChatMentions(text, mentions) {
     const items = [];
     const usedStarts = new Set();
     for (const mention of mentions) {
-        const attendee = attendees.find((candidate) => candidate.userId?.toString() === mention.participant_uuid);
-        if (!attendee?.strConfUserID)
-            return { error: `Participant ${mention.participant_uuid} not found in the meeting` };
+        if (!mention.conf_user_id)
+            return { error: `Mention for participant ${mention.participant_uuid} is missing conf_user_id` };
         const label = `@${mention.name}`;
         let start = text.indexOf(label);
         while (start !== -1 && usedStarts.has(start))
@@ -594,7 +592,7 @@ function buildZoomChatMentions(text, mentions) {
             return { error: `"${label}" not found in the message` };
         usedStarts.add(start);
         items.push({
-            jid: `${attendee.strConfUserID}@${domain}`,
+            jid: `${mention.conf_user_id}@${domain}`,
             start,
             end: start + mention.name.length,
             type: ZOOM_CHAT_MENTION_TYPE_USER,
