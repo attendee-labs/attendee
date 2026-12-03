@@ -142,16 +142,20 @@ class TestTeamsComputerAudio(SimpleTestCase):
     def test_enables_only_the_speaker_and_closes_audio_options(self):
         for initially_on, closes_on_click in [(False, True), (False, False), (True, False)]:
             with self.subTest(initially_on=initially_on, closes_on_click=closes_on_click):
+                # Teams may replace the toolbar button when it closes the menu.
+                on_toggle = "audio.hidePopover(); optionsButton.replaceWith(optionsButton.cloneNode(true))" if closes_on_click else ""
                 ui = self.load_page(f"""
                     <button id="audio-button-configure" popovertarget="audio">Audio options</button>
+                    <script>const optionsButton = document.getElementById("audio-button-configure")</script>
                     <input type="checkbox" id="mic">
                     <div popover id="audio">
                         <button id="speaker" title="Speaker is {"on" if initially_on else "off"}"
                             onclick="this.title=this.title.endsWith('off')?'Speaker is on':'Speaker is off';
-                                     {"audio.hidePopover()" if closes_on_click else ""}">Speaker</button>
+                                     {on_toggle}">Speaker</button>
                     </div>
                 """)
-                ui.ensure_speaker_is_on()
+                with self.assertNoLogs("bots.teams_bot_adapter.teams_ui_methods", level="WARNING"):
+                    ui.ensure_speaker_is_on()
                 self.assertEqual(self.driver.find_element(By.ID, "speaker").get_attribute("title"), "Speaker is on")
                 self.assertFalse(self.driver.find_element(By.ID, "audio").is_displayed())
                 self.assertFalse(self.driver.find_element(By.ID, "mic").is_selected())

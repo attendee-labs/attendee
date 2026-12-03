@@ -118,7 +118,8 @@ class TeamsUIMethods:
 
     def ensure_speaker_is_on(self):
         # A bot admitted without computer audio can receive captions and RTP packets but no audio samples.
-        options = self.find_element_by_selector(By.ID, "audio-button-configure")
+        options_button = (By.ID, "audio-button-configure")
+        options = self.find_element_by_selector(*options_button)
         if not options:
             logger.info("Teams audio options unavailable after admission")
             return
@@ -137,9 +138,9 @@ class TeamsUIMethods:
                 logger.info("Teams speaker is off after admission. Turning it on.")
                 speaker.click()
                 wait.until(EC.invisibility_of_element_located(off))
-                # Teams can close the audio menu when the speaker is toggled.
+                # Teams can close the menu and replace its toolbar button when the speaker is toggled.
                 if not EC.visibility_of_any_elements_located(on)(self.driver):
-                    options.click()
+                    wait.until(EC.element_to_be_clickable(options_button)).click()
                     wait.until(EC.visibility_of_any_elements_located(on))
                 logger.info("Verified Teams speaker is on")
             finally:
