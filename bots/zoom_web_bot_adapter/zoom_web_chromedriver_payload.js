@@ -1503,37 +1503,25 @@ class UserManager {
             isHost: zoomUser.isHost,
             humanized_status: zoomUser.state === "active" ? "in_meeting" : "not_in_meeting",
             isCurrentUser: zoomUser.self,
-            // Filled in by syncDeviceUserIds. Keep the one we have, since a user who left is no longer in the attendee list.
-            deviceUserId: this.allUsersMap.get(zoomUser.userId.toString())?.deviceUserId || null
+            deviceUserId: this.getDeviceUserId(zoomUser)
         };
     }
 
-    // The SDK's user events don't include the user's strConfUserID, and they fire while a redux reducer is running,
-    // when the store can't be read. So read the attendee list after the dispatch finishes and send any new ids as updates.
-    scheduleDeviceUserIdSync() {
-        setTimeout(() => {
-            try {
-                this.syncDeviceUserIds();
-            } catch (e) {
-                this.deviceUserIdSyncErrorCount = (this.deviceUserIdSyncErrorCount || 0) + 1;
-                if (this.deviceUserIdSyncErrorCount % 100 === 1) {
-                    this.ws.sendJson({ type: 'DeviceUserIdSyncError', error: e.message, count: this.deviceUserIdSyncErrorCount });
-                }
+    // The SDK's user events don't include the user's strConfUserID, so look it up in the attendee list in redux.
+    // Keep the one we have if it isn't there, since a user who left is no longer in the list.
+    getDeviceUserId(zoomUser) {
+        const deviceId = zoomUser.userId.toString();
+        let attendee = null;
+        try {
+            const attendees = window.__reduxStore?.getState()?.attendeesList?.attendeesList;
+            attendee = Array.isArray(attendees) ? attendees.find(candidate => candidate.userId?.toString() === deviceId) : null;
+        } catch (e) {
+            this.deviceUserIdLookupErrorCount = (this.deviceUserIdLookupErrorCount || 0) + 1;
+            if (this.deviceUserIdLookupErrorCount % 100 === 1) {
+                this.ws.sendJson({ type: 'DeviceUserIdLookupError', error: e.message, count: this.deviceUserIdLookupErrorCount });
             }
-        }, 0);
-    }
-
-    syncDeviceUserIds() {
-        const attendees = window.__reduxStore?.getState()?.attendeesList?.attendeesList;
-        if (!Array.isArray(attendees)) {
-            return;
         }
-        const deviceUserIds = new Map(attendees.filter(attendee => attendee.strConfUserID).map(attendee => [attendee.userId?.toString(), attendee.strConfUserID]));
-        const users = Array.from(this.currentUsersMap.values());
-        if (!users.some(user => deviceUserIds.has(user.deviceId) && user.deviceUserId !== deviceUserIds.get(user.deviceId))) {
-            return;
-        }
-        this.newUsersListSynced(users.map(user => deviceUserIds.has(user.deviceId) ? { ...user, deviceUserId: deviceUserIds.get(user.deviceId) } : user));
+        return attendee?.strConfUserID || this.allUsersMap.get(deviceId)?.deviceUserId || null;
     }
 
     detectScreenShareChange(zoomUser) {
@@ -1557,7 +1545,13 @@ class UserManager {
       });
     }
 
+    // The SDK fires its user events while a redux reducer is running, when the store can't be read
+    // (getState throws), so handle them once the dispatch has finished. Timers run in order, so events stay in order.
     singleUserSynced(user) {
+      setTimeout(() => this.handleSingleUserSynced(user), 0);
+    }
+
+    handleSingleUserSynced(user) {
       const convertedUser = this.convertUser(user);
       console.log('singleUserSynced called w', convertedUser);
       // Create array with new user and existing users, then filter for unique deviceIds
@@ -1569,7 +1563,6 @@ class UserManager {
       );
       this.newUsersListSynced(uniqueUsers);
       this.detectScreenShareChange(user);
-      this.scheduleDeviceUserIdSync();
     }
 
     newUsersListSynced(newUsersList) {

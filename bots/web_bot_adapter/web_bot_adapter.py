@@ -253,16 +253,6 @@ class WebBotAdapter(BotAdapter):
             }
             self.add_participant_event_callback({"participant_uuid": user["deviceId"], "event_type": ParticipantEventTypes.UPDATE, "event_data": changes, "timestamp_ms": int(time.time() * 1000)})
 
-        # The device user id can arrive after the participant joined, so the participant record needs updating
-        if user_before.get("active") and user.get("deviceUserId") and not user_before.get("deviceUserId"):
-            changes = {
-                "deviceUserId": {
-                    "before": user_before.get("deviceUserId"),
-                    "after": user.get("deviceUserId"),
-                }
-            }
-            self.add_participant_event_callback({"participant_uuid": user["deviceId"], "event_type": ParticipantEventTypes.UPDATE, "event_data": changes, "timestamp_ms": int(time.time() * 1000)})
-
     def process_video_frame(self, message):
         if self.recording_paused:
             return
