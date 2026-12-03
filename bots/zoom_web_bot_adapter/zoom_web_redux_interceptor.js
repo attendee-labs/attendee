@@ -286,7 +286,7 @@ class MeetingChatListWatcher {
 
     // Records that the message with this id and text is being sent. False when it already was.
     markSent(msgId, text) {
-      if (this.sentTextByMsgId.get(msgId) === text) return false;
+      if (this.sentTextByMsgId.has(msgId) && this.sentTextByMsgId.get(msgId) === text) return false;
       this.sentTextByMsgId.set(msgId, text);
       return true;
     }
