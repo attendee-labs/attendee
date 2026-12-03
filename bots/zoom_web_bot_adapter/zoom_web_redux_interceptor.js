@@ -262,11 +262,10 @@ window.liveTranscriptListWatcher = liveTranscriptListWatcher;
 // The SDK puts each meeting chat message in newChat.meetingChat, but on some accounts it never
 // fires onReceiveChatMsg for it, so the bot records no chat at all. This reads the messages from
 // the store, as LiveTranscriptListWatcher does for captions, as a fallback. A message's msgId is
-// the content.messageId onReceiveChatMsg carries.
-// The SDK writes to the store just before it fires onReceiveChatMsg, so the store waits
-// SEND_DELAY_MS before sending, and skips a message whose id the callback sent within
-// SEND_DELAY_MS of the store update, whatever its text. Edits don't fire onReceiveChatMsg and
-// reach the store long after the callback ran, so the store sends them.
+// the content.messageId onReceiveChatMsg carries, and both paths record the ids they send.
+// The SDK writes a new message to the store just before it fires onReceiveChatMsg, so the store
+// waits SEND_DELAY_MS and sends the message only if the callback hasn't. Edits don't fire
+// onReceiveChatMsg, so the store sends them right away.
 class MeetingChatListWatcher {
     // Messages sent more than this before the bot loaded are chat history (continuous meeting
     // chat), which onReceiveChatMsg doesn't report either.
@@ -275,26 +274,20 @@ class MeetingChatListWatcher {
 
     constructor() {
       this.startedAtMs = Date.now();
-      this.sentTextByMsgId = new Map(); // msgId -> text last sent, so an edit is sent again
+      this.storeTextByMsgId = new Map(); // msgId -> the store's text for it, to spot edits
+      this.sentMsgIds = new Set(); // ids sent by either path
       this.lastList = null;
       this.lastLength = -1;
       this.reportedMissingText = false;
-      this.pendingByMsgId = new Map(); // msgId -> { item: latest store item, seenAtMs }, waiting for SEND_DELAY_MS
-      this.callbackSentAtMsByMsgId = new Map(); // msgId -> when onReceiveChatMsg last sent it
       this.sentFromStoreCount = 0;
     }
 
-    // Records that the message with this id and text is being sent. False when it already was.
-    markSent(msgId, text) {
-      if (this.sentTextByMsgId.has(msgId) && this.sentTextByMsgId.get(msgId) === text) return false;
-      this.sentTextByMsgId.set(msgId, text);
+    // Called by onReceiveChatMsg. Records that the message with this id is being sent. False when
+    // the store already sent it.
+    markSentByCallback(msgId) {
+      if (this.sentMsgIds.has(msgId)) return false;
+      this.sentMsgIds.add(msgId);
       return true;
-    }
-
-    // markSent for onReceiveChatMsg, which also records when it sent the message.
-    markSentByCallback(msgId, text) {
-      this.callbackSentAtMsByMsgId.set(msgId, Date.now());
-      return this.markSent(msgId, text);
     }
 
     processMeetingChatChange(meetingChat) {
@@ -326,43 +319,31 @@ class MeetingChatListWatcher {
         return;
       }
 
-      const sentAtMs = parseInt(item.t, 10);
-      if (!this.sentTextByMsgId.has(item.msgId) && sentAtMs < this.startedAtMs - MeetingChatListWatcher.HISTORY_GRACE_MS) {
-        this.sentTextByMsgId.set(item.msgId, text);
-        return;
-      }
-      if (this.sentTextByMsgId.get(item.msgId) === text) return;
+      const isNew = !this.storeTextByMsgId.has(item.msgId);
+      if (!isNew && this.storeTextByMsgId.get(item.msgId) === text) return;
+      this.storeTextByMsgId.set(item.msgId, text);
 
-      // Keep the latest version of the item, so an edit made during the delay is sent once.
-      const pending = this.pendingByMsgId.get(item.msgId);
-      if (pending) {
-        pending.item = item;
+      if (!isNew) {
+        // An edit.
+        this.sendFromStore(item);
         return;
       }
-      this.pendingByMsgId.set(item.msgId, { item, seenAtMs: Date.now() });
+
+      if (parseInt(item.t, 10) < this.startedAtMs - MeetingChatListWatcher.HISTORY_GRACE_MS) return;
 
       setTimeout(() => {
-        const { item: pendingItem, seenAtMs } = this.pendingByMsgId.get(item.msgId);
-        this.pendingByMsgId.delete(item.msgId);
+        // onReceiveChatMsg sent it, or an edit made during the delay did.
+        if (this.sentMsgIds.has(item.msgId)) return;
         try {
-          this.sendFromStore(pendingItem, seenAtMs);
+          this.sendFromStore(item);
         } catch (error) {
           window.ws?.sendJson({ type: 'ChatMessageError', error: error.message });
         }
       }, MeetingChatListWatcher.SEND_DELAY_MS);
     }
 
-    sendFromStore(item, seenAtMs) {
-      const text = item.content.text;
-      // onReceiveChatMsg sent this message around when the store got it. Its text may not match
-      // the store's exactly, so don't send it again; record the store's text so it isn't
-      // taken for an edit later.
-      const callbackSentAtMs = this.callbackSentAtMsByMsgId.get(item.msgId);
-      if (callbackSentAtMs !== undefined && callbackSentAtMs >= seenAtMs - MeetingChatListWatcher.SEND_DELAY_MS) {
-        this.sentTextByMsgId.set(item.msgId, text);
-        return;
-      }
-      if (!this.markSent(item.msgId, text)) return;
+    sendFromStore(item) {
+      this.sentMsgIds.add(item.msgId);
 
       this.sentFromStoreCount++;
       if (this.sentFromStoreCount % 50 === 1) {
@@ -376,7 +357,7 @@ class MeetingChatListWatcher {
         message_uuid: item.msgId,
         participant_uuid: String(item.senderId),
         timestamp: Math.floor((Number.isNaN(sentAtMs) ? Date.now() : sentAtMs) / 1000),
-        text: text,
+        text: item.content.text,
         to_bot: isChatMessageToBot(item),
         additional_data: getChatMessageThreadInfo(item.msgId),
       });
