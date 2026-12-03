@@ -20,7 +20,6 @@ from bots.bot_controller.bot_websocket_client_manager import BotWebsocketClientM
 from bots.bot_controller.main_thread_executor import MainThreadExecutor
 from bots.bot_sso_utils import create_google_meet_sign_in_session
 from bots.bots_api_utils import BotCreationSource
-from bots.chat_mention_utils import replace_chat_mentions_with_names
 from bots.external_callback_utils import get_zoom_tokens
 from bots.meeting_url_utils import meeting_type_from_url, parse_zoom_registrant_token
 from bots.models import (
@@ -1218,13 +1217,6 @@ class BotController:
     def get_participant(self, participant_id):
         return self.adapter.get_participant(participant_id)
 
-    # The name of a participant in the meeting, or of one who has left, for a mention sent as plain text
-    def get_participant_name_for_chat_mention(self, participant_uuid):
-        participant = self.get_participant(participant_uuid)
-        if participant and participant.get("participant_full_name"):
-            return participant["participant_full_name"]
-        return Participant.objects.filter(bot=self.bot_in_db, uuid=participant_uuid).values_list("full_name", flat=True).first()
-
     def currently_playing_audio_media_request_finished(self, audio_media_request):
         logger.info("currently_playing_audio_media_request_finished called")
         BotMediaRequestManager.set_media_request_finished(audio_media_request)
@@ -1301,11 +1293,8 @@ class BotController:
 
         chat_message_requests = self.bot_in_db.chat_message_requests.filter(state=BotChatMessageRequestStates.ENQUEUED).order_by("created_at", "id")
         for chat_message_request in chat_message_requests:
-            text = chat_message_request.message
-            if not self.adapter.SUPPORTS_NATIVE_CHAT_MENTIONS:
-                text = replace_chat_mentions_with_names(text, self.get_participant_name_for_chat_mention)
             self.adapter.send_chat_message(
-                text=text,
+                text=chat_message_request.message,
                 to_user_uuid=chat_message_request.to_user_uuid,
                 thread_id=chat_message_request.thread_id,
             )

@@ -66,8 +66,6 @@ def zoom_meeting_sdk_signature(
 
 
 class ZoomWebBotAdapter(WebBotAdapter, ZoomWebUIMethods):
-    SUPPORTS_NATIVE_CHAT_MENTIONS = True
-
     def __init__(
         self,
         *args,

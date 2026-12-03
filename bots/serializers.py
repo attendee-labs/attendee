@@ -1085,7 +1085,7 @@ class BotChatMessageRequestSerializer(serializers.Serializer):
         help_text="The UUID of the user to send the message to. Required if 'to' is 'specific_user'.",
     )
     to = serializers.ChoiceField(choices=BotChatMessageToOptions.values, help_text="Who to send the message to.", default=BotChatMessageToOptions.EVERYONE)
-    message = serializers.CharField(help_text="The message text to send. For Microsoft Teams, you can use basic HTML tags to format the message including <p>, <br>, <b>, <i>, and <a>. To mention a participant, write @{participant_uuid}, using the uuid from the participants endpoint. For the Zoom Web SDK bot, it becomes a native Zoom mention that notifies the participant. On other platforms, and when a native mention can't be made, it is sent as @ followed by the participant's name. A mention of an unknown participant is sent as written.")
+    message = serializers.CharField(help_text="The message text to send. For Microsoft Teams, you can use basic HTML tags to format the message including <p>, <br>, <b>, <i>, and <a>. To mention a participant, write @{participant_uuid}, using the uuid from the participants endpoint. Only supported for the Zoom Web SDK bot, where it becomes a native Zoom mention that notifies the participant. When a native mention can't be made, it is sent as @ followed by the participant's name, or as written if the participant is unknown. Other platforms send it as written.")
     thread_id = serializers.CharField(
         max_length=255,
         required=False,
