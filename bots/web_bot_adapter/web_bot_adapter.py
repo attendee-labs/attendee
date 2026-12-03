@@ -164,7 +164,7 @@ class WebBotAdapter(BotAdapter):
             return {
                 "participant_uuid": participant_id,
                 "participant_full_name": self.participants_info[participant_id]["fullName"],
-                "participant_user_uuid": None,
+                "participant_user_uuid": self.participants_info[participant_id].get("deviceUserId"),
                 "participant_is_the_bot": self.participants_info[participant_id]["isCurrentUser"],
                 "participant_is_host": self.participants_info[participant_id].get("isHost", False),
             }
