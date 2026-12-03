@@ -664,6 +664,11 @@ class WebBotAdapter(BotAdapter):
     def send_login_required_message(self):
         self.send_message_callback({"message": self.Messages.LOGIN_REQUIRED})
 
+    def reset_image_media_request(self):
+        if not settings.ENABLE_IMMEDIATE_WEB_BOT_IMAGE_DISPLAY:
+            return
+        self.send_message_callback({"message": self.Messages.RESET_IMAGE_MEDIA_REQUEST})
+
     def capture_screenshot_and_mhtml_file(self):
         # Take a screenshot and mhtml file of the page, because it is helpful to have for debugging
         current_time = datetime.datetime.now()
@@ -1091,6 +1096,7 @@ class WebBotAdapter(BotAdapter):
         while num_retries <= max_retries:
             try:
                 self.init_driver()
+                self.reset_image_media_request()
                 self.attempt_to_join_meeting()
                 logger.info("Successfully joined meeting")
                 break

@@ -2458,6 +2458,13 @@ class BotController:
             self.take_action_based_on_image_media_requests_in_db()
             return
 
+        if message.get("message") == BotAdapter.Messages.RESET_IMAGE_MEDIA_REQUEST:
+            logger.info("Received message to reset image media request")
+            finished_image_request = self.bot_in_db.media_requests.filter(state=BotMediaRequestStates.FINISHED, media_type=BotMediaRequestMediaTypes.IMAGE).order_by("created_at").last()
+            if finished_image_request:
+                BotMediaRequestManager.set_media_request_enqueued(finished_image_request)
+            return
+
         if message.get("message") == BotAdapter.Messages.BOT_RECORDING_PERMISSION_GRANTED:
             logger.info("Received message that bot recording permission granted")
 

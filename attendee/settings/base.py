@@ -378,6 +378,10 @@ ENABLE_WAITING_ROOM_STATE_FOR_WEB_BOTS = os.getenv("ENABLE_WAITING_ROOM_STATE_FO
 # so any number of bots can share a network namespace. Linux only. The name is historical (it used to bind to port 0).
 ENABLE_BOT_WEBSOCKET_PORT_SELECTION_BY_OS = os.getenv("ENABLE_BOT_WEBSOCKET_PORT_SELECTION_BY_OS", "false") == "true"
 
+# When enabled, web bots show their image as soon as it is admitted, instead of after the initial UI interactions.
+# Only used for Zoom web bots currently.
+ENABLE_IMMEDIATE_WEB_BOT_IMAGE_DISPLAY = os.getenv("ENABLE_IMMEDIATE_WEB_BOT_IMAGE_DISPLAY", "false") == "true"
+
 BOT_POD_NAMESPACE = os.getenv("BOT_POD_NAMESPACE", "attendee")
 WEBPAGE_STREAMER_POD_NAMESPACE = os.getenv("WEBPAGE_STREAMER_POD_NAMESPACE", "attendee-webpage-streamer")
 REQUIRE_HTTPS_WEBHOOKS = os.getenv("REQUIRE_HTTPS_WEBHOOKS", "true") == "true"
