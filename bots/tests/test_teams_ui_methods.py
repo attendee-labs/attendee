@@ -1,7 +1,13 @@
+from pathlib import Path
+from unittest import skipUnless
 from unittest.mock import MagicMock, patch
+from urllib.parse import quote
 
 from django.test import SimpleTestCase, override_settings
+from selenium import webdriver
 from selenium.common.exceptions import NoSuchElementException
+from selenium.webdriver.chrome.service import Service
+from selenium.webdriver.common.by import By
 
 from bots.teams_bot_adapter.teams_ui_methods import TeamsUIMethods
 
@@ -103,3 +109,61 @@ class TestTeamsClickShowMoreButton(SimpleTestCase):
         self.show_more_button.click.assert_called_once()
         self.assertEqual(self.clock.now, 1000.0)
         self.assertEqual(len(self.button_presence_samples), 1)
+
+
+@skipUnless(Path("/usr/local/bin/chromedriver").exists(), "requires chromedriver")
+class TestTeamsComputerAudio(SimpleTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        options = webdriver.ChromeOptions()
+        for arg in ("--headless", "--no-sandbox", "--disable-dev-shm-usage"):
+            options.add_argument(arg)
+        cls.driver = webdriver.Chrome(options=options, service=Service("/usr/local/bin/chromedriver"))
+        cls.addClassCleanup(cls.driver.quit)
+
+    def load_page(self, markup):
+        self.driver.get("data:text/html," + quote(markup))
+        return TeamsUIMethods(self.driver, self.driver.current_url, "Test Bot")
+
+    def test_selects_computer_audio_before_muting_inputs(self):
+        ui = self.load_page("""
+            <input id="computer" name="audio" type="radio" onchange="mic.dataset.tid='toggle-mute'; mic.checked=true">
+            <label for="computer"><span data-tid="calling-prejoin-v2-computer-audio-renderer-test">Computer audio</span></label>
+            <input name="audio" type="radio" checked>
+            <input id="mic" type="checkbox">
+            <input id="camera" data-tid="toggle-video" type="checkbox" checked>
+        """)
+        ui.turn_off_media_inputs()
+        self.assertTrue(self.driver.find_element(By.ID, "computer").is_selected())
+        self.assertFalse(self.driver.find_element(By.ID, "mic").is_selected())
+        self.assertFalse(self.driver.find_element(By.ID, "camera").is_selected())
+
+    def test_enables_only_the_speaker_and_closes_audio_options(self):
+        for initially_on, closes_on_click in [(False, True), (False, False), (True, False)]:
+            with self.subTest(initially_on=initially_on, closes_on_click=closes_on_click):
+                ui = self.load_page(f"""
+                    <button id="audio-button-configure" popovertarget="audio">Audio options</button>
+                    <input type="checkbox" id="mic">
+                    <div popover id="audio">
+                        <button id="speaker" title="Speaker is {"on" if initially_on else "off"}"
+                            onclick="this.title=this.title.endsWith('off')?'Speaker is on':'Speaker is off';
+                                     {"audio.hidePopover()" if closes_on_click else ""}">Speaker</button>
+                    </div>
+                """)
+                ui.ensure_speaker_is_on()
+                self.assertEqual(self.driver.find_element(By.ID, "speaker").get_attribute("title"), "Speaker is on")
+                self.assertFalse(self.driver.find_element(By.ID, "audio").is_displayed())
+                self.assertFalse(self.driver.find_element(By.ID, "mic").is_selected())
+
+    def test_refused_speaker_toggle_leaves_meeting_controls_usable(self):
+        ui = self.load_page("""
+            <button id="audio-button-configure" popovertarget="audio">Audio options</button>
+            <input id="mic" type="checkbox">
+            <div popover id="audio"><button title="Speaker is off">Speaker</button></div>
+        """)
+        with self.assertLogs("bots.teams_bot_adapter.teams_ui_methods", level="WARNING") as logs:
+            ui.ensure_speaker_is_on()
+        self.assertIn("Could not verify Teams speaker", logs.output[0])
+        self.assertFalse(self.driver.find_element(By.ID, "audio").is_displayed())
+        self.assertFalse(self.driver.find_element(By.ID, "mic").is_selected())

@@ -5,8 +5,10 @@ import threading
 import time
 
 from django.conf import settings
-from selenium.common.exceptions import ElementClickInterceptedException, ElementNotInteractableException, InvalidSessionIdException, NoSuchElementException, StaleElementReferenceException, TimeoutException
+from selenium.common.exceptions import ElementClickInterceptedException, ElementNotInteractableException, InvalidSessionIdException, NoSuchElementException, StaleElementReferenceException, TimeoutException, WebDriverException
+from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
@@ -84,8 +86,21 @@ class TeamsUIMethods:
         return call_state in teams_lobby_call_states
 
     def turn_off_media_inputs(self):
+        # "Don't use audio" can hide the microphone control. Select computer audio first,
+        # then re-read the mic state because changing audio sources can turn it on.
+        computer_audio = (By.CSS_SELECTOR, 'label:has([data-tid="calling-prejoin-v2-computer-audio-renderer-test"])')
+        microphone = (By.CSS_SELECTOR, '[data-tid="toggle-mute"]')
+        control = self.locate_element(step="prejoin_audio_controls", condition=EC.any_of(EC.presence_of_element_located(computer_audio), EC.presence_of_element_located(microphone)))
+        try:
+            if control.tag_name == "label":
+                radio = control.get_property("control")
+                if radio and not radio.is_selected():
+                    control.click()
+        except WebDriverException as e:
+            logger.warning(f"Could not select Teams computer audio before joining: {e}")
+
         logger.info("Waiting for the microphone button...")
-        microphone_button = self.locate_element(step="turn_off_microphone_button", condition=EC.presence_of_element_located((By.CSS_SELECTOR, '[data-tid="toggle-mute"]')), wait_time_seconds=60)
+        microphone_button = self.locate_element(step="turn_off_microphone_button", condition=EC.presence_of_element_located(microphone))
         logger.info("Clicking the microphone button...")
         if microphone_button.get_attribute("aria-checked") == "true" or microphone_button.get_attribute("checked") == "true":
             self.click_element(microphone_button, "turn_off_microphone_button")
@@ -100,6 +115,37 @@ class TeamsUIMethods:
             self.click_element(camera_button, "turn_off_camera_button")
         else:
             logger.info("Camera button is already off, not clicking it")
+
+    def ensure_speaker_is_on(self):
+        # A bot admitted without computer audio can receive captions and RTP packets but no audio samples.
+        options = self.find_element_by_selector(By.ID, "audio-button-configure")
+        if not options:
+            logger.info("Teams audio options unavailable after admission")
+            return
+
+        off = (By.CSS_SELECTOR, 'button[title="Speaker is off"]')
+        on = (By.CSS_SELECTOR, 'button[title="Speaker is on"]')
+        wait = WebDriverWait(self.driver, 2)
+        try:
+            options.click()
+            try:
+                speaker = wait.until(EC.visibility_of_any_elements_located((By.CSS_SELECTOR, f"{off[1]}, {on[1]}")))[0]
+                if speaker.get_attribute("title") == "Speaker is on":
+                    logger.info("Teams speaker is on after admission")
+                    return
+
+                logger.info("Teams speaker is off after admission. Turning it on.")
+                speaker.click()
+                wait.until(EC.invisibility_of_element_located(off))
+                # Teams can close the audio menu when the speaker is toggled.
+                if not EC.visibility_of_any_elements_located(on)(self.driver):
+                    options.click()
+                    wait.until(EC.visibility_of_any_elements_located(on))
+                logger.info("Verified Teams speaker is on")
+            finally:
+                ActionChains(self.driver).send_keys(Keys.ESCAPE).perform()
+        except WebDriverException as e:
+            logger.warning(f"Could not verify Teams speaker after admission: {e}")
 
     def join_now_button_is_present(self):
         join_button = self.find_element_by_selector(By.CSS_SELECTOR, '[data-tid="prejoin-join-button"]')
@@ -598,6 +644,7 @@ class TeamsUIMethods:
 
         # Click the captions button
         self.click_captions_button()
+        self.ensure_speaker_is_on()
 
         if not self.disable_incoming_video:
             self.set_layout(self.get_layout_to_select())

@@ -3379,6 +3379,8 @@ new RTCInterceptor({
                     if (report.type === "inbound-rtp" && report.kind === "audio") {
                         inboundAudio.push({
                             ssrc: report.ssrc,
+                            totalSamplesReceived: report.totalSamplesReceived,
+                            totalSamplesDuration: report.totalSamplesDuration,
                             bytesReceived: report.bytesReceived,
                             packetsReceived: report.packetsReceived,
                             packetsLost: report.packetsLost,
