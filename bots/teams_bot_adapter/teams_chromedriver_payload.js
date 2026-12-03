@@ -2461,6 +2461,7 @@ class CustomAudioDecoderBlocker {
         this.refusedUrls = [];
         this.seenWasmUrls = [];
         this.reportedNotRefused = false;
+        this.customAudioCodecReportScheduled = false;
     }
 
     install() {
@@ -2491,6 +2492,35 @@ class CustomAudioDecoderBlocker {
             type: 'TeamsCustomAudioDecoderWasmNotRefused',
             seenWasmUrls: this.seenWasmUrls,
         });
+    }
+
+    // Teams' config only turns its custom codecs on for some joins (codecConfig.enable). Report those joins,
+    // and whether the codecs ended up disabled, so we can see when the override was actually needed.
+    // init() loads the WASM modules asynchronously, so check a little after the call connects.
+    scheduleCustomAudioCodecReport() {
+        if (this.customAudioCodecReportScheduled)
+            return;
+        this.customAudioCodecReportScheduled = true;
+        setTimeout(() => {
+            try {
+                const audioCodecManager = window.callManager?.activeCall?.mediaSession?.mediaSession?.getCurrentSession?.()?.audioCodecManager;
+                const codecConfig = audioCodecManager?.codecConfig;
+                if (!codecConfig?.enable)
+                    return;
+                window.ws?.sendJson({
+                    type: audioCodecManager.isEnabled ? 'TeamsCustomAudioCodecNotBlocked' : 'TeamsCustomAudioCodecBlocked',
+                    configuredCodec: codecConfig.codec ?? null,
+                    isEnabled: audioCodecManager.isEnabled,
+                    wasmModulesAvailable: audioCodecManager.wasmModulesAvailable,
+                    decoderWasmRefused: this.refusedUrls.length > 0,
+                });
+            } catch (error) {
+                window.ws?.sendJson({
+                    type: 'TeamsCustomAudioCodecReportError',
+                    error: error?.message ?? String(error),
+                });
+            }
+        }, 10000);
     }
 }
 
@@ -4585,6 +4615,7 @@ class CallStatePoller {
         // 3 = Connected. Teams has posted its codec WASM modules to the worker by now.
         if (callState === 3) {
             customAudioDecoderBlocker.reportIfNotRefused();
+            customAudioDecoderBlocker.scheduleCustomAudioCodecReport();
         }
     }
 }
