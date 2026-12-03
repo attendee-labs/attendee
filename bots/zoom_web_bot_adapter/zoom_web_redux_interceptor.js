@@ -274,7 +274,9 @@ class MeetingChatListWatcher {
 
     constructor() {
       this.startedAtMs = Date.now();
-      this.storeTextByMsgId = new Map(); // msgId -> the store's text for it, to spot edits
+      // msgId -> { text: the store's text, to spot edits; sentAtMs: item.t when first seen }.
+      // The SDK moves item.t to the edit time when a message is edited, so the first one is kept.
+      this.storeStateByMsgId = new Map();
       this.sentMsgIds = new Set(); // ids sent by either path
       this.lastList = null;
       this.lastLength = -1;
@@ -307,8 +309,10 @@ class MeetingChatListWatcher {
     }
 
     processItem(item) {
-      // The bot's own messages (isMyMessage) are recorded too: onReceiveChatMsg doesn't report them, so they come from here.
       if (!item || !item.msgId) return;
+      // The bot's own messages are recorded too: onReceiveChatMsg doesn't report them, so they come from here.
+      // Only those to everyone (receiverId 0), since a chat message's `to` can't name any other recipient.
+      if (item.isMyMessage && String(item.receiverId) !== '0') return;
 
       const text = typeof item.content?.text === 'string' ? item.content.text : null;
       if (text === null) {
@@ -320,30 +324,31 @@ class MeetingChatListWatcher {
         return;
       }
 
-      const isNew = !this.storeTextByMsgId.has(item.msgId);
-      if (!isNew && this.storeTextByMsgId.get(item.msgId) === text) return;
-      this.storeTextByMsgId.set(item.msgId, text);
-
-      if (!isNew) {
+      const state = this.storeStateByMsgId.get(item.msgId);
+      if (state) {
+        if (state.text === text) return;
         // An edit.
-        this.sendFromStore(item);
+        state.text = text;
+        this.sendFromStore(item, state.sentAtMs);
         return;
       }
 
-      if (parseInt(item.t, 10) < this.startedAtMs - MeetingChatListWatcher.HISTORY_GRACE_MS) return;
+      const sentAtMs = parseInt(item.t, 10);
+      this.storeStateByMsgId.set(item.msgId, { text, sentAtMs });
+      if (sentAtMs < this.startedAtMs - MeetingChatListWatcher.HISTORY_GRACE_MS) return;
 
       setTimeout(() => {
         // onReceiveChatMsg sent it, or an edit made during the delay did.
         if (this.sentMsgIds.has(item.msgId)) return;
         try {
-          this.sendFromStore(item);
+          this.sendFromStore(item, sentAtMs);
         } catch (error) {
           window.ws?.sendJson({ type: 'ChatMessageError', error: error.message });
         }
       }, MeetingChatListWatcher.SEND_DELAY_MS);
     }
 
-    sendFromStore(item) {
+    sendFromStore(item, sentAtMs) {
       this.sentMsgIds.add(item.msgId);
 
       this.sentFromStoreCount++;
@@ -351,7 +356,6 @@ class MeetingChatListWatcher {
         window.ws?.sendJson({ type: 'ChatMessageSentFromStore', count: this.sentFromStoreCount, isEdited: !!item.isEdited });
       }
 
-      const sentAtMs = parseInt(item.t, 10);
       // isChatMessageToBot and getChatMessageThreadInfo are defined in zoom_web_chromedriver_page.js.
       window.ws?.sendJson({
         type: 'ChatMessage',
