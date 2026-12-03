@@ -562,67 +562,74 @@ const ZOOM_CHAT_RECEIVER_WAITING_ROOM_TO_HOSTS = 6;
 // Zoom's mention type for a single user (the composer's mentionType; 2 is @all, 3 a channel).
 const ZOOM_CHAT_MENTION_TYPE_USER = 1;
 
+// A mention in a chat message request: @{participant uuid}. For the Zoom web bot a participant's uuid is their Zoom userId.
+const CHAT_MENTION_PATTERN = /@\{([^{}\s"']+)\}/g;
+
 // The XMPP domain Zoom chat addresses users on. The web client builds a user's chat id as
-// `${strConfUserID}@${xmppConfig.wcXMPPPingServer}`; that config isn't in redux, so it's read from the
-// bot's own chat address there.
+// `${strConfUserID}@${xmppConfig.wcXMPPPingServer}`; that config isn't in redux. The meeting's chat
+// channel is there, on the conference subdomain of that domain (web_sch_...@conference.xmpp.zoom.us),
+// so it's available before anyone has chatted. Any chat message's sender address is a fallback.
 function getZoomChatXmppDomain(state) {
     const domainOf = (jid) => (typeof jid === 'string' && jid.includes('@')) ? jid.split('@')[1].split('/')[0] : null;
-    const fromMeeting = domainOf(state?.meeting?.jid);
-    if (fromMeeting)
-        return fromMeeting;
-    const ownMessage = (state?.newChat?.meetingChat || []).find((item) => item.isMyMessage && domainOf(item.ownerRes));
-    return ownMessage ? domainOf(ownMessage.ownerRes) : null;
+    const channelDomain = domainOf(state?.meeting?.meetingOptions?.channelId);
+    if (channelDomain)
+        return channelDomain.replace(/^conference\./, '');
+    const message = (state?.newChat?.meetingChat || []).find((item) => domainOf(item.ownerRes));
+    return message ? domainOf(message.ownerRes) : null;
 }
 
-// Parses @{userId} patterns from text, replacing each with @DisplayName in the outgoing text and
-// building the XMPP mention items Zoom's chat send thunk expects (jid, start/end positions, type).
-// userId is the participant's Zoom userId (== Participant.uuid server-side), looked up in
-// window.userManager.allUsersMap which carries deviceUserId (== strConfUserID) and displayName.
-// Returns { text: processedText, items } or { error }.
+// Replaces each @{userId} in the text with @DisplayName and builds the mention items Zoom's chat send
+// thunk takes (jid, start/end positions, type) for them. The user is looked up in
+// window.userManager.allUsersMap, which carries deviceUserId (the strConfUserID) and displayName.
+// A mention that can't be made is sent as plain text: @DisplayName when the participant is known, and
+// left as written when not. Each such mention adds to errors; the others are still sent as mentions.
+// Returns { text, items, errors }.
 function parseMentionsFromText(text) {
-    if (!text.includes('@{'))
-        return { text, items: [] };
-
-    const state = window.__reduxStore?.getState();
-    const domain = getZoomChatXmppDomain(state);
-    if (!domain)
-        return { error: 'Zoom chat XMPP domain not found' };
-
-    const pattern = /@\{([^}]+)\}/g;
-    const matches = [];
-    let match;
-    while ((match = pattern.exec(text)) !== null)
-        matches.push({ full: match[0], userId: match[1], index: match.index });
-
+    const matches = Array.from(text.matchAll(CHAT_MENTION_PATTERN));
     if (!matches.length)
-        return { text, items: [] };
+        return { text, items: [], errors: [] };
+
+    const errors = [];
+    const domain = getZoomChatXmppDomain(window.__reduxStore?.getState());
+    if (!domain)
+        errors.push('Zoom chat XMPP domain not found');
 
     let processedText = '';
     let lastIndex = 0;
     const items = [];
 
-    for (const m of matches) {
-        const user = window.userManager?.allUsersMap?.get(m.userId);
-        if (!user?.deviceUserId)
-            return { error: `No conf user id found for participant ${m.userId}` };
-        if (!user?.displayName)
-            return { error: `No display name found for participant ${m.userId}` };
+    for (const match of matches) {
+        processedText += text.slice(lastIndex, match.index);
+        lastIndex = match.index + match[0].length;
 
-        processedText += text.slice(lastIndex, m.index);
+        const userId = match[1];
+        const user = window.userManager?.allUsersMap?.get(userId);
+        if (!user?.displayName) {
+            errors.push(`No participant found for ${userId}`);
+            processedText += match[0];
+            continue;
+        }
+
         const mentionStart = processedText.length;
         processedText += `@${user.displayName}`;
 
+        if (!domain)
+            continue;
+        if (!user.deviceUserId) {
+            errors.push(`No conf user id found for participant ${userId}`);
+            continue;
+        }
         items.push({
             jid: `${user.deviceUserId}@${domain}`,
             start: mentionStart,
+            // The composer's convention: end is the index of the name's last character
             end: mentionStart + user.displayName.length,
             type: ZOOM_CHAT_MENTION_TYPE_USER,
         });
-        lastIndex = m.index + m.full.length;
     }
     processedText += text.slice(lastIndex);
 
-    return { text: processedText, items };
+    return { text: processedText, items, errors };
 }
 
 // Sends through the SDK's internal chat send thunk, which takes rich text: the text with its mentions
@@ -681,18 +688,14 @@ function sendChatMessage(text, to_user_uuid, thread_id) {
     let sendText = text;
     let mentionItems = [];
 
-    if (text.includes('@{')) {
-        try {
-            const parsed = parseMentionsFromText(text);
-            if (parsed.error) {
-                window.ws.sendJson({ type: 'sendChatMessageMentionsError', error: parsed.error });
-            } else {
-                sendText = parsed.text;
-                mentionItems = parsed.items;
-            }
-        } catch (e) {
-            window.ws.sendJson({ type: 'sendChatMessageMentionsError', error: e.message });
-        }
+    try {
+        const parsed = parseMentionsFromText(text);
+        sendText = parsed.text;
+        mentionItems = parsed.items;
+        if (parsed.errors.length)
+            window.ws.sendJson({ type: 'sendChatMessageMentionsError', error: parsed.errors.join('; ') });
+    } catch (e) {
+        window.ws.sendJson({ type: 'sendChatMessageMentionsError', error: e.message });
     }
 
     if (thread_id) {

@@ -1,4 +1,8 @@
 class BotAdapter:
+    # Whether send_chat_message turns each @{participant uuid} in the text into a native chat mention.
+    # When it doesn't, the bot controller replaces each one with "@" and the participant's name first.
+    SUPPORTS_NATIVE_CHAT_MENTIONS = False
+
     class Messages:
         LEAVE_MEETING_WAITING_FOR_HOST = "Leave meeting because received waiting for host status"
         LEAVE_MEETING_WAITING_ROOM_TIMEOUT_EXCEEDED = "Leave meeting because waiting room timeout exceeded"
