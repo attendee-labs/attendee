@@ -3229,6 +3229,16 @@ class BotMediaRequestManager:
         media_request.state = BotMediaRequestStates.DROPPED
         media_request.save()
 
+    @classmethod
+    def set_media_request_enqueued(cls, media_request: BotMediaRequest):
+        if media_request.state == BotMediaRequestStates.ENQUEUED:
+            return
+        if media_request.state != BotMediaRequestStates.FINISHED:
+            raise ValueError(f"Invalid state transition. Media request {media_request.id} is in state {media_request.get_state_display()}")
+
+        media_request.state = BotMediaRequestStates.ENQUEUED
+        media_request.save()
+
 
 class BotChatMessageRequestStates(models.IntegerChoices):
     ENQUEUED = 1, "Enqueued"
