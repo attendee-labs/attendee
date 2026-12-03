@@ -290,7 +290,9 @@ function startMeeting(signature) {
         console.log('onReceiveChatMsg', chatMessage);
 
         try {
-            // MeetingChatListWatcher (zoom_web_redux_interceptor.js) may have sent it from the store already.
+            // Record the message so MeetingChatListWatcher (zoom_web_redux_interceptor.js) doesn't also send it from
+            // the store. False when the store already sent it, which only happens if this callback fires more than
+            // the watcher's SEND_DELAY_MS after the store update.
             if (window.meetingChatListWatcher && !window.meetingChatListWatcher.markSent(chatMessage.content.messageId, chatMessage.content.text))
                 return;
 
