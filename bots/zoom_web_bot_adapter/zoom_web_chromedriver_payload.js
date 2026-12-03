@@ -1502,8 +1502,38 @@ class UserManager {
             status: zoomUser.state,
             isHost: zoomUser.isHost,
             humanized_status: zoomUser.state === "active" ? "in_meeting" : "not_in_meeting",
-            isCurrentUser: zoomUser.self
+            isCurrentUser: zoomUser.self,
+            // Filled in by syncDeviceUserIds. Keep the one we have, since a user who left is no longer in the attendee list.
+            deviceUserId: this.allUsersMap.get(zoomUser.userId.toString())?.deviceUserId || null
         };
+    }
+
+    // The SDK's user events don't include the user's strConfUserID, and they fire while a redux reducer is running,
+    // when the store can't be read. So read the attendee list after the dispatch finishes and send any new ids as updates.
+    scheduleDeviceUserIdSync() {
+        setTimeout(() => {
+            try {
+                this.syncDeviceUserIds();
+            } catch (e) {
+                this.deviceUserIdSyncErrorCount = (this.deviceUserIdSyncErrorCount || 0) + 1;
+                if (this.deviceUserIdSyncErrorCount % 100 === 1) {
+                    this.ws.sendJson({ type: 'DeviceUserIdSyncError', error: e.message, count: this.deviceUserIdSyncErrorCount });
+                }
+            }
+        }, 0);
+    }
+
+    syncDeviceUserIds() {
+        const attendees = window.__reduxStore?.getState()?.attendeesList?.attendeesList;
+        if (!Array.isArray(attendees)) {
+            return;
+        }
+        const deviceUserIds = new Map(attendees.filter(attendee => attendee.strConfUserID).map(attendee => [attendee.userId?.toString(), attendee.strConfUserID]));
+        const users = Array.from(this.currentUsersMap.values());
+        if (!users.some(user => deviceUserIds.has(user.deviceId) && user.deviceUserId !== deviceUserIds.get(user.deviceId))) {
+            return;
+        }
+        this.newUsersListSynced(users.map(user => deviceUserIds.has(user.deviceId) ? { ...user, deviceUserId: deviceUserIds.get(user.deviceId) } : user));
     }
 
     detectScreenShareChange(zoomUser) {
@@ -1539,6 +1569,7 @@ class UserManager {
       );
       this.newUsersListSynced(uniqueUsers);
       this.detectScreenShareChange(user);
+      this.scheduleDeviceUserIdSync();
     }
 
     newUsersListSynced(newUsersList) {
@@ -1563,7 +1594,8 @@ class UserManager {
                 humanized_status: user.humanized_status,
                 parentDeviceId: user.parentDeviceId,
                 isCurrentUser: user.isCurrentUser,
-                isHost: user.isHost
+                isHost: user.isHost,
+                deviceUserId: user.deviceUserId
             });
         }
 
@@ -1589,7 +1621,8 @@ class UserManager {
                 humanized_status: user.humanized_status,
                 parentDeviceId: user.parentDeviceId,
                 isCurrentUser: user.isCurrentUser,
-                isHost: user.isHost
+                isHost: user.isHost,
+                deviceUserId: user.deviceUserId
             });
         }
 

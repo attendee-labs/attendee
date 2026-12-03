@@ -1838,17 +1838,24 @@ class BotController:
         if self.room_sync_client is not None:
             self.room_sync_client.handle_participant_event(event, participant=participant)
 
+        participant_user_uuid = participant["participant_user_uuid"]
+
         # Create participant record if it doesn't exist
         participant, _ = Participant.objects.get_or_create(
             bot=self.bot_in_db,
             uuid=participant["participant_uuid"],
             defaults={
-                "user_uuid": participant["participant_user_uuid"],
+                "user_uuid": participant_user_uuid,
                 "full_name": participant["participant_full_name"],
                 "is_the_bot": participant["participant_is_the_bot"],
                 "is_host": participant["participant_is_host"],
             },
         )
+
+        # The participant may have been created before its user uuid was known (e.g. lazily from a chat message)
+        if participant_user_uuid and not participant.user_uuid:
+            participant.user_uuid = participant_user_uuid
+            participant.save(update_fields=["user_uuid"])
 
         if event["event_type"] == ParticipantEventTypes.UPDATE:
             if "isHost" in event["event_data"]:

@@ -164,7 +164,7 @@ class WebBotAdapter(BotAdapter):
             return {
                 "participant_uuid": participant_id,
                 "participant_full_name": self.participants_info[participant_id]["fullName"],
-                "participant_user_uuid": None,
+                "participant_user_uuid": self.participants_info[participant_id].get("deviceUserId"),
                 "participant_is_the_bot": self.participants_info[participant_id]["isCurrentUser"],
                 "participant_is_host": self.participants_info[participant_id].get("isHost", False),
             }
@@ -249,6 +249,16 @@ class WebBotAdapter(BotAdapter):
                 "isHost": {
                     "before": user_before.get("isHost"),
                     "after": user.get("isHost"),
+                }
+            }
+            self.add_participant_event_callback({"participant_uuid": user["deviceId"], "event_type": ParticipantEventTypes.UPDATE, "event_data": changes, "timestamp_ms": int(time.time() * 1000)})
+
+        # The device user id can arrive after the participant joined, so the participant record needs updating
+        if user_before.get("active") and user.get("deviceUserId") and not user_before.get("deviceUserId"):
+            changes = {
+                "deviceUserId": {
+                    "before": user_before.get("deviceUserId"),
+                    "after": user.get("deviceUserId"),
                 }
             }
             self.add_participant_event_callback({"participant_uuid": user["deviceId"], "event_type": ParticipantEventTypes.UPDATE, "event_data": changes, "timestamp_ms": int(time.time() * 1000)})
