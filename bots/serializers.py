@@ -641,7 +641,7 @@ class BotValidationMixin:
             raise serializers.ValidationError({"view": "View must be speaker_view or gallery_view or speaker_view_no_sidebar"})
 
         # You can only reserve additional storage if you're using Kubernetes to launch the bot
-        if value.get("reserve_additional_storage") and os.getenv("LAUNCH_BOT_METHOD") != "kubernetes":
+        if value.get("reserve_additional_storage") and settings.LAUNCH_BOT_METHOD != "kubernetes":
             raise serializers.ValidationError({"reserve_additional_storage": "Not supported unless using Kubernetes"})
 
         return value
@@ -1085,7 +1085,7 @@ class BotChatMessageRequestSerializer(serializers.Serializer):
         help_text="The UUID of the user to send the message to. Required if 'to' is 'specific_user'.",
     )
     to = serializers.ChoiceField(choices=BotChatMessageToOptions.values, help_text="Who to send the message to.", default=BotChatMessageToOptions.EVERYONE)
-    message = serializers.CharField(help_text="The message text to send. Does not support emojis currently. For Microsoft Teams, you can use basic HTML tags to format the message including <p>, <br>, <b>, <i>, and <a>.")
+    message = serializers.CharField(help_text="The message text to send. For Microsoft Teams, you can use basic HTML tags to format the message including <p>, <br>, <b>, <i>, and <a>.")
     thread_id = serializers.CharField(
         max_length=255,
         required=False,
@@ -1108,11 +1108,6 @@ class BotChatMessageRequestSerializer(serializers.Serializer):
     def validate_message(self, value):
         if len(value) > 10000:
             raise serializers.ValidationError("Message must be less than 10000 characters")
-
-        """Validate that the message only contains characters in the Basic Multilingual Plane (BMP)."""
-        for char in value:
-            if ord(char) > 0xFFFF:
-                raise serializers.ValidationError("Message cannot contain emojis or rare script characters.")
         return value
 
 
@@ -1172,7 +1167,8 @@ class PerParticipantVideoSnapshotSerializer(serializers.Serializer):
     frames = PerParticipantVideoFrameSerializer(many=True, help_text="One frame per participant video source that was visible to the bot when the snapshot was taken. Empty if nothing matching the request was visible.")
 
 
-# Fully qualified forms, so reactions match the ones Zoom's emoji picker sends.
+# The exact strings Zoom's emoji picker sends (mostly fully qualified), so a bot's reaction and a participant's
+# land on the same count. Emoji missing from Zoom's emoji data show as a blank reaction, so they aren't listed.
 ALLOWED_CHAT_MESSAGE_REACTION_EMOJIS = (
     "😂",
     "❤️",
@@ -1229,13 +1225,40 @@ ALLOWED_CHAT_MESSAGE_REACTION_EMOJIS = (
     "💡",
     "📈",
     "🤯",
-    "🫡",
     "🧠",
     "🤝",
     "💰",
     "🐐",
     "⚡",
+    # Status and workflow reactions bots use to show progress on a request
+    "❌",
+    "⏹️",
+    "⏳",
+    "🔄",
+    "⚠️",
+    "🛑",
+    "🚧",
+    "🏁",
+    "📌",
+    "📝",
+    "🔍",
+    "🐛",
+    "🛠️",
+    "🤖",
+    "👋",
+    "🙋",
+    "✋",
+    "🤞",
+    "⭐",
+    "🧐",
+    "😬",
+    "\U0001f575",  # 🕵 without U+FE0F, as Zoom's picker sends it
+    "👆",
+    "👇",
 )
+
+# The only reactions a meeting that limits chat reactions allows
+LIMITED_CHAT_MESSAGE_REACTION_EMOJIS = ("👏", "👍", "😂", "😮", "❤️", "🎉")
 
 
 @extend_schema_serializer(
@@ -1267,10 +1290,22 @@ class BotChatMessageReactionRequestSerializer(serializers.Serializer):
         default=BotChatMessageReactionActions.ADD,
         help_text="Whether to add the reaction or remove a reaction the bot added earlier.",
     )
+    fallback_emoji = serializers.CharField(
+        max_length=100,
+        required=False,
+        allow_null=True,
+        trim_whitespace=True,
+        help_text=f"Zoom only. The reaction to use instead of emoji in meetings that limit chat reactions to {' '.join(LIMITED_CHAT_MESSAGE_REACTION_EMOJIS)}, when emoji isn't one of them. Must be one of those. Pass the same value when removing the reaction, so whichever one the bot put up is removed.",
+    )
 
     def validate_emoji(self, value):
         if value not in ALLOWED_CHAT_MESSAGE_REACTION_EMOJIS:
             raise serializers.ValidationError(f"Unsupported emoji. Must be one of: {' '.join(ALLOWED_CHAT_MESSAGE_REACTION_EMOJIS)}")
+        return value
+
+    def validate_fallback_emoji(self, value):
+        if value is not None and value not in LIMITED_CHAT_MESSAGE_REACTION_EMOJIS:
+            raise serializers.ValidationError(f"Unsupported fallback emoji. Must be one of: {' '.join(LIMITED_CHAT_MESSAGE_REACTION_EMOJIS)}")
         return value
 
 

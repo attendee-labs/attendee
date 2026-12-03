@@ -68,7 +68,7 @@ class ChatMessageReactionTest(TestCase):
         self.assertIn("action", response.json())
 
     def test_emoji_not_in_allow_list_is_rejected(self):
-        for emoji in ["🦄", "❤", "👍🏽", "not an emoji"]:
+        for emoji in ["🦄", "❤", "👍🏽", "\U0001f575\ufe0f", "🫠", "🫡", "not an emoji"]:
             with self.subTest(emoji=emoji):
                 response, mock_send_sync_command = self._post_reaction({"message_id": self.chat_message.object_id, "emoji": emoji})
 
@@ -83,6 +83,13 @@ class ChatMessageReactionTest(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         mock_send_sync_command.assert_called_once_with(self.bot, "sync_chat_message_reaction_requests")
         self.assertEqual(BotChatMessageReactionRequest.objects.get(bot=self.bot).emoji, "❤️")
+
+    def test_status_emoji_are_accepted(self):
+        for emoji in ["❌", "⏹️", "\U0001f575", "👋"]:
+            with self.subTest(emoji=emoji):
+                response, _ = self._post_reaction({"message_id": self.chat_message.object_id, "emoji": emoji})
+
+                self.assertEqual(response.status_code, 200, response.content)
 
     def test_unknown_chat_message_returns_404(self):
         response, mock_send_sync_command = self._post_reaction({"message_id": "msg_doesnotexist0000", "emoji": "👀"})
@@ -136,8 +143,8 @@ class ChatMessageReactionTest(TestCase):
         self.assertEqual(
             [call.kwargs for call in controller.adapter.send_chat_message_reaction.call_args_list],
             [
-                {"message_uuid": "1-{2857095b-fb9d-4bb1-b327-577ca242b1c2}", "emoji": "👀", "action": "add"},
-                {"message_uuid": "1-{2857095b-fb9d-4bb1-b327-577ca242b1c2}", "emoji": "👀", "action": "remove"},
+                {"message_uuid": "1-{2857095b-fb9d-4bb1-b327-577ca242b1c2}", "emoji": "👀", "fallback_emoji": None, "action": "add"},
+                {"message_uuid": "1-{2857095b-fb9d-4bb1-b327-577ca242b1c2}", "emoji": "👀", "fallback_emoji": None, "action": "remove"},
             ],
         )
         for reaction_request in [add_request, remove_request]:
@@ -165,7 +172,25 @@ class ChatMessageReactionTest(TestCase):
 
         adapter.send_chat_message_reaction(message_uuid="parent-msg-id", emoji="👀", action="add")
 
-        adapter.driver.execute_script.assert_called_once_with("window?.sendChatMessageReaction(arguments[0], arguments[1], arguments[2]);", "parent-msg-id", "👀", "add")
+        adapter.driver.execute_script.assert_called_once_with("window?.sendChatMessageReaction(arguments[0], arguments[1], arguments[2], arguments[3]);", "parent-msg-id", "👀", "add", None)
+
+    def test_fallback_emoji_is_stored_and_passed_to_page(self):
+        response, _ = self._post_reaction({"message_id": self.chat_message.object_id, "emoji": "👀", "fallback_emoji": "👍"})
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(BotChatMessageReactionRequest.objects.get(bot=self.bot).fallback_emoji, "👍")
+
+        adapter = ZoomWebBotAdapter.__new__(ZoomWebBotAdapter)
+        adapter.driver = MagicMock()
+        adapter.send_chat_message_reaction(message_uuid="parent-msg-id", emoji="👀", action="add", fallback_emoji="👍")
+        adapter.driver.execute_script.assert_called_once_with("window?.sendChatMessageReaction(arguments[0], arguments[1], arguments[2], arguments[3]);", "parent-msg-id", "👀", "add", "👍")
+
+    def test_fallback_emoji_must_be_allowed_in_limited_meetings(self):
+        response, mock_send_sync_command = self._post_reaction({"message_id": self.chat_message.object_id, "emoji": "👀", "fallback_emoji": "✅"})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("fallback_emoji", response.json())
+        mock_send_sync_command.assert_not_called()
 
     def test_other_web_adapters_do_not_touch_the_page(self):
         adapter = WebBotAdapter.__new__(WebBotAdapter)

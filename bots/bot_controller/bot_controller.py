@@ -1351,6 +1351,7 @@ class BotController:
             self.adapter.send_chat_message_reaction(
                 message_uuid=reaction_request.chat_message.platform_message_uuid,
                 emoji=reaction_request.emoji,
+                fallback_emoji=reaction_request.fallback_emoji,
                 action=reaction_request.action,
             )
             BotChatMessageReactionRequestManager.set_chat_message_reaction_request_sent(reaction_request)
@@ -1404,7 +1405,7 @@ class BotController:
 
     def bot_was_restarted_instead_of_terminated(self):
         # Only relevant for Kubernetes-launched bots
-        if os.getenv("LAUNCH_BOT_METHOD") != "kubernetes":
+        if settings.LAUNCH_BOT_METHOD != "kubernetes":
             return False
 
         if os.getenv("RESTART_PREJOIN_TERMINATED_BOTS", "false") != "true":
@@ -2223,6 +2224,20 @@ class BotController:
                 self.cleanup()
                 return
 
+            launch_bot_method = settings.LAUNCH_BOT_METHOD
+            if launch_bot_method != "kubernetes":
+                BotEventManager.create_event(
+                    bot=self.bot_in_db,
+                    event_type=BotEventTypes.FATAL_ERROR,
+                    event_sub_type=BotEventSubTypes.FATAL_ERROR_UI_ELEMENT_NOT_FOUND,
+                    event_metadata={
+                        "blocked_by_platform_repeatedly": True,
+                        "launch_bot_method": launch_bot_method,
+                    },
+                )
+                self.cleanup()
+                return
+
             logger.info("Received message that we were blocked by platform repeatedly, so recreating pod")
             restart_bot_pod.apply_async(args=[self.bot_in_db.id], countdown=settings.BLOCKED_BY_PLATFORM_POD_RESTART_DELAY_SECONDS)
             # Don't do the normal cleanup tasks because we'll be restarting the pod
@@ -2441,6 +2456,13 @@ class BotController:
             # If there are any image media requests, this will start playing them
             # For now the only type of media request is an image, so this will start showing the bot's image
             self.take_action_based_on_image_media_requests_in_db()
+            return
+
+        if message.get("message") == BotAdapter.Messages.RESET_IMAGE_MEDIA_REQUEST:
+            logger.info("Received message to reset image media request")
+            finished_image_request = self.bot_in_db.media_requests.filter(state=BotMediaRequestStates.FINISHED, media_type=BotMediaRequestMediaTypes.IMAGE).order_by("created_at").last()
+            if finished_image_request:
+                BotMediaRequestManager.set_media_request_enqueued(finished_image_request)
             return
 
         if message.get("message") == BotAdapter.Messages.BOT_RECORDING_PERMISSION_GRANTED:

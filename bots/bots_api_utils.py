@@ -141,6 +141,7 @@ def create_bot_chat_message_reaction_request(bot, chat_message, reaction_data):
         bot=bot,
         chat_message=chat_message,
         emoji=reaction_data["emoji"],
+        fallback_emoji=reaction_data.get("fallback_emoji"),
         action=reaction_data["action"],
     )
 

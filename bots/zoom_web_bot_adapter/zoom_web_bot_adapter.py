@@ -146,8 +146,8 @@ class ZoomWebBotAdapter(WebBotAdapter, ZoomWebUIMethods):
         except Exception as e:
             logger.warning(f"Failed to handle per participant video snapshot result for request {json_data.get('requestId')}: {e}")
 
-    def send_chat_message_reaction(self, message_uuid, emoji, action):
-        self.driver.execute_script("window?.sendChatMessageReaction(arguments[0], arguments[1], arguments[2]);", message_uuid, emoji, action)
+    def send_chat_message_reaction(self, message_uuid, emoji, action, fallback_emoji=None):
+        self.driver.execute_script("window?.sendChatMessageReaction(arguments[0], arguments[1], arguments[2], arguments[3]);", message_uuid, emoji, action, fallback_emoji)
 
     def get_staged_bot_join_delay_seconds(self):
         return 5

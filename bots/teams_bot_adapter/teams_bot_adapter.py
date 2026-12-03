@@ -17,6 +17,11 @@ from bots.web_bot_adapter import WebBotAdapter
 logger = logging.getLogger(__name__)
 
 
+def _contains_characters_outside_bmp(text: str) -> bool:
+    # Characters outside the Basic Multilingual Plane include most emoji
+    return any(ord(char) > 0xFFFF for char in text)
+
+
 def _html_fragment_for_clipboard(text: str) -> str:
     # Convert newlines to <br>
     result = text.replace("\n", "<br>")
@@ -119,6 +124,10 @@ class TeamsBotAdapter(WebBotAdapter, TeamsUIMethods):
 
         if text_contains_html:
             self.deliver_chat_message_via_xclip(chatInput, text)
+        elif _contains_characters_outside_bmp(text):
+            # ChromeDriver's send_keys can only type characters in the Basic Multilingual Plane, so
+            # text with emoji is pasted from the clipboard instead, escaped as HTML.
+            self.deliver_chat_message_via_xclip(chatInput, html.escape(text, quote=False))
         else:
             self.deliver_chat_message_via_keys(chatInput, text)
 
