@@ -307,7 +307,8 @@ class MeetingChatListWatcher {
     }
 
     processItem(item) {
-      if (!item || !item.msgId || item.isMyMessage) return;
+      // The bot's own messages (isMyMessage) are recorded too: onReceiveChatMsg doesn't report them, so they come from here.
+      if (!item || !item.msgId) return;
 
       const text = typeof item.content?.text === 'string' ? item.content.text : null;
       if (text === null) {
