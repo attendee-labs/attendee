@@ -2379,15 +2379,14 @@ class ReceiverManager {
     }
 
     pollReceivers() {
-        const speakingParticipantIds = new Set();
+        const sourceIds = new Set();
         const currentTime = Date.now();
         // Teams' custom decoder reports CSRCs separately from the native RTP receiver.
         if (decodedAudioTrack) {
             const session = window.callManager?.activeCall?.mediaSession?.mediaSession?.getCurrentSession?.();
             const decoder = session?.audioCodecManager?.decoder;
             if (decoder?.stream?.getAudioTracks()[0] === decodedAudioTrack && Array.isArray(decoder.contributingSources)) {
-                const sources = decoder.contributingSources.map(source => ({source}));
-                for (const id of window.callManager.getSpeakingParticipantIds(sources)) speakingParticipantIds.add(id);
+                for (const source of decoder.contributingSources) sourceIds.add(source);
             }
         }
 
@@ -2416,22 +2415,12 @@ class ReceiverManager {
                 continue;
             }
 
-            const recentContributingSources = contributingSources.filter(contributingSource => currentTime - contributingSource.timestamp <= 50);
-            const receiverSpeakingParticipantIds = window.callManager?.getSpeakingParticipantIds(recentContributingSources) || [];
-
-            for (const speakingParticipantId of receiverSpeakingParticipantIds) {
-                speakingParticipantIds.add(speakingParticipantId);
+            for (const {source, timestamp} of contributingSources) {
+                if (currentTime - timestamp <= 50) sourceIds.add(source);
             }
-
-            /*
-            {
-    "rtpTimestamp": 506968569,
-    "source": 414,
-    "timestamp": 1759288487277
-}
-            */
         }
 
+        const speakingParticipantIds = window.callManager.getSpeakingParticipantIds(sourceIds);
         for (const speakingParticipantId of speakingParticipantIds) {
             if (!this.participantSpeakingStateMachineMap.has(speakingParticipantId)) {
                 this.participantSpeakingStateMachineMap.set(speakingParticipantId, new ParticipantSpeakingStateMachine(speakingParticipantId));
@@ -2820,9 +2809,7 @@ const handleVideoTrack = async (event) => {
   // A custom Teams decoder can render a different MediaStream from the inbound
   // RTP track. Follow the call's incoming audio client so a codec switch also
   // switches capture. The original receivers still supply speaker information.
-  let incomingAudioSession;
-  let incomingAudioClient;
-  let openingIncomingAudioClient = false;
+  let incomingAudioWatch;
   let decodedAudioTrack;
   let decodedAudioCapture;
 
@@ -2847,35 +2834,41 @@ const handleVideoTrack = async (event) => {
 
   async function watchIncomingAudio() {
     const session = window.callManager?.activeCall?.mediaSession;
-    if (openingIncomingAudioClient || (session === incomingAudioSession && incomingAudioClient && !incomingAudioClient.isDisposed)) return;
-    if (incomingAudioClient && !incomingAudioClient.isDisposed) incomingAudioClient.dispose();
-    incomingAudioClient = undefined;
-    incomingAudioSession = session;
+    if (incomingAudioWatch?.session === session && !incomingAudioWatch?.client?.isDisposed) return;
+
+    const previousClient = incomingAudioWatch?.client;
+    incomingAudioWatch = undefined;
+    if (previousClient && !previousClient.isDisposed) previousClient.dispose();
     selectDecodedAudioTrack();
     if (!session?.getIncomingRawAudioStream) return;
 
-    openingIncomingAudioClient = true;
+    // Admission can replace the lobby session while it is still opening or reading a stream.
+    const watch = {session};
+    incomingAudioWatch = watch;
     try {
       const client = await session.getIncomingRawAudioStream();
-      incomingAudioClient = client;
+      if (watch !== incomingAudioWatch) {
+        if (!client.isDisposed) client.dispose();
+        return;
+      }
+      watch.client = client;
       let revision = 0;
       const update = async () => {
         const version = ++revision;
+        let track;
         try {
           const stream = await client.getMediaStream();
-          if (client === incomingAudioClient && version === revision) selectDecodedAudioTrack(stream?.getAudioTracks()[0]);
+          track = stream?.getAudioTracks()[0];
         } catch {
-          if (client === incomingAudioClient && version === revision) selectDecodedAudioTrack();
+          // A stream may be unavailable in the lobby. Keep listening for changes.
         }
+        if (watch === incomingAudioWatch && version === revision) selectDecodedAudioTrack(track);
       };
       client.changed(update);
-      await update();
+      update();
     } catch {
-      // The lobby and the meeting have separate media sessions. Retry after admission.
-      if (incomingAudioClient && !incomingAudioClient.isDisposed) incomingAudioClient.dispose();
-      incomingAudioClient = undefined;
-    } finally {
-      openingIncomingAudioClient = false;
+      if (watch === incomingAudioWatch) incomingAudioWatch = undefined;
+      if (watch.client && !watch.client.isDisposed) watch.client.dispose();
     }
   }
 
@@ -4152,19 +4145,15 @@ class CallManager {
         return Array.from(unmutedParticipantIds);
     }
 
-    getSpeakingParticipantIds(contributingSources) {
-        this.setActiveCall();
-        if (!this.activeCall) {
-            return [];
-        }
-        if (!this.activeCall.participants) {
-            return [];
-        }
-
+    getSpeakingParticipantIds(sourceIds) {
         const speakingParticipantIds = new Set();
+        if (!sourceIds.size) return speakingParticipantIds;
+        this.setActiveCall();
+        if (!this.activeCall?.participants) return speakingParticipantIds;
 
+        const sources = Array.from(sourceIds);
         this.activeCall.participants.forEach(participant => {
-            if (contributingSources.some(contributingSource => participant.hasAudioSource(contributingSource.source)) && participant.id) {
+            if (participant.id && sources.some(source => participant.hasAudioSource(source))) {
                 // Participants in the lobby can't actually be heard, so don't consider them as speaking
                 if (participant.state === ParticipantsPoller.lobbyParticipantState) {
                     if (this.lobbyParticipantSpeakingTicker % 300 === 0) {
