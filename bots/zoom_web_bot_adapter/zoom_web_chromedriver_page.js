@@ -559,7 +559,93 @@ function getZoomChatSendThunkCreator() {
 const ZOOM_CHAT_RECEIVER_WAITING_ROOM_USERS = 4;
 const ZOOM_CHAT_RECEIVER_WAITING_ROOM_TO_HOSTS = 6;
 
-function sendThreadedChatMessage(text, threadId) {
+// Zoom's mention type for a single user (the composer's mentionType; 2 is @all, 3 a channel).
+const ZOOM_CHAT_MENTION_TYPE_USER = 1;
+
+// A mention in a chat message request: @{participant uuid}. For the Zoom web bot a participant's uuid is their Zoom userId.
+const CHAT_MENTION_PATTERN = /@\{([^{}\s"']+)\}/g;
+
+// The XMPP domain Zoom chat addresses users on. The web client builds a user's chat id as
+// `${strConfUserID}@${xmppConfig.wcXMPPPingServer}`; that config isn't in redux. The meeting's chat
+// channel is there, on the conference subdomain of that domain (web_sch_...@conference.xmpp.zoom.us),
+// so it's available before anyone has chatted. Any chat message's sender address is a fallback.
+function getZoomChatXmppDomain(state) {
+    const domainOf = (jid) => (typeof jid === 'string' && jid.includes('@')) ? jid.split('@')[1].split('/')[0] : null;
+    const channelDomain = domainOf(state?.meeting?.meetingOptions?.channelId);
+    if (channelDomain)
+        return channelDomain.replace(/^conference\./, '');
+    const message = (state?.newChat?.meetingChat || []).find((item) => domainOf(item.ownerRes));
+    return message ? domainOf(message.ownerRes) : null;
+}
+
+// Replaces each @{userId} in the text with @DisplayName and builds the mention items Zoom's chat send
+// thunk takes (jid, start/end positions, type) for them. The user is looked up in
+// window.userManager.allUsersMap, which carries deviceUserId (the strConfUserID) and displayName.
+// A mention that can't be made is sent as plain text: @DisplayName when the participant is known, and
+// left as written when not. Each such mention adds to errors; the others are still sent as mentions.
+// Returns { text, items, errors }.
+function parseMentionsFromText(text) {
+    const matches = Array.from(text.matchAll(CHAT_MENTION_PATTERN));
+    if (!matches.length)
+        return { text, items: [], errors: [] };
+
+    const errors = [];
+    const domain = getZoomChatXmppDomain(window.__reduxStore?.getState());
+    if (!domain)
+        errors.push('Zoom chat XMPP domain not found');
+
+    let processedText = '';
+    let lastIndex = 0;
+    const items = [];
+
+    for (const match of matches) {
+        processedText += text.slice(lastIndex, match.index);
+        lastIndex = match.index + match[0].length;
+
+        const userId = match[1];
+        const user = window.userManager?.allUsersMap?.get(userId);
+        if (!user?.displayName) {
+            errors.push(`No participant found for ${userId}`);
+            processedText += match[0];
+            continue;
+        }
+
+        const mentionStart = processedText.length;
+        processedText += `@${user.displayName}`;
+
+        if (!domain)
+            continue;
+        if (!user.deviceUserId) {
+            errors.push(`No conf user id found for participant ${userId}`);
+            continue;
+        }
+        items.push({
+            jid: `${user.deviceUserId}@${domain}`,
+            start: mentionStart,
+            // The composer's convention: end is the index of the name's last character
+            end: mentionStart + user.displayName.length,
+            type: ZOOM_CHAT_MENTION_TYPE_USER,
+        });
+    }
+    processedText += text.slice(lastIndex);
+
+    return { text: processedText, items, errors };
+}
+
+// Sends through the SDK's internal chat send thunk, which takes rich text: the text with its mentions
+// and styling. It sends the message and then the mention event that notifies each mentioned user.
+function sendChatMessageWithMentions(text, receiverId, mentionItems, replyInfo) {
+    const store = window.__reduxStore;
+    if (!store)
+        return 'Redux store not found';
+    const createSendThunk = getZoomChatSendThunkCreator();
+    if (!createSendThunk)
+        return 'Zoom chat send function not found';
+    store.dispatch(createSendThunk({ text: text.trimEnd(), styleItems: [], mention: mentionItems }, receiverId, replyInfo));
+    return null;
+}
+
+function sendThreadedChatMessage(text, threadId, mentionItems) {
     const store = window.__reduxStore;
     if (!store)
         return 'Redux store not found';
@@ -587,19 +673,35 @@ function sendThreadedChatMessage(text, threadId) {
     if (!createSendThunk)
         return 'Zoom chat send function not found';
 
-    store.dispatch(createSendThunk(text.trimEnd(), receiverId, {
+    const replyInfo = {
         mainMsgId: parentItem.xmppMsgId || parentItem.msgId,
         mainMsgTime: parentItem.t,
         owner: parentItem.ownerRes,
-    }));
+    };
+    if (mentionItems?.length)
+        return sendChatMessageWithMentions(text, receiverId, mentionItems, replyInfo);
+    store.dispatch(createSendThunk(text.trimEnd(), receiverId, replyInfo));
     return null;
 }
 
 function sendChatMessage(text, to_user_uuid, thread_id) {
+    let sendText = text;
+    let mentionItems = [];
+
+    try {
+        const parsed = parseMentionsFromText(text);
+        sendText = parsed.text;
+        mentionItems = parsed.items;
+        if (parsed.errors.length)
+            window.ws.sendJson({ type: 'sendChatMessageMentionsError', error: parsed.errors.join('; ') });
+    } catch (e) {
+        window.ws.sendJson({ type: 'sendChatMessageMentionsError', error: e.message });
+    }
+
     if (thread_id) {
         let error;
         try {
-            error = sendThreadedChatMessage(text, thread_id);
+            error = sendThreadedChatMessage(sendText, thread_id, mentionItems);
         } catch (e) {
             error = e.message;
         }
@@ -613,8 +715,21 @@ function sendChatMessage(text, to_user_uuid, thread_id) {
         });
     }
 
+    // ZoomMtg.sendChat takes plain text only, so a message with mentions goes through the chat send thunk
+    if (mentionItems.length) {
+        let error;
+        try {
+            error = sendChatMessageWithMentions(sendText, to_user_uuid ? parseInt(to_user_uuid, 10) : 0, mentionItems, undefined);
+        } catch (e) {
+            error = e.message;
+        }
+        if (!error)
+            return;
+        window.ws.sendJson({ type: 'sendChatMessageMentionsError', error: error });
+    }
+
     ZoomMtg.sendChat({
-        message: text,
+        message: sendText,
         userId: to_user_uuid ? parseInt(to_user_uuid, 10) : 0,
         success: (success) => {
             console.log('sendChatMessage success', success);
