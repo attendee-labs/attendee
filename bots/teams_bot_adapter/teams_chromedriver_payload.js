@@ -4898,8 +4898,8 @@ class CustomAudioCodecConfigOverride {
         return disabled;
     }
 
-    static safeSendJson(message) {
-        try { window.ws?.sendJson(message); } catch (_) {}
+    static report(event, details = {}) {
+        try { window.ws?.sendJson({ type: 'TeamsCustomAudioCodecOverride', event, ...details }); } catch (_) {}
     }
 
     // Never fails the page's request: if anything goes wrong, Teams gets the original response.
@@ -4949,32 +4949,37 @@ class CustomAudioCodecConfigOverride {
             return;
         this.reportedAtCallConnected = true;
 
+        let event;
         if (this.configRequestsSeen === 0) {
             // If Teams moves or renames the config request, SATIN can come back.
-            CustomAudioCodecConfigOverride.safeSendJson({ type: 'TeamsCallingConfigNotIntercepted' });
+            event = 'ConfigNotIntercepted';
         } else if (this.disabledCustomAudioCodecs.length > 0) {
             // Teams' config had turned a custom codec on for this join, so the override was needed.
-            CustomAudioCodecConfigOverride.safeSendJson({
-                type: 'TeamsCustomAudioCodecDisabledInConfig',
-                disabledCustomAudioCodecs: this.disabledCustomAudioCodecs,
-            });
+            event = 'DisabledInConfig';
+        } else if (this.rewriteErrors.length > 0) {
+            event = 'ConfigRewriteError';
+        } else {
+            event = 'NoCustomCodecInConfig';
         }
-        if (this.rewriteErrors.length > 0) {
-            CustomAudioCodecConfigOverride.safeSendJson({ type: 'TeamsCallingConfigRewriteError', errors: this.rewriteErrors.slice(0, 5) });
-        }
+        CustomAudioCodecConfigOverride.report(event, {
+            configRequestsSeen: this.configRequestsSeen,
+            disabledCustomAudioCodecs: this.disabledCustomAudioCodecs,
+            rewriteErrors: this.rewriteErrors.slice(0, 5),
+        });
 
         // Teams initializes the codec asynchronously, so check a little later that it really stayed off.
         setTimeout(() => {
             try {
                 const audioCodecManager = window.callManager?.activeCall?.mediaSession?.mediaSession?.getCurrentSession?.()?.audioCodecManager;
-                if (audioCodecManager?.isEnabled) {
-                    CustomAudioCodecConfigOverride.safeSendJson({
-                        type: 'TeamsCustomAudioCodecNotBlocked',
-                        configuredCodec: audioCodecManager.codecConfig?.codec ?? null,
-                    });
+                if (!audioCodecManager) {
+                    CustomAudioCodecConfigOverride.report('CodecManagerNotFound');
+                } else if (audioCodecManager.isEnabled) {
+                    CustomAudioCodecConfigOverride.report('NotBlocked', { configuredCodec: audioCodecManager.codecConfig?.codec ?? null });
+                } else {
+                    CustomAudioCodecConfigOverride.report('CodecOffAfterConnect');
                 }
             } catch (error) {
-                CustomAudioCodecConfigOverride.safeSendJson({ type: 'TeamsCustomAudioCodecReportError', error: error?.message ?? String(error) });
+                CustomAudioCodecConfigOverride.report('ReportError', { error: error?.message ?? String(error) });
             }
         }, 10000);
     }
