@@ -79,6 +79,7 @@ class TestTeamsBot(TransactionTestCase):
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
     @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
+    @patch("bots.teams_bot_adapter.teams_bot_adapter.settings.ENABLE_IMMEDIATE_WEB_BOT_IMAGE_DISPLAY", True)
     def test_join_retry_on_failure(
         self,
         MockFileUploader,
