@@ -3277,6 +3277,10 @@ class BotChatMessageRequest(models.Model):
         return (self.additional_data or {}).get("thread_id")
 
 
+def get_chat_message_request_mentions(chat_message_request):
+    return (chat_message_request.additional_data or {}).get("mentions") or []
+
+
 class BotChatMessageRequestManager:
     @classmethod
     def set_chat_message_request_sent(cls, chat_message_request: BotChatMessageRequest):

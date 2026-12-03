@@ -1077,6 +1077,12 @@ class WebhooksJSONField(serializers.JSONField):
     ]
 )
 class BotChatMessageRequestSerializer(serializers.Serializer):
+    mentioned_participant_uuids = serializers.ListField(
+        child=serializers.CharField(max_length=255),
+        required=False,
+        max_length=20,
+        help_text="UUIDs of participants to mention. Each one must appear in the message as '@' followed by their full name, which becomes a native mention that notifies them. Only supported for the Zoom web SDK bot; other platforms send the message as plain text.",
+    )
     to_user_uuid = serializers.CharField(
         max_length=255,
         required=False,

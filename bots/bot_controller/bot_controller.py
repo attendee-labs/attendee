@@ -56,6 +56,7 @@ from bots.models import (
     TranscriptionProviders,
     Utterance,
     WebhookTriggerTypes,
+    get_chat_message_request_mentions,
 )
 from bots.per_participant_realtime_video_configuration import (
     PerParticipantRealtimeVideoConfiguration,
@@ -1293,6 +1294,17 @@ class BotController:
 
         chat_message_requests = self.bot_in_db.chat_message_requests.filter(state=BotChatMessageRequestStates.ENQUEUED).order_by("created_at", "id")
         for chat_message_request in chat_message_requests:
+            # Adapters that support native mentions send them; the rest send the names as plain text
+            mentions = get_chat_message_request_mentions(chat_message_request)
+            if mentions and hasattr(self.adapter, "send_chat_message_with_mentions"):
+                self.adapter.send_chat_message_with_mentions(
+                    text=chat_message_request.message,
+                    to_user_uuid=chat_message_request.to_user_uuid,
+                    thread_id=chat_message_request.thread_id,
+                    mentions=mentions,
+                )
+                BotChatMessageRequestManager.set_chat_message_request_sent(chat_message_request)
+                continue
             self.adapter.send_chat_message(
                 text=chat_message_request.message,
                 to_user_uuid=chat_message_request.to_user_uuid,
