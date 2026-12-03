@@ -2039,7 +2039,10 @@ components:
         message:
           type: string
           minLength: 1
-          description: The message text to send. For Microsoft Teams, you can use basic HTML tags to format the message including <p>, <br>, <b>, <i>, and <a>.
+          description: The message text to send. For Microsoft Teams, you can use
+            basic HTML tags to format the message including <p>, <br>, <b>, <i>, and
+            <a>. Mentions are supported for Zoom Web bots only. To mention a participant,
+            write @{participant_uuid}, using the uuid from the participants endpoint.
         thread_id:
           type: string
           nullable: true
