@@ -1860,13 +1860,12 @@ class BotController:
                 "full_name": participant_info["participant_full_name"],
                 "is_the_bot": participant_info["participant_is_the_bot"],
                 "is_host": participant_info["participant_is_host"],
-                "conf_user_id": participant_info.get("participant_conf_user_id"),
             },
         )
 
-        if not created and participant_info.get("participant_conf_user_id") and not participant.conf_user_id:
-            participant.conf_user_id = participant_info["participant_conf_user_id"]
-            participant.save(update_fields=["conf_user_id"])
+        if not created and participant_info.get("participant_user_uuid") and not participant.user_uuid:
+            participant.user_uuid = participant_info["participant_user_uuid"]
+            participant.save(update_fields=["user_uuid"])
 
         if event["event_type"] == ParticipantEventTypes.UPDATE:
             if "isHost" in event["event_data"]:
@@ -1929,13 +1928,12 @@ class BotController:
                 "full_name": participant_info["participant_full_name"],
                 "is_the_bot": participant_info["participant_is_the_bot"],
                 "is_host": participant_info["participant_is_host"],
-                "conf_user_id": participant_info.get("participant_conf_user_id"),
             },
         )
 
-        if not created and participant_info.get("participant_conf_user_id") and not participant.conf_user_id:
-            participant.conf_user_id = participant_info["participant_conf_user_id"]
-            participant.save(update_fields=["conf_user_id"])
+        if not created and participant_info.get("participant_user_uuid") and not participant.user_uuid:
+            participant.user_uuid = participant_info["participant_user_uuid"]
+            participant.save(update_fields=["user_uuid"])
 
         recording_in_progress = self.get_recording_in_progress()
         if recording_in_progress is None:
