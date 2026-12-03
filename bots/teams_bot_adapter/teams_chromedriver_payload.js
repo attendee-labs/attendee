@@ -2450,6 +2450,53 @@ class ReceiverManager {
     }
 }
 
+// Keeps Teams from using its proprietary SATIN / MUCH audio codecs, so meeting audio arrives as Opus.
+// With SATIN, the inbound mainAudio track decodes to silence and Teams plays the speech through its own
+// decoder stream instead, so the bot captures no audio. Teams turns its custom codecs off and strips them
+// from the SDP when its decoder WASM module fails to load, so we hand the worker an empty URL for that module.
+class CustomAudioDecoderBlocker {
+    static decoderWasmUrlRegex = /\/healer\.wasmmodule[^/]*\.wasm/;
+
+    constructor() {
+        this.refusedUrls = [];
+        this.seenWasmUrls = [];
+        this.reportedNotRefused = false;
+    }
+
+    install() {
+        const blocker = this;
+        const nativePostMessage = Worker.prototype.postMessage;
+        Worker.prototype.postMessage = function (message, ...rest) {
+            if (message?.msg === 'wasm' && typeof message.payload === 'string') {
+                blocker.seenWasmUrls.push(message.payload);
+                if (CustomAudioDecoderBlocker.decoderWasmUrlRegex.test(message.payload)) {
+                    blocker.refusedUrls.push(message.payload);
+                    window.ws?.sendJson({
+                        type: 'TeamsCustomAudioDecoderWasmRefused',
+                        url: message.payload,
+                    });
+                    message = { ...message, payload: '' };
+                }
+            }
+            return nativePostMessage.call(this, message, ...rest);
+        };
+    }
+
+    // If Microsoft renames the module, the hook stops matching and SATIN can come back. Report it once the call connects.
+    reportIfNotRefused() {
+        if (this.refusedUrls.length > 0 || this.reportedNotRefused)
+            return;
+        this.reportedNotRefused = true;
+        window.ws?.sendJson({
+            type: 'TeamsCustomAudioDecoderWasmNotRefused',
+            seenWasmUrls: this.seenWasmUrls,
+        });
+    }
+}
+
+const customAudioDecoderBlocker = new CustomAudioDecoderBlocker();
+customAudioDecoderBlocker.install();
+
 const ws = new WebSocketClient();
 window.ws = ws;
 const userManager = new UserManager(ws);
@@ -3377,12 +3424,19 @@ new RTCInterceptor({
                     }
 
                     if (report.type === "inbound-rtp" && report.kind === "audio") {
+                        const codec = stats.get(report.codecId);
                         inboundAudio.push({
                             ssrc: report.ssrc,
                             bytesReceived: report.bytesReceived,
                             packetsReceived: report.packetsReceived,
                             packetsLost: report.packetsLost,
                             jitter: report.jitter,
+                            // Teams' proprietary codecs show up as audio/L16:
+                            // 109 = SATIN, 113 = MUCHv2, 96 = MUCHv3.
+                            codec: codec?.mimeType,
+                            payloadType: codec?.payloadType,
+                            totalSamplesReceived: report.totalSamplesReceived,
+                            totalAudioEnergy: report.totalAudioEnergy,
                         });
                     }
 
@@ -4527,6 +4581,11 @@ class CallStatePoller {
             callId: window.callManager.getCallId() ?? null
         });
         this.previousCallState = callState;
+
+        // 3 = Connected. Teams has posted its codec WASM modules to the worker by now.
+        if (callState === 3) {
+            customAudioDecoderBlocker.reportIfNotRefused();
+        }
     }
 }
 
