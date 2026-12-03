@@ -57,7 +57,7 @@ class ZoomWebUIMethods:
 
         # Show the bot's image as soon as it is admitted, instead of after the caption setup below,
         # which can take several seconds of UI waits.
-        if settings.ENABLE_FAST_ZOOM_WEB_BOT_IMAGE_DISPLAY:
+        if settings.ENABLE_IMMEDIATE_WEB_BOT_IMAGE_DISPLAY:
             self.wait_for_camera_button_to_be_enabled()
             self.ready_to_show_bot_image()
             self.wait_for_camera_to_be_turned_on()
@@ -120,7 +120,7 @@ class ZoomWebUIMethods:
         if self.disable_incoming_video:
             self.disable_incoming_video_in_ui()
 
-        if not settings.ENABLE_FAST_ZOOM_WEB_BOT_IMAGE_DISPLAY:
+        if not settings.ENABLE_IMMEDIATE_WEB_BOT_IMAGE_DISPLAY:
             self.ready_to_show_bot_image()
 
     def attempt_to_join_webinar(self):

@@ -665,6 +665,8 @@ class WebBotAdapter(BotAdapter):
         self.send_message_callback({"message": self.Messages.LOGIN_REQUIRED})
 
     def reset_image_media_request(self):
+        if not settings.ENABLE_IMMEDIATE_WEB_BOT_IMAGE_DISPLAY:
+            return
         self.send_message_callback({"message": self.Messages.RESET_IMAGE_MEDIA_REQUEST})
 
     def capture_screenshot_and_mhtml_file(self):
