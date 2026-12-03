@@ -2381,6 +2381,15 @@ class ReceiverManager {
     pollReceivers() {
         const speakingParticipantIds = new Set();
         const currentTime = Date.now();
+        // Teams' custom decoder reports CSRCs separately from the native RTP receiver.
+        if (decodedAudioTrack) {
+            const session = window.callManager?.activeCall?.mediaSession?.mediaSession?.getCurrentSession?.();
+            const decoder = session?.audioCodecManager?.decoder;
+            if (decoder?.stream?.getAudioTracks()[0] === decodedAudioTrack && Array.isArray(decoder.contributingSources)) {
+                const sources = decoder.contributingSources.map(source => ({source}));
+                for (const id of window.callManager.getSpeakingParticipantIds(sources)) speakingParticipantIds.add(id);
+            }
+        }
 
         for (const [receiver, isActive] of this.receiverMap) {
             const contributingSources = receiver.getContributingSources();
@@ -2528,8 +2537,8 @@ const processClosedCaptionData = (item) => {
     // Stable id reused across all partial/final updates for this utterance.
     const captionId = utteranceIdGenerator.next(item.userId, item.isFinal);
 
-    // Stop adding caption-based intervals for a participant once receiver-based intervals exist.
-    if (window.initialData.sendPerParticipantAudio && !dominantSpeakerManager.hasReceiverBasedIntervals(item.userId) && item.timestampAudioSent && item.duration)
+    // A custom decoder can take over after this participant already produced RTP speaker intervals.
+    if (window.initialData.sendPerParticipantAudio && (decodedAudioTrack || !dominantSpeakerManager.hasReceiverBasedIntervals(item.userId)) && item.timestampAudioSent && item.duration)
     {
         const startMs = convertTimestampAudioSentToUnixTimeMs(item.timestampAudioSent);
         const durationMs = Math.floor(item.duration / 1e4);
@@ -2808,7 +2817,69 @@ const handleVideoTrack = async (event) => {
 
   const globalAudioQueueIntervalsSet = new Set();
 
-  const handleAudioTrack = async (event) => {
+  // A custom Teams decoder can render a different MediaStream from the inbound
+  // RTP track. Follow the call's incoming audio client so a codec switch also
+  // switches capture. The original receivers still supply speaker information.
+  let incomingAudioSession;
+  let incomingAudioClient;
+  let openingIncomingAudioClient = false;
+  let decodedAudioTrack;
+  let decodedAudioCapture;
+
+  function selectDecodedAudioTrack(track) {
+    // With native decoding, the raw client returns the track we already capture.
+    const receivers = window.receiverManager.receiverMap;
+    if (track?.readyState !== 'live' || Array.from(receivers.keys()).some(receiver => receiver.track.id === track.id)) {
+      track = undefined;
+    }
+    if (decodedAudioTrack === track) return;
+    decodedAudioCapture?.abort();
+    decodedAudioTrack = track;
+    decodedAudioCapture = undefined;
+    if (track) {
+      const capture = new AbortController();
+      decodedAudioCapture = capture;
+      captureParticipantAudio(track, capture).finally(() => {
+        if (decodedAudioCapture === capture) selectDecodedAudioTrack();
+      });
+    }
+  }
+
+  async function watchIncomingAudio() {
+    const session = window.callManager?.activeCall?.mediaSession;
+    if (openingIncomingAudioClient || (session === incomingAudioSession && incomingAudioClient && !incomingAudioClient.isDisposed)) return;
+    if (incomingAudioClient && !incomingAudioClient.isDisposed) incomingAudioClient.dispose();
+    incomingAudioClient = undefined;
+    incomingAudioSession = session;
+    selectDecodedAudioTrack();
+    if (!session?.getIncomingRawAudioStream) return;
+
+    openingIncomingAudioClient = true;
+    try {
+      const client = await session.getIncomingRawAudioStream();
+      incomingAudioClient = client;
+      let revision = 0;
+      const update = async () => {
+        const version = ++revision;
+        try {
+          const stream = await client.getMediaStream();
+          if (client === incomingAudioClient && version === revision) selectDecodedAudioTrack(stream?.getAudioTracks()[0]);
+        } catch {
+          if (client === incomingAudioClient && version === revision) selectDecodedAudioTrack();
+        }
+      };
+      client.changed(update);
+      await update();
+    } catch {
+      // The lobby and the meeting have separate media sessions. Retry after admission.
+      if (incomingAudioClient && !incomingAudioClient.isDisposed) incomingAudioClient.dispose();
+      incomingAudioClient = undefined;
+    } finally {
+      openingIncomingAudioClient = false;
+    }
+  }
+
+  const handleAudioTrack = (event) => {
     // streamId must contain mainAudio in it, which means it's from Teams, not from a voice agent.
     const firstStreamId = event.streams[0]?.id;
     if (!firstStreamId?.includes('mainAudio')) {
@@ -2820,6 +2891,12 @@ const handleVideoTrack = async (event) => {
         return;
     }
 
+    window.receiverManager.addReceiver(event.receiver);
+    if (decodedAudioTrack?.id === event.track.id) selectDecodedAudioTrack();
+    captureParticipantAudio(event.track);
+  };
+
+  const captureParticipantAudio = async (track, abortController = new AbortController()) => {
     let lastAudioFormat = null;  // Track last seen format
     const audioDataQueue = [];
     const ACTIVE_SPEAKER_LATENCY_MS = window.teamsInitialData.perParticipantAudioUtteranceDelayMs;
@@ -2830,9 +2907,8 @@ const handleVideoTrack = async (event) => {
         totalFrames: 0,
     };
     let timeSinceLastDebugInfoSend = 0;
+    let inputFinished = false;
 
-    window.receiverManager.addReceiver(event.receiver);
-    
     // Start continuous background processing of the audio queue
     const processAudioQueue = () => {
         while (audioDataQueue.length > 0 && 
@@ -2854,11 +2930,13 @@ const handleVideoTrack = async (event) => {
             }
         }
 
+        if (inputFinished && audioDataQueue.length === 0) clearInterval(queueProcessingInterval);
+
         if (Date.now() - timeSinceLastDebugInfoSend >= 10000)  {
             timeSinceLastDebugInfoSend = Date.now();
             ws.sendJson({
                 type: 'HandleAudioTrackDebugInfo',
-                trackId: event.track?.id,
+                trackId: track.id,
                 debugInfo: handleAudioTrackDebugInfo
             });
             handleAudioTrackDebugInfo = {
@@ -2872,26 +2950,26 @@ const handleVideoTrack = async (event) => {
     // Set up background processing every 100ms
     const queueProcessingInterval = setInterval(processAudioQueue, 100);
     globalAudioQueueIntervalsSet.add(queueProcessingInterval);
-    if (globalAudioQueueIntervalsSet.size > 1) {
+    if (!decodedAudioTrack && globalAudioQueueIntervalsSet.size > 1) {
         window.ws?.sendJson({
             type: 'MultipleAudioQueuesDetected',
-            trackId: event.track?.id,
+            trackId: track.id,
         });
     }
     
     // Clean up interval when track ends
-    event.track.addEventListener('ended', () => {
-        clearInterval(queueProcessingInterval);
-        console.log('Audio track ended, cleared queue processing interval');
+    const onTrackEnded = () => {
+        abortController.abort();
         window.ws?.sendJson({
             type: 'AudioTrackEnded',
-            trackId: event.track?.id,
+            trackId: track.id,
         });
-    });
+    };
+    track.addEventListener('ended', onTrackEnded, { once: true });
     
     try {
       // Create processor to get raw frames
-      const processor = new MediaStreamTrackProcessor({ track: event.track });
+      const processor = new MediaStreamTrackProcessor({ track });
       const generator = new MediaStreamTrackGenerator({ kind: 'audio' });
       
       // Get readable stream of audio frames
@@ -2906,6 +2984,10 @@ const handleVideoTrack = async (event) => {
               }
   
               try {
+                  if (decodedAudioTrack && decodedAudioTrack !== track) {
+                      frame.close();
+                      return;
+                  }
                   // Check if controller is still active
                   if (controller.desiredSize === null) {
                       frame.close();
@@ -2973,17 +3055,19 @@ const handleVideoTrack = async (event) => {
                     trackIsNonSilent = true;
                     window.ws?.sendJson({
                         type: 'WebRTCTrackIsNonSilent',
-                        trackId: event.track?.id,
+                        trackId: track.id,
                     });
                   }
 
                   // Don't bother sending unless we've gotten some non-silent audio data in this track.
                   if (!trackIsNonSilent) {
+                    frame.close();
                     return;
                   }
 
                   // If we have multiple audio queues, we hit multiple audioTracks, so we're in an irregular state. Filter out non-zero audio data.
-                  if (globalAudioQueueIntervalsSet.size > 1 && !audioData.some(value => value !== 0)) {
+                  if (!decodedAudioTrack && globalAudioQueueIntervalsSet.size > 1 && !audioData.some(value => value !== 0)) {
+                    frame.close();
                     return;
                   }
 
@@ -3002,51 +3086,25 @@ const handleVideoTrack = async (event) => {
           },
           flush() {
               console.log('Transform stream flush called');
-              // Clear the interval when the stream ends
-              clearInterval(queueProcessingInterval);
               window.ws?.sendJson({
                 type: 'AudioQueueFlush',
-                trackId: event.track?.id,
+                trackId: track.id,
             });
           }
       });
-  
-      // Create an abort controller for cleanup
-      const abortController = new AbortController();
-  
-      try {
-          // Connect the streams
-          await readable
-              .pipeThrough(transformStream)
-              .pipeTo(writable, {
-                  signal: abortController.signal
-              })
-              .catch(error => {
-                  if (error.name !== 'AbortError') {
-                      console.error('Pipeline error:', error);
-                  }
-                  // Clear the interval on error
-                  clearInterval(queueProcessingInterval);
-              });
-      } catch (error) {
-          console.error('Stream pipeline error:', error);
-          abortController.abort();
-          // Clear the interval on error
-          clearInterval(queueProcessingInterval);
-          window.ws?.sendJson({
-            type: 'AudioQueueError',
-            trackId: event.track?.id,
-          });
-      }
-  
+
+      await readable.pipeThrough(transformStream).pipeTo(writable, {signal: abortController.signal});
     } catch (error) {
-        console.error('Error setting up audio interceptor:', error);
-        // Clear the interval on error
-        clearInterval(queueProcessingInterval);
-        window.ws?.sendJson({
-            type: 'AudioQueueError',
-            trackId: event.track?.id,
-        });
+        if (error.name !== 'AbortError') {
+            console.error('Error capturing participant audio:', error);
+            window.ws?.sendJson({type: 'AudioQueueError', trackId: track.id});
+        }
+    } finally {
+        // Already captured samples still need their normal speaker-attribution delay.
+        inputFinished = true;
+        if (!audioDataQueue.length) clearInterval(queueProcessingInterval);
+        globalAudioQueueIntervalsSet.delete(queueProcessingInterval);
+        track.removeEventListener('ended', onTrackEnded);
     }
   };
   
@@ -4532,6 +4590,9 @@ class CallStatePoller {
 
 const callManager = new CallManager();
 window.callManager = callManager;
+if (window.initialData.sendPerParticipantAudio) {
+    setInterval(watchIncomingAudio, 1000);
+}
 
 const participantsPoller = new ParticipantsPoller();
 window.participantsPoller = participantsPoller;
