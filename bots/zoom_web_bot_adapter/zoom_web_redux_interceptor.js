@@ -262,10 +262,11 @@ window.liveTranscriptListWatcher = liveTranscriptListWatcher;
 // The SDK puts each meeting chat message in newChat.meetingChat, but on some accounts it never
 // fires onReceiveChatMsg for it, so the bot records no chat at all. This reads the messages from
 // the store, as LiveTranscriptListWatcher does for captions, as a fallback. A message's msgId is
-// the content.messageId onReceiveChatMsg carries, and both paths go through markSent.
+// the content.messageId onReceiveChatMsg carries.
 // The SDK writes to the store just before it fires onReceiveChatMsg, so the store waits
-// SEND_DELAY_MS before sending: where the callback fires, it sends the message and the store
-// skips it. Edits don't fire onReceiveChatMsg, so the store sends them.
+// SEND_DELAY_MS before sending, and skips a message whose id the callback sent within
+// SEND_DELAY_MS of the store update, whatever its text. Edits don't fire onReceiveChatMsg and
+// reach the store long after the callback ran, so the store sends them.
 class MeetingChatListWatcher {
     // Messages sent more than this before the bot loaded are chat history (continuous meeting
     // chat), which onReceiveChatMsg doesn't report either.
@@ -278,7 +279,8 @@ class MeetingChatListWatcher {
       this.lastList = null;
       this.lastLength = -1;
       this.reportedMissingText = false;
-      this.pendingItemByMsgId = new Map(); // msgId -> latest store item, waiting for SEND_DELAY_MS
+      this.pendingByMsgId = new Map(); // msgId -> { item: latest store item, seenAtMs }, waiting for SEND_DELAY_MS
+      this.callbackSentAtMsByMsgId = new Map(); // msgId -> when onReceiveChatMsg last sent it
       this.sentFromStoreCount = 0;
     }
 
@@ -287,6 +289,12 @@ class MeetingChatListWatcher {
       if (this.sentTextByMsgId.get(msgId) === text) return false;
       this.sentTextByMsgId.set(msgId, text);
       return true;
+    }
+
+    // markSent for onReceiveChatMsg, which also records when it sent the message.
+    markSentByCallback(msgId, text) {
+      this.callbackSentAtMsByMsgId.set(msgId, Date.now());
+      return this.markSent(msgId, text);
     }
 
     processMeetingChatChange(meetingChat) {
@@ -326,24 +334,34 @@ class MeetingChatListWatcher {
       if (this.sentTextByMsgId.get(item.msgId) === text) return;
 
       // Keep the latest version of the item, so an edit made during the delay is sent once.
-      const alreadyPending = this.pendingItemByMsgId.has(item.msgId);
-      this.pendingItemByMsgId.set(item.msgId, item);
-      if (alreadyPending) return;
+      const pending = this.pendingByMsgId.get(item.msgId);
+      if (pending) {
+        pending.item = item;
+        return;
+      }
+      this.pendingByMsgId.set(item.msgId, { item, seenAtMs: Date.now() });
 
       setTimeout(() => {
-        const pendingItem = this.pendingItemByMsgId.get(item.msgId);
-        this.pendingItemByMsgId.delete(item.msgId);
+        const { item: pendingItem, seenAtMs } = this.pendingByMsgId.get(item.msgId);
+        this.pendingByMsgId.delete(item.msgId);
         try {
-          this.sendFromStore(pendingItem);
+          this.sendFromStore(pendingItem, seenAtMs);
         } catch (error) {
           window.ws?.sendJson({ type: 'ChatMessageError', error: error.message });
         }
       }, MeetingChatListWatcher.SEND_DELAY_MS);
     }
 
-    sendFromStore(item) {
+    sendFromStore(item, seenAtMs) {
       const text = item.content.text;
-      // False when onReceiveChatMsg sent this message and text during the delay.
+      // onReceiveChatMsg sent this message around when the store got it. Its text may not match
+      // the store's exactly, so don't send it again; record the store's text so it isn't
+      // taken for an edit later.
+      const callbackSentAtMs = this.callbackSentAtMsByMsgId.get(item.msgId);
+      if (callbackSentAtMs !== undefined && callbackSentAtMs >= seenAtMs - MeetingChatListWatcher.SEND_DELAY_MS) {
+        this.sentTextByMsgId.set(item.msgId, text);
+        return;
+      }
       if (!this.markSent(item.msgId, text)) return;
 
       this.sentFromStoreCount++;
