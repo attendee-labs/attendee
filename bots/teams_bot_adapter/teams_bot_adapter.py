@@ -93,7 +93,10 @@ class TeamsBotAdapter(WebBotAdapter, TeamsUIMethods):
         return True
 
     def get_chromedriver_payload_file_names(self):
-        return ["teams_bot_adapter/teams_chromedriver_payload.js"]
+        return [
+            "teams_bot_adapter/teams_chromedriver_payload.js",
+            "teams_bot_adapter/teams_satin_audio_payload.js",
+        ]
 
     def get_websocket_port(self):
         return 8097
