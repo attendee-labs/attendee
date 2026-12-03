@@ -105,19 +105,6 @@ def create_bot_chat_message_request(bot, chat_message_data):
 
         additional_data = {key: value for key, value in {"thread_id": chat_message_data.get("thread_id")}.items() if value is not None}
 
-        mentions = []
-        for participant_uuid in dict.fromkeys(chat_message_data.get("mentioned_participant_uuids") or []):
-            participant = bot.participants.filter(uuid=participant_uuid).first()
-            if not participant:
-                raise ValidationError(f"No participant found with uuid {participant_uuid}. Use the /participants endpoint to get the list of participants.", params={"mentioned_participant_uuids": participant_uuid})
-            if not participant.user_uuid:
-                raise ValidationError(f"Participant {participant_uuid} does not have a user_uuid and cannot be mentioned.", params={"mentioned_participant_uuids": participant_uuid})
-            if not participant.full_name or f"@{participant.full_name}" not in chat_message_data["message"]:
-                raise ValidationError(f"The message must contain '@{participant.full_name}' to mention participant {participant_uuid}.", params={"mentioned_participant_uuids": participant_uuid})
-            mentions.append({"participant_uuid": participant.uuid, "conf_user_id": participant.user_uuid, "name": participant.full_name})
-        if mentions:
-            additional_data = {**additional_data, "mentions": mentions}
-
         bot_chat_message_request = BotChatMessageRequest.objects.create(
             bot=bot,
             to_user_uuid=to_user_uuid,

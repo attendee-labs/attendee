@@ -568,37 +568,55 @@ function getZoomChatXmppDomain(state) {
     return ownMessage ? domainOf(ownMessage.ownerRes) : null;
 }
 
-// Turns [{participant_uuid, conf_user_id, name}] into the mention items Zoom's chat send takes:
-// each "@name" in the text, by position, with the mentioned user's chat JID built from conf_user_id
-// (the participant's strConfUserID stored server-side, so no live redux attendee-list lookup needed).
-// Matches the composer convention where `end` is the index of the name's last character.
-// Returns an error string when a mention can't be resolved.
-function buildZoomChatMentions(text, mentions) {
+// Parses @{userId} patterns from text, replacing each with @DisplayName in the outgoing text and
+// building the XMPP mention items Zoom's chat send thunk expects (jid, start/end positions, type).
+// userId is the participant's Zoom userId (== Participant.uuid server-side), looked up in
+// window.userManager.allUsersMap which carries deviceUserId (== strConfUserID) and displayName.
+// Returns { text: processedText, items } or { error }.
+function parseMentionsFromText(text) {
+    if (!text.includes('@{'))
+        return { text, items: [] };
+
     const state = window.__reduxStore?.getState();
     const domain = getZoomChatXmppDomain(state);
     if (!domain)
         return { error: 'Zoom chat XMPP domain not found' };
 
+    const pattern = /@\{([^}]+)\}/g;
+    const matches = [];
+    let match;
+    while ((match = pattern.exec(text)) !== null)
+        matches.push({ full: match[0], userId: match[1], index: match.index });
+
+    if (!matches.length)
+        return { text, items: [] };
+
+    let processedText = '';
+    let lastIndex = 0;
     const items = [];
-    const usedStarts = new Set();
-    for (const mention of mentions) {
-        if (!mention.conf_user_id)
-            return { error: `Mention for participant ${mention.participant_uuid} is missing conf_user_id` };
-        const label = `@${mention.name}`;
-        let start = text.indexOf(label);
-        while (start !== -1 && usedStarts.has(start))
-            start = text.indexOf(label, start + 1);
-        if (start === -1)
-            return { error: `"${label}" not found in the message` };
-        usedStarts.add(start);
+
+    for (const m of matches) {
+        const user = window.userManager?.allUsersMap?.get(m.userId);
+        if (!user?.deviceUserId)
+            return { error: `No conf user id found for participant ${m.userId}` };
+        if (!user?.displayName)
+            return { error: `No display name found for participant ${m.userId}` };
+
+        processedText += text.slice(lastIndex, m.index);
+        const mentionStart = processedText.length;
+        processedText += `@${user.displayName}`;
+
         items.push({
-            jid: `${mention.conf_user_id}@${domain}`,
-            start,
-            end: start + mention.name.length,
+            jid: `${user.deviceUserId}@${domain}`,
+            start: mentionStart,
+            end: mentionStart + user.displayName.length,
             type: ZOOM_CHAT_MENTION_TYPE_USER,
         });
+        lastIndex = m.index + m.full.length;
     }
-    return { items };
+    processedText += text.slice(lastIndex);
+
+    return { text: processedText, items };
 }
 
 // Sends through the SDK's internal chat send thunk, which takes rich text: the text with its mentions
@@ -653,16 +671,18 @@ function sendThreadedChatMessage(text, threadId, mentionItems) {
     return null;
 }
 
-function sendChatMessage(text, to_user_uuid, thread_id, mentions) {
+function sendChatMessage(text, to_user_uuid, thread_id) {
+    let sendText = text;
     let mentionItems = [];
-    if (mentions?.length) {
+
+    if (text.includes('@{')) {
         try {
-            const built = buildZoomChatMentions(text, mentions);
-            if (built.error) {
-                // Don't drop the message, send it with the names as plain text instead
-                window.ws.sendJson({ type: 'sendChatMessageMentionsError', error: built.error });
+            const parsed = parseMentionsFromText(text);
+            if (parsed.error) {
+                window.ws.sendJson({ type: 'sendChatMessageMentionsError', error: parsed.error });
             } else {
-                mentionItems = built.items;
+                sendText = parsed.text;
+                mentionItems = parsed.items;
             }
         } catch (e) {
             window.ws.sendJson({ type: 'sendChatMessageMentionsError', error: e.message });
@@ -672,7 +692,7 @@ function sendChatMessage(text, to_user_uuid, thread_id, mentions) {
     if (thread_id) {
         let error;
         try {
-            error = sendThreadedChatMessage(text, thread_id, mentionItems);
+            error = sendThreadedChatMessage(sendText, thread_id, mentionItems);
         } catch (e) {
             error = e.message;
         }
@@ -690,7 +710,7 @@ function sendChatMessage(text, to_user_uuid, thread_id, mentions) {
     if (mentionItems.length) {
         let error;
         try {
-            error = sendChatMessageWithMentions(text, to_user_uuid ? parseInt(to_user_uuid, 10) : 0, mentionItems, undefined);
+            error = sendChatMessageWithMentions(sendText, to_user_uuid ? parseInt(to_user_uuid, 10) : 0, mentionItems, undefined);
         } catch (e) {
             error = e.message;
         }
@@ -700,7 +720,7 @@ function sendChatMessage(text, to_user_uuid, thread_id, mentions) {
     }
 
     ZoomMtg.sendChat({
-        message: text,
+        message: sendText,
         userId: to_user_uuid ? parseInt(to_user_uuid, 10) : 0,
         success: (success) => {
             console.log('sendChatMessage success', success);

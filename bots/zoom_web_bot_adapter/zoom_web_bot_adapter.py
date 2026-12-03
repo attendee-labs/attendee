@@ -122,9 +122,6 @@ class ZoomWebBotAdapter(WebBotAdapter, ZoomWebUIMethods):
     def send_chat_message(self, text, to_user_uuid, thread_id=None):
         self.driver.execute_script("window?.sendChatMessage(arguments[0], arguments[1], arguments[2]);", text, to_user_uuid, thread_id)
 
-    def send_chat_message_with_mentions(self, text, to_user_uuid, thread_id, mentions):
-        self.driver.execute_script("window?.sendChatMessage(arguments[0], arguments[1], arguments[2], arguments[3]);", text, to_user_uuid, thread_id, mentions)
-
     def capture_per_participant_video_snapshot(self, request_id: str, per_participant_realtime_video_configuration: PerParticipantRealtimeVideoConfiguration):
         # The page sends the result back asynchronously over the websocket, and it's passed on in handle_per_participant_video_snapshot_result
         self.driver.execute_script("window?.capturePerParticipantVideoSnapshot(arguments[0], arguments[1]);", request_id, per_participant_realtime_video_configuration.to_dict())
