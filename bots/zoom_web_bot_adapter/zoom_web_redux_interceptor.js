@@ -261,13 +261,16 @@ window.liveTranscriptListWatcher = liveTranscriptListWatcher;
 
 // The SDK puts each meeting chat message in newChat.meetingChat, but on some accounts it never
 // fires onReceiveChatMsg for it, so the bot records no chat at all. This reads the messages from
-// the store, as LiveTranscriptListWatcher does for captions. A message's msgId is the
-// content.messageId onReceiveChatMsg carries, and both paths go through markSent, so a message
-// is sent once whichever path sees it first.
+// the store, as LiveTranscriptListWatcher does for captions, as a fallback. A message's msgId is
+// the content.messageId onReceiveChatMsg carries, and both paths go through markSent.
+// The SDK writes to the store just before it fires onReceiveChatMsg, so the store waits
+// SEND_DELAY_MS before sending: where the callback fires, it sends the message and the store
+// skips it. Edits don't fire onReceiveChatMsg, so the store sends them.
 class MeetingChatListWatcher {
     // Messages sent more than this before the bot loaded are chat history (continuous meeting
     // chat), which onReceiveChatMsg doesn't report either.
     static HISTORY_GRACE_MS = 60 * 1000;
+    static SEND_DELAY_MS = 200;
 
     constructor() {
       this.startedAtMs = Date.now();
@@ -275,6 +278,8 @@ class MeetingChatListWatcher {
       this.lastList = null;
       this.lastLength = -1;
       this.reportedMissingText = false;
+      this.pendingItemByMsgId = new Map(); // msgId -> latest store item, waiting for SEND_DELAY_MS
+      this.sentFromStoreCount = 0;
     }
 
     // Records that the message with this id and text is being sent. False when it already was.
@@ -318,8 +323,35 @@ class MeetingChatListWatcher {
         this.sentTextByMsgId.set(item.msgId, text);
         return;
       }
+      if (this.sentTextByMsgId.get(item.msgId) === text) return;
+
+      // Keep the latest version of the item, so an edit made during the delay is sent once.
+      const alreadyPending = this.pendingItemByMsgId.has(item.msgId);
+      this.pendingItemByMsgId.set(item.msgId, item);
+      if (alreadyPending) return;
+
+      setTimeout(() => {
+        const pendingItem = this.pendingItemByMsgId.get(item.msgId);
+        this.pendingItemByMsgId.delete(item.msgId);
+        try {
+          this.sendFromStore(pendingItem);
+        } catch (error) {
+          window.ws?.sendJson({ type: 'ChatMessageError', error: error.message });
+        }
+      }, MeetingChatListWatcher.SEND_DELAY_MS);
+    }
+
+    sendFromStore(item) {
+      const text = item.content.text;
+      // False when onReceiveChatMsg sent this message and text during the delay.
       if (!this.markSent(item.msgId, text)) return;
 
+      this.sentFromStoreCount++;
+      if (this.sentFromStoreCount % 50 === 1) {
+        window.ws?.sendJson({ type: 'ChatMessageSentFromStore', count: this.sentFromStoreCount, isEdited: !!item.isEdited });
+      }
+
+      const sentAtMs = parseInt(item.t, 10);
       // isChatMessageToBot and getChatMessageThreadInfo are defined in zoom_web_chromedriver_page.js.
       window.ws?.sendJson({
         type: 'ChatMessage',
