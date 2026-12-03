@@ -3377,12 +3377,19 @@ new RTCInterceptor({
                     }
 
                     if (report.type === "inbound-rtp" && report.kind === "audio") {
+                        const codec = stats.get(report.codecId);
                         inboundAudio.push({
                             ssrc: report.ssrc,
                             bytesReceived: report.bytesReceived,
                             packetsReceived: report.packetsReceived,
                             packetsLost: report.packetsLost,
                             jitter: report.jitter,
+                            // Teams' proprietary codecs show up as audio/L16:
+                            // 109 = SATIN, 113 = MUCHv2, 96 = MUCHv3.
+                            codec: codec?.mimeType,
+                            payloadType: codec?.payloadType,
+                            totalSamplesReceived: report.totalSamplesReceived,
+                            totalAudioEnergy: report.totalAudioEnergy,
                         });
                     }
 
@@ -4527,6 +4534,11 @@ class CallStatePoller {
             callId: window.callManager.getCallId() ?? null
         });
         this.previousCallState = callState;
+
+        // 3 = Connected.
+        if (callState === 3) {
+            window.customAudioCodecConfigOverride.reportAtCallConnected();
+        }
     }
 }
 
@@ -4843,3 +4855,135 @@ if (window.teamsInitialData?.shouldLogNetworkRequests) {
 
     window.startInterceptingFetchAndXhrRequests({ maxResponseChars: 500 });
   }
+
+// Keeps Teams from using its proprietary SATIN / MUCH audio codecs, so meeting audio arrives as Opus.
+// With SATIN, the inbound mainAudio track decodes to silence and Teams plays the speech through its own
+// decoder stream instead, so the bot captures no audio. Teams reads whether to use these codecs
+// (audioWasmCodec.enable) from the calling config it fetches, so we turn them off in that response.
+//
+// This has to wrap window.fetch while the payload runs at document start, before Teams' code keeps a reference to it.
+// It is installed after the network request logger, so that logger still records the config exactly as the server sent it.
+// The join shield bypass wraps window.fetch later and passes through to this wrapper.
+class CustomAudioCodecConfigOverride {
+    constructor() {
+        this.configRequestsSeen = 0;
+        this.disabledCustomAudioCodecs = [];
+        this.rewriteErrors = [];
+        this.reportedAtCallConnected = false;
+    }
+
+    static isCallingConfigRequest(input) {
+        try {
+            const rawUrl = input instanceof Request ? input.url : String(input);
+            return new URL(rawUrl, window.location.href).pathname.startsWith('/config/v1/Skype/');
+        } catch (_) {
+            return false;
+        }
+    }
+
+    // Turns off every audioWasmCodec in the config. Teams picks a variant per call type
+    // (useInsertableStreams, useInsertableStreamsMultiparty, ...), so search the whole config.
+    static disableCustomAudioCodecs(value, path, disabled) {
+        if (!value || typeof value !== 'object')
+            return disabled;
+        for (const [key, child] of Object.entries(value)) {
+            const childPath = path ? `${path}.${key}` : key;
+            if (key === 'audioWasmCodec' && child?.enable) {
+                disabled.push({ path: childPath, codec: child.codec ?? null });
+                child.enable = false;
+            } else {
+                CustomAudioCodecConfigOverride.disableCustomAudioCodecs(child, childPath, disabled);
+            }
+        }
+        return disabled;
+    }
+
+    static report(event, details = {}) {
+        try { window.ws?.sendJson({ type: 'TeamsCustomAudioCodecOverride', event, ...details }); } catch (_) {}
+    }
+
+    // Never fails the page's request: if anything goes wrong, Teams gets the original response.
+    async rewriteResponse(response) {
+        // Only a 200 has a body to rewrite.
+        if (response.status !== 200)
+            return response;
+        this.configRequestsSeen++;
+        try {
+            const config = await response.clone().json();
+            const disabled = CustomAudioCodecConfigOverride.disableCustomAudioCodecs(config, '', []);
+            if (disabled.length === 0)
+                return response;
+            this.disabledCustomAudioCodecs.push(...disabled);
+
+            const rewritten = new Response(JSON.stringify(config), {
+                status: response.status,
+                statusText: response.statusText,
+                headers: response.headers,
+            });
+            Object.defineProperty(rewritten, 'url', { value: response.url });
+            return rewritten;
+        } catch (error) {
+            this.rewriteErrors.push(error?.message ?? String(error));
+            return response;
+        }
+    }
+
+    install() {
+        if (window.__attendeeCustomAudioCodecConfigOverrideInstalled)
+            return;
+        window.__attendeeCustomAudioCodecConfigOverrideInstalled = true;
+
+        const override = this;
+        const previousFetch = window.fetch;
+        window.fetch = function customAudioCodecConfigOverrideFetch(input) {
+            const fetchPromise = previousFetch.apply(this, arguments);
+            if (!CustomAudioCodecConfigOverride.isCallingConfigRequest(input))
+                return fetchPromise;
+            return fetchPromise.then(response => override.rewriteResponse(response));
+        };
+    }
+
+    // The config loads before the websocket to the bot is open, so report what happened once the call connects.
+    reportAtCallConnected() {
+        if (this.reportedAtCallConnected)
+            return;
+        this.reportedAtCallConnected = true;
+
+        let event;
+        if (this.configRequestsSeen === 0) {
+            // If Teams moves or renames the config request, SATIN can come back.
+            event = 'ConfigNotIntercepted';
+        } else if (this.disabledCustomAudioCodecs.length > 0) {
+            // Teams' config had turned a custom codec on for this join, so the override was needed.
+            event = 'DisabledInConfig';
+        } else if (this.rewriteErrors.length > 0) {
+            event = 'ConfigRewriteError';
+        } else {
+            event = 'NoCustomCodecInConfig';
+        }
+        CustomAudioCodecConfigOverride.report(event, {
+            configRequestsSeen: this.configRequestsSeen,
+            disabledCustomAudioCodecs: this.disabledCustomAudioCodecs,
+            rewriteErrors: this.rewriteErrors.slice(0, 5),
+        });
+
+        // Teams initializes the codec asynchronously, so check a little later that it really stayed off.
+        setTimeout(() => {
+            try {
+                const audioCodecManager = window.callManager?.activeCall?.mediaSession?.mediaSession?.getCurrentSession?.()?.audioCodecManager;
+                if (!audioCodecManager) {
+                    CustomAudioCodecConfigOverride.report('CodecManagerNotFound');
+                } else if (audioCodecManager.isEnabled) {
+                    CustomAudioCodecConfigOverride.report('NotBlocked', { configuredCodec: audioCodecManager.codecConfig?.codec ?? null });
+                } else {
+                    CustomAudioCodecConfigOverride.report('CodecOffAfterConnect');
+                }
+            } catch (error) {
+                CustomAudioCodecConfigOverride.report('ReportError', { error: error?.message ?? String(error) });
+            }
+        }, 10000);
+    }
+}
+
+window.customAudioCodecConfigOverride = new CustomAudioCodecConfigOverride();
+window.customAudioCodecConfigOverride.install();
