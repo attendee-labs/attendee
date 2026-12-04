@@ -294,6 +294,8 @@ if IS_A_BOT_POD and SAVE_BOT_LOGS_TO_DASHBOARD:
 # The handlers every logger writes to.
 LOG_HANDLER_NAMES = list(LOG_HANDLERS)
 
+DATA_UPLOAD_MAX_MEMORY_SIZE = int(os.getenv("DATA_UPLOAD_MAX_MEMORY_SIZE", 2621440))
+
 # Set up django storage backend
 # Use s3 by default, but if the STORAGE_PROTOCOL env var is set to "azure", use azure storage
 STORAGE_PROTOCOL = os.getenv("STORAGE_PROTOCOL", "s3")
