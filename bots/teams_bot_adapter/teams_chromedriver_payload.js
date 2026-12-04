@@ -1283,6 +1283,7 @@ The tracks have a streamId that looks like this mainVideo-39016. The SDP has tha
             const originalSetLocalDescription = peerConnection.setLocalDescription;
             peerConnection.setLocalDescription = async function(description) {
                 realConsole?.log('from peerConnection.setLocalDescription:', description.sdp);
+                window.spatialAudioProbe?.recordSdp('local', description);
                 /*
                 console.log('Setting Local SDP:', {
                     type: description.type,
@@ -1298,6 +1299,7 @@ The tracks have a streamId that looks like this mainVideo-39016. The SDP has tha
             const originalSetRemoteDescription = peerConnection.setRemoteDescription;
             peerConnection.setRemoteDescription = async function(description) {
                 realConsole?.log('from peerConnection.setRemoteDescription:', description.sdp);
+                window.spatialAudioProbe?.recordSdp('remote', description);
                 /*
                 console.log('Setting Remote SDP:', {
                     type: description.type,
@@ -4910,10 +4912,9 @@ class CustomAudioCodecConfigOverride {
         this.configRequestsSeen++;
         try {
             const config = await response.clone().json();
-            const disabled = CustomAudioCodecConfigOverride.disableCustomAudioCodecs(config, '', []);
-            if (disabled.length === 0)
+            // EXPERIMENT: ask for a spatial audio codec instead of turning custom codecs off.
+            if (!SpatialAudioProbe.forceCodecInConfig(config))
                 return response;
-            this.disabledCustomAudioCodecs.push(...disabled);
 
             const rewritten = new Response(JSON.stringify(config), {
                 status: response.status,
@@ -4948,6 +4949,10 @@ class CustomAudioCodecConfigOverride {
         if (this.reportedAtCallConnected)
             return;
         this.reportedAtCallConnected = true;
+
+        // EXPERIMENT: report the probe instead.
+        window.spatialAudioProbe.start(this);
+        return;
 
         let event;
         if (this.configRequestsSeen === 0) {
@@ -4984,6 +4989,168 @@ class CustomAudioCodecConfigOverride {
         }, 10000);
     }
 }
+
+// EXPERIMENT, do not merge: finds out whether the Teams server will send us spatial (multi-stream) audio.
+// Expect the bot's recording and transcript to be broken while this is applied.
+class SpatialAudioProbe {
+    // Set to 'MUCHv3' to try the newer version, or 'SatinFB' as a control.
+    static codec = 'MUCHv2';
+    static payloadTypes = { MUCHv2: 113, MUCHv3: 96, SatinFB: 109 };
+    static sdpNames = { MUCHv2: 'x-much2', MUCHv3: 'x-much3', SatinFB: 'SATINFB' };
+    static reportIntervalMs = 10000;
+    static maxReports = 30;
+
+    constructor() {
+        this.configsForced = 0;
+        this.originalCodecConfigs = [];
+        this.audioCodecsInSdp = [];
+        this.subscribedProviders = new WeakSet();
+        this.sourceIds = new Set();
+        this.maxSimultaneousSources = 0;
+        this.codecPacketsReceived = 0;
+    }
+
+    static forceCodecInConfig(config) {
+        const mediaAgent = config?.SkypeWebMedia?.mediaAgent;
+        // Relay config responses don't have this.
+        if (!mediaAgent)
+            return false;
+        const base = mediaAgent.useInsertableStreamsMultiparty || mediaAgent.useInsertableStreams || {};
+        window.spatialAudioProbe.originalCodecConfigs.push(base.audioWasmCodec ?? null);
+        for (const key of ['useInsertableStreams', 'useInsertableStreamsMultiparty']) {
+            mediaAgent[key] = {
+                ...base,
+                audioWasmCodec: {
+                    ...base.audioWasmCodec,
+                    enable: true,
+                    codec: SpatialAudioProbe.codec,
+                    enableSend: false, // Keep sending Opus
+                    requireWorker: false, // Don't fail the call if the decoder can't load
+                    fallbackThreshold: -1, // Don't switch codecs mid-call because decoding is slow
+                },
+            };
+        }
+        window.spatialAudioProbe.configsForced++;
+        return true;
+    }
+
+    // Records the audio codecs in each offer and answer. Teams drops a refused codec from later offers, so we can't just look at the end.
+    recordSdp(side, description) {
+        try {
+            const audioSection = description?.sdp?.split(/^m=/m).find(section => section.startsWith('audio'));
+            if (!audioSection)
+                return;
+            const codecs = [...audioSection.matchAll(/^a=rtpmap:(\d+ \S+)/gm)].map(match => match[1]);
+            const entry = { side, type: description.type, codecs };
+            const previous = this.audioCodecsInSdp.findLast(e => e.side === side);
+            if (this.audioCodecsInSdp.length < 20 && JSON.stringify(previous) !== JSON.stringify(entry))
+                this.audioCodecsInSdp.push(entry);
+        } catch (_) {}
+    }
+
+    start(configOverride) {
+        this.configOverride = configOverride;
+        let reports = 0;
+        const tick = async () => {
+            try {
+                await this.report();
+            } catch (error) {
+                this.send({ verdict: 'INCONCLUSIVE: probe error', error: error?.message ?? String(error) });
+            }
+            if (++reports < SpatialAudioProbe.maxReports)
+                setTimeout(tick, SpatialAudioProbe.reportIntervalMs);
+        };
+        // Teams sets up the codec asynchronously. Subscribe early so that we don't miss speech, and report later.
+        setTimeout(tick, 2000);
+    }
+
+    send(details) {
+        window.ws?.sendJson({ type: 'SpatialAudioProbe', requestedCodec: SpatialAudioProbe.codec, ...details });
+    }
+
+    subscribe(provider) {
+        if (!provider || this.subscribedProviders.has(provider))
+            return;
+        this.subscribedProviders.add(provider);
+        provider.on('onStreamSourcesUpdated', (ids) => {
+            const activeIds = [...new Set(ids.filter(id => id !== 0))];
+            activeIds.forEach(id => this.sourceIds.add(id));
+            this.maxSimultaneousSources = Math.max(this.maxSimultaneousSources, activeIds.length);
+        });
+    }
+
+    async getReceivedAudio(session) {
+        const stats = await session.peerConnection?.getStats();
+        if (!stats)
+            return [];
+        return [...stats.values()].filter(s => s.type === 'inbound-rtp' && s.kind === 'audio').map(s => ({
+            codec: stats.get(s.codecId)?.mimeType ?? null,
+            payloadType: stats.get(s.codecId)?.payloadType ?? null,
+            packetsReceived: s.packetsReceived,
+        }));
+    }
+
+    getVerdict(manager, provider) {
+        const context = manager?.codecContext;
+        if (this.configsForced === 0)
+            return 'INCONCLUSIVE: Teams calling config was not rewritten';
+        if (!manager)
+            return 'INCONCLUSIVE: audioCodecManager not found';
+        if (!manager.isEnabled || !manager.wasmModulesAvailable || context?.initFailed || manager.fallbackRequired)
+            return 'INCONCLUSIVE: the client could not start the decoder';
+        if (context.codec !== SpatialAudioProbe.codec)
+            return 'INCONCLUSIVE: the client did not select the codec';
+
+        if (provider?.active && this.maxSimultaneousSources >= 2)
+            return 'SUPPORTED: receiving multiple separate sources at once';
+        if (provider?.active && this.codecPacketsReceived > 0)
+            return 'SUPPORTED: receiving the codec, need people talking at once to see separate sources';
+        if (provider?.active)
+            return 'NEGOTIATED: the server accepted the codec, no packets seen yet';
+
+        const payloadType = SpatialAudioProbe.payloadTypes[SpatialAudioProbe.codec];
+        const offered = this.audioCodecsInSdp.some(e => e.side === 'local' && e.codecs.some(c => c.startsWith(`${payloadType} L16/48000/2`)));
+        if (!offered)
+            return 'INCONCLUSIVE: the codec was not in our SDP';
+        if (context.disabledRemotely)
+            return 'NOT SUPPORTED: the server left the codec out of its SDP';
+        return 'INCONCLUSIVE: negotiation not finished';
+    }
+
+    async report() {
+        const session = window.callManager?.activeCall?.mediaSession?.mediaSession?.getCurrentSession?.();
+        const manager = session?.audioCodecManager;
+        const provider = manager?.decoder?.getUnmixedAudioProvider?.();
+        this.subscribe(provider);
+
+        const receivedAudio = session ? await this.getReceivedAudio(session) : [];
+        const payloadType = SpatialAudioProbe.payloadTypes[SpatialAudioProbe.codec];
+        for (const received of receivedAudio) {
+            if (received.payloadType === payloadType && received.codec === 'audio/L16')
+                this.codecPacketsReceived = Math.max(this.codecPacketsReceived, received.packetsReceived);
+        }
+
+        const participants = window.callManager?.activeCall?.participants || [];
+        this.send({
+            verdict: this.getVerdict(manager, provider),
+            maxSimultaneousSources: this.maxSimultaneousSources,
+            sourceIds: [...this.sourceIds].map(id => ({ id, matchesParticipant: participants.some(p => p.hasAudioSource?.(id)) })),
+            receivedAudio,
+            remoteMentionsCodec: this.audioCodecsInSdp.some(e => e.side === 'remote' && e.codecs.some(c => c.toLowerCase().includes(` ${SpatialAudioProbe.sdpNames[SpatialAudioProbe.codec].toLowerCase()}/`))),
+            audioCodecsInSdp: this.audioCodecsInSdp,
+            codecContext: manager?.codecContext ?? null,
+            negotiated: provider?.active ?? null,
+            streamCount: provider?.streams?.length ?? null,
+            healerCapabilities: manager?.decoder?.healerCapabilities ?? null,
+            sessionEvents: manager?.getSessionEvents?.() ?? null,
+            configsForced: this.configsForced,
+            originalCodecConfigs: this.originalCodecConfigs,
+            rewriteErrors: this.configOverride.rewriteErrors.slice(0, 5),
+        });
+    }
+}
+
+window.spatialAudioProbe = new SpatialAudioProbe();
 
 window.customAudioCodecConfigOverride = new CustomAudioCodecConfigOverride();
 window.customAudioCodecConfigOverride.install();
