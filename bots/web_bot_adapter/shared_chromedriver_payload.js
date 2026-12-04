@@ -8,6 +8,8 @@ class BotVideoOutputStream {
         getGainNode = () => {},
         getAudioContext = () => {},
         createSourceAudioTrack = () => {},
+        startMicFollowingAudio = () => {},
+        stopMicFollowingAudio = () => {},
     }) {
         this.turnOnInput = turnOnInput;
         this.turnOffInput = turnOffInput;
@@ -16,6 +18,8 @@ class BotVideoOutputStream {
         this.getGainNode = getGainNode;
         this.getAudioContext = getAudioContext;
         this.createSourceAudioTrack = createSourceAudioTrack;
+        this.startMicFollowingAudio = startMicFollowingAudio;
+        this.stopMicFollowingAudio = stopMicFollowingAudio;
 
         // --- VIDEO SOURCE SETUP (single source canvas) ---
         this.canvas = document.createElement("canvas");
@@ -443,7 +447,12 @@ class BotVideoOutputStream {
 
             await this.videoElement.play();
             this.ensureInputOn();
-            this.ensureMicOn();
+            if (window.initialData?.muteBotBetweenVoiceAgentTurns) {
+                // Rather than keeping the mic on for the whole stream, turn it on only while the stream is audible
+                this.startMicFollowingAudio(this.mediaStreamAudioSource);
+            } else {
+                this.ensureMicOn();
+            }
 
             this._startVideoDrawingLoop();
         }
@@ -457,7 +466,8 @@ class BotVideoOutputStream {
 
     async stopMediaStream() {
         this._stopVideoPlayback();
-        
+        this.stopMicFollowingAudio();
+
         // If we had an image, display it again keep the input on if not turn it off
         if (this.lastImageBytes) {
             this.displayImage(this.lastImageBytes);
@@ -469,6 +479,14 @@ class BotVideoOutputStream {
 }
 
 class BotOutputManager {
+    // Following a media stream's audio: how often to check it, how many recent samples to check
+    // (about 43 ms at 48 kHz), how loud it must be to count as audible (-50 dBFS), and how long it
+    // must stay quiet before the mic turns off (the same delay playPCMAudio uses)
+    static AUDIO_FOLLOWER_POLL_MS = 50;
+    static AUDIO_FOLLOWER_WINDOW_SIZE = 2048;
+    static AUDIO_FOLLOWER_AUDIBLE_RMS = 0.00316;
+    static AUDIO_FOLLOWER_SILENCE_MS = 2000;
+
     /**
      * @param {Object} callbacks
      * @param {Function} [callbacks.turnOnWebcam]
@@ -509,6 +527,10 @@ class BotOutputManager {
         this.numChannels = 1;
         this.turnOffMicTimeout = null;
 
+        // ---- MIC FOLLOWING A MEDIA STREAM (e.g. a voice agent) ----
+        this.audioFollower = null;
+        this.audioFollowerMicToggleCount = 0;
+
         this._originalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(
             navigator.mediaDevices
         );
@@ -528,6 +550,8 @@ class BotOutputManager {
             getGainNode: () => this.gainNode,
             getAudioContext: () => this.audioContext,
             createSourceAudioTrack: () => this._createSourceAudioTrack(),
+            startMicFollowingAudio: (sourceNode) => this.startMicFollowingAudio(sourceNode),
+            stopMicFollowingAudio: () => this.stopMicFollowingAudio(),
         });
 
         this.screenShareVideoOutputStream = new BotVideoOutputStream({
@@ -538,6 +562,8 @@ class BotOutputManager {
             getGainNode: () => this.gainNode,
             getAudioContext: () => this.audioContext,
             createSourceAudioTrack: () => this._createSourceAudioTrack(),
+            startMicFollowingAudio: (sourceNode) => this.startMicFollowingAudio(sourceNode),
+            stopMicFollowingAudio: () => this.stopMicFollowingAudio(),
         });
 
         this._installGetUserMediaInterceptor();
@@ -675,6 +701,104 @@ class BotOutputManager {
         }
     }
 
+    /**
+     * Keep the mic on only while the given audio is audible, the way playPCMAudio does for output audio:
+     * turn it on as soon as the audio gets loud enough, and off once it has been quiet for SILENCE_MS.
+     *
+     * An AnalyserNode only keeps the latest samples; reading them every POLL_MS is far cheaper
+     * than an AudioWorklet or ScriptProcessorNode that would run on every audio block.
+     *
+     * @param {AudioNode} sourceNode - Node carrying the audio to follow
+     */
+    startMicFollowingAudio(sourceNode) {
+        this.stopMicFollowingAudio();
+        if (!sourceNode || !this.audioContext) {
+            // Nothing to listen to, so fall back to keeping the mic on
+            this.ensureMicOn();
+            return;
+        }
+
+        const analyser = this.audioContext.createAnalyser();
+        analyser.fftSize = BotOutputManager.AUDIO_FOLLOWER_WINDOW_SIZE;
+        sourceNode.connect(analyser);
+
+        this.audioFollower = {
+            sourceNode,
+            analyser,
+            samples: new Float32Array(analyser.fftSize),
+            micOn: false,
+            lastAudibleAt: 0,
+            interval: setInterval(() => this._updateMicFromFollowedAudio(), BotOutputManager.AUDIO_FOLLOWER_POLL_MS),
+        };
+    }
+
+    stopMicFollowingAudio() {
+        const follower = this.audioFollower;
+        if (!follower) {
+            return;
+        }
+        this.audioFollower = null;
+
+        clearInterval(follower.interval);
+        try {
+            follower.sourceNode.disconnect(follower.analyser);
+        } catch (e) {
+            // Already disconnected
+        }
+
+        if (follower.micOn && !this.isPlayingAudioQueue) {
+            this.disableMic();
+        }
+    }
+
+    _updateMicFromFollowedAudio() {
+        const follower = this.audioFollower;
+        if (!follower) {
+            return;
+        }
+
+        const samples = follower.samples;
+        follower.analyser.getFloatTimeDomainData(samples);
+        let sumOfSquares = 0;
+        for (let i = 0; i < samples.length; i++) {
+            sumOfSquares += samples[i] * samples[i];
+        }
+        const rms = Math.sqrt(sumOfSquares / samples.length);
+        const now = performance.now();
+
+        if (rms >= BotOutputManager.AUDIO_FOLLOWER_AUDIBLE_RMS) {
+            follower.lastAudibleAt = now;
+            if (!follower.micOn) {
+                follower.micOn = true;
+                this.ensureMicOn();
+                this._logAudioFollowerMicToggle(true, rms);
+            }
+            return;
+        }
+
+        // Output audio may be playing through the same mic, so leave it on until that queue is done too
+        if (follower.micOn && now - follower.lastAudibleAt >= BotOutputManager.AUDIO_FOLLOWER_SILENCE_MS && !this.isPlayingAudioQueue) {
+            follower.micOn = false;
+            this.disableMic();
+            this._logAudioFollowerMicToggle(false, rms);
+        }
+    }
+
+    // A chatty stream toggles the mic often, so only log the first few toggles and then every 50th
+    _logAudioFollowerMicToggle(micOn, rms) {
+        this.audioFollowerMicToggleCount++;
+        const count = this.audioFollowerMicToggleCount;
+        if (count > 10 && count % 50 !== 0) {
+            return;
+        }
+        window.ws?.sendJson({
+            type: 'AudioFollowerMicToggle',
+            micOn: micOn,
+            rms: Math.round(rms * 10000) / 10000,
+            toggleCount: count,
+        });
+    }
+
     async displayImage(imageBytes) {
         return this.webcamVideoOutputStream.displayImage(imageBytes);
     }
@@ -753,7 +877,8 @@ class BotOutputManager {
                 clearTimeout(this.turnOffMicTimeout);
             }
             this.turnOffMicTimeout = setTimeout(() => {
-                if (this.audioQueue.length === 0) {
+                // A media stream that is still audible keeps the mic on
+                if (this.audioQueue.length === 0 && !this.audioFollower?.micOn) {
                     this.disableMic();
                 }
             }, 2000);
