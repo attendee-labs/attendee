@@ -529,6 +529,7 @@ class BotOutputManager {
 
         // ---- MIC FOLLOWING A MEDIA STREAM (e.g. a voice agent) ----
         this.audioFollower = null;
+        this.audioFollowerMicOffTimeout = null;
         this.audioFollowerMicToggleCount = 0;
 
         this._originalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(
@@ -712,6 +713,11 @@ class BotOutputManager {
      */
     startMicFollowingAudio(sourceNode) {
         this.stopMicFollowingAudio();
+        // A stream moving to another destination (webcam to screenshare) stops and restarts its follower
+        // about a second apart, so a mic that was on stays on through the switch
+        const micOn = this.audioFollowerMicOffTimeout != null;
+        clearTimeout(this.audioFollowerMicOffTimeout);
+        this.audioFollowerMicOffTimeout = null;
         if (!sourceNode || !this.audioContext) {
             // Nothing to listen to, so fall back to keeping the mic on
             this.ensureMicOn();
@@ -726,8 +732,8 @@ class BotOutputManager {
             sourceNode,
             analyser,
             samples: new Float32Array(analyser.fftSize),
-            micOn: false,
-            lastAudibleAt: 0,
+            micOn,
+            lastAudibleAt: micOn ? performance.now() : 0,
             interval: setInterval(() => this._updateMicFromFollowedAudio(), BotOutputManager.AUDIO_FOLLOWER_POLL_MS),
         };
     }
@@ -746,8 +752,15 @@ class BotOutputManager {
             // Already disconnected
         }
 
-        if (follower.micOn && !this.isPlayingAudioQueue) {
-            this.disableMic();
+        // Turn the mic off after the usual quiet delay, unless a new follower takes it over first
+        if (follower.micOn) {
+            clearTimeout(this.audioFollowerMicOffTimeout);
+            this.audioFollowerMicOffTimeout = setTimeout(() => {
+                this.audioFollowerMicOffTimeout = null;
+                if (!this.isPlayingAudioQueue) {
+                    this.disableMic();
+                }
+            }, BotOutputManager.AUDIO_FOLLOWER_SILENCE_MS);
         }
     }
 
