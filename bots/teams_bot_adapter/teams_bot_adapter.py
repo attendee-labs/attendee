@@ -1,6 +1,7 @@
 import html
 import json
 import logging
+import os
 import re
 import subprocess
 from typing import Callable
@@ -93,7 +94,10 @@ class TeamsBotAdapter(WebBotAdapter, TeamsUIMethods):
         return True
 
     def get_chromedriver_payload_file_names(self):
-        return ["teams_bot_adapter/teams_chromedriver_payload.js"]
+        return [
+            "teams_bot_adapter/teams_chromedriver_payload.js",
+            "teams_bot_adapter/teams_spatial_audio_payload.js",
+        ]
 
     def get_websocket_port(self):
         return 8097
@@ -222,7 +226,8 @@ class TeamsBotAdapter(WebBotAdapter, TeamsUIMethods):
                 modifyDomForVideoRecording: {"true" if self.modify_dom_for_video_recording else "false"},
                 botIsSignedIn: {"true" if self.bot_is_signed_in() else "false"},
                 teamsClosedCaptionsLanguageEnforcementDurationSeconds: {json.dumps(self.teams_closed_captions_language_enforcement_duration_seconds)},
-                perParticipantAudioUtteranceDelayMs: {json.dumps(self.get_per_participant_audio_utterance_delay_ms())}
+                perParticipantAudioUtteranceDelayMs: {json.dumps(self.get_per_participant_audio_utterance_delay_ms())},
+                useSpatialAudio: {"true" if self.should_use_spatial_audio() else "false"}
             }}
         """
 
@@ -278,6 +283,10 @@ class TeamsBotAdapter(WebBotAdapter, TeamsUIMethods):
 
         logger.info("Successfully fetched Teams bot identification token")
         return token
+
+    def should_use_spatial_audio(self):
+        # Spatial audio gives us a separate stream per speaker, so it is only worth it if we need per participant audio
+        return os.getenv("ENABLE_TEAMS_SPATIAL_AUDIO", "false") == "true" and self.add_audio_chunk_callback is not None
 
     def get_per_participant_audio_utterance_delay_ms(self):
         if self.room_sync_source_participant_configuration:
