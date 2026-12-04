@@ -6,11 +6,78 @@
 // we call slots. It tells us which speaker's source id is currently in each slot.
 //
 // If the server doesn't agree to the codec, Teams uses Opus and the code in teams_chromedriver_payload.js works as usual.
+
+// Converts mono audio to a higher sample rate with a windowed sinc filter. Remembers the end of the previous frame, so
+// there are no clicks between frames.
+class SpatialAudioResampler {
+    static halfLength = 16;
+
+    constructor(inputSampleRate, outputSampleRate) {
+        const length = 2 * SpatialAudioResampler.halfLength;
+        this.inputSampleRate = inputSampleRate;
+        this.outputSampleRate = outputSampleRate;
+        this.history = new Float32Array(length);
+
+        // The position of an output sample between two input samples only takes a few different values. Make a filter for each.
+        const greatestCommonDivisor = (a, b) => (b === 0 ? a : greatestCommonDivisor(b, a % b));
+        const divisor = greatestCommonDivisor(inputSampleRate, outputSampleRate);
+        this.numberOfPhases = outputSampleRate / divisor;
+        this.step = inputSampleRate / divisor;
+        this.filters = [];
+        for (let phase = 0; phase < this.numberOfPhases; phase++) {
+            const filter = new Float32Array(length);
+            let sum = 0;
+            for (let i = 0; i < length; i++) {
+                const distance = i - (SpatialAudioResampler.halfLength - 1) - phase / this.numberOfPhases;
+                const sinc = distance === 0 ? 1 : Math.sin(Math.PI * distance) / (Math.PI * distance);
+                const window = 0.5 + 0.5 * Math.cos(Math.PI * distance / SpatialAudioResampler.halfLength);
+                filter[i] = sinc * window;
+                sum += filter[i];
+            }
+            this.filters.push(filter.map(value => value / sum));
+        }
+    }
+
+    // Forgets the previous frame. Used when the next frame does not directly follow it.
+    reset() {
+        this.history.fill(0);
+    }
+
+    // Returns null if the frame isn't a whole number of samples at the output rate
+    process(input) {
+        const outputLength = input.length * this.outputSampleRate / this.inputSampleRate;
+        if (!Number.isInteger(outputLength))
+            return null;
+
+        const length = this.history.length;
+        const samples = new Float32Array(length + input.length);
+        samples.set(this.history);
+        samples.set(input, length);
+
+        const output = new Float32Array(outputLength);
+        for (let i = 0; i < outputLength; i++) {
+            const position = i * this.step;
+            const start = Math.floor(position / this.numberOfPhases) + 1;
+            const filter = this.filters[position % this.numberOfPhases];
+            let value = 0;
+            for (let j = 0; j < length; j++) {
+                value += samples[start + j] * filter[j];
+            }
+            output[i] = value;
+        }
+
+        this.history = samples.slice(-length);
+        return output;
+    }
+}
+
 class SpatialAudioManager {
     static codec = 'MUCHv2';
     static pollIntervalMs = 100;
-    // The rate the bot controller expects for Teams. Teams' decoder outputs this rate.
+    // The rate the bot controller expects for Teams. Teams' decoder outputs a lower rate (16000 for MUCH).
     static sampleRate = 48000;
+    // Frames are 20 ms. If there's a longer gap than this, the next frame is not a continuation of the previous one.
+    static maxFrameGapMs = 60;
     // A frame and the message saying whose it is arrive separately. This is how far apart they can be.
     static sourceMatchToleranceMs = 200;
     static participantLookupIntervalMs = 1000;
@@ -138,6 +205,8 @@ class SpatialAudioManager {
         state.slots = provider.streams.map(stream => ({
             track: stream.getAudioTracks()[0],
             assignments: [], // {sourceId, startMs, endMs}, oldest first
+            resampler: null,
+            lastFrameTime: 0,
         }));
         for (const slot of state.slots) {
             // The mixed audio also has to come from here
@@ -218,11 +287,8 @@ class SpatialAudioManager {
 
     handleFrame(slot, frame) {
         this.debugInfo.framesReceived++;
-        if (frame.sampleRate !== SpatialAudioManager.sampleRate) {
-            // Sending this would make it play at the wrong speed
-            this.debugInfo.framesWithWrongSampleRate++;
-            return;
-        }
+        const format = `${frame.sampleRate}Hz ${frame.numberOfChannels}ch ${frame.numberOfFrames} samples`;
+        this.debugInfo.frameFormats[format] = (this.debugInfo.frameFormats[format] ?? 0) + 1;
 
         const audioData = new Float32Array(frame.numberOfFrames);
         const channelData = new Float32Array(frame.numberOfFrames);
@@ -242,6 +308,12 @@ class SpatialAudioManager {
             return;
 
         const now = Date.now();
+        const resampledAudioData = this.resample(slot, audioData, frame.sampleRate, now);
+        if (!resampledAudioData) {
+            this.debugInfo.framesWithUnsupportedFormat++;
+            return;
+        }
+
         if (Math.sqrt(sumOfSquares / audioData.length) > SpatialAudioManager.speakingRmsThreshold) {
             const sourceId = this.getSourceId(slot, now);
             if (sourceId)
@@ -249,7 +321,23 @@ class SpatialAudioManager {
         }
 
         if (window.initialData.sendPerParticipantAudio)
-            this.frameQueue.push({ slot: slot, audioData: audioData, audioArrivalTime: now });
+            this.frameQueue.push({ slot: slot, audioData: resampledAudioData, audioArrivalTime: now });
+    }
+
+    // Returns null if the audio can't be converted to the rate the bot controller expects
+    resample(slot, audioData, sampleRate, now) {
+        if (sampleRate === SpatialAudioManager.sampleRate)
+            return audioData;
+        // The resampler only goes up
+        if (sampleRate > SpatialAudioManager.sampleRate)
+            return null;
+
+        if (slot.resampler?.inputSampleRate !== sampleRate)
+            slot.resampler = new SpatialAudioResampler(sampleRate, SpatialAudioManager.sampleRate);
+        else if (now - slot.lastFrameTime > SpatialAudioManager.maxFrameGapMs)
+            slot.resampler.reset();
+        slot.lastFrameTime = now;
+        return slot.resampler.process(audioData);
     }
 
     // Waits the same amount of time as the Opus path, because the bot controller subtracts it from utterance timestamps.
@@ -286,7 +374,8 @@ class SpatialAudioManager {
             framesSentPerSource: {},
             framesWithoutSource: 0,
             framesWithoutParticipant: 0,
-            framesWithWrongSampleRate: 0,
+            framesWithUnsupportedFormat: 0,
+            frameFormats: {},
             maxSimultaneousSources: 0,
         };
     }
