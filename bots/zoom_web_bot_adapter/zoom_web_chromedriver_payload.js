@@ -176,10 +176,27 @@ class PerParticipantVideoCaptureManager {
         if (!rawNodeId) return null;
 
         const nodeId = Number.parseInt(rawNodeId, 10);
+        if (Number.isNaN(nodeId)) return null;
+
+        // node-id 1 is Zoom's virtual "active speaker" stream (used in speaker view, and in
+        // gallery view when only one remote webcam is on). Its content follows the current
+        // active speaker, so resolve the participant from the SSRC currently feeding it.
+        if (nodeId === 1) {
+            const activeSpeakerSsrc = videoPlayer.getCurrentMediaSDK?.()?.activeSpeakerSsrc;
+            if (!activeSpeakerSsrc) return null;
+
+            const participantId = (activeSpeakerSsrc >> 10 << 10).toString();
+            return {
+                nodeId,
+                participantId,
+                isScreenShare: false,
+                captureKey: this.makeCaptureKey(participantId, false),
+            };
+        }
 
         const participantIdInteger = nodeId >> 10 << 10;
         const participantId = participantIdInteger.toString();
-        const isScreenShare = nodeId !== participantIdInteger;
+        const isScreenShare = nodeId !== participantIdInteger || videoPlayer.getAttribute('media-type') === 'share';
 
         return {
             nodeId,
@@ -398,6 +415,109 @@ class PerParticipantVideoCaptureManager {
         });
     }
 
+    // Draws the current frame of a <video-player> into ctx, letterboxed to the target size.
+    // Returns true if a frame was drawn.
+    async drawVideoPlayerFrameLetterboxed({
+        videoPlayer,
+        isScreenShare,
+        sourceCanvas,
+        sourceVideo,
+        ctx,
+        targetWidth,
+        targetHeight,
+    }) {
+        if (sourceCanvas?.isConnected) {
+            return await this.drawSdkScreenshotLetterboxed({
+                videoPlayer,
+                isScreenShare,
+                ctx,
+                targetWidth,
+                targetHeight,
+            });
+        }
+
+        if (sourceVideo?.isConnected) {
+            return this.drawVideoElementLetterboxed({
+                sourceVideo,
+                ctx,
+                targetWidth,
+                targetHeight,
+            });
+        }
+
+        return false;
+    }
+
+    createTargetCanvas(targetWidth, targetHeight) {
+        const targetCanvas = document.createElement('canvas');
+        targetCanvas.width = targetWidth;
+        targetCanvas.height = targetHeight;
+
+        const ctx = targetCanvas.getContext('2d', { alpha: false });
+        if (ctx) {
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+        }
+
+        return { targetCanvas, ctx };
+    }
+
+    // Captures a single frame from each eligible <video-player> right now, instead of streaming them.
+    // videoConfig has the same shape as initialData.perParticipantRealtimeVideoConfiguration.
+    async captureSnapshot(videoConfig) {
+        const frames = [];
+
+        for (const candidate of this.getEligibleCaptureCandidates().values()) {
+            const { participantId, isScreenShare, videoPlayer } = candidate;
+            const sourceConfig = isScreenShare
+                ? videoConfig?.screenshare_configuration
+                : videoConfig?.webcam_configuration;
+
+            if (!sourceConfig?.enabled) continue;
+
+            try {
+                const targetWidth = sourceConfig.width;
+                const targetHeight = sourceConfig.height;
+                const { targetCanvas, ctx } = this.createTargetCanvas(targetWidth, targetHeight);
+                if (!ctx) continue;
+
+                const { sourceCanvas, sourceVideo } = this.getSourceElements(videoPlayer);
+                const didDraw = await this.drawVideoPlayerFrameLetterboxed({
+                    videoPlayer,
+                    isScreenShare,
+                    sourceCanvas,
+                    sourceVideo,
+                    ctx,
+                    targetWidth,
+                    targetHeight,
+                });
+                if (!didDraw) continue;
+
+                const jpegQuality = (sourceConfig.jpeg_quality ?? 80) / 100;
+                const base64 = targetCanvas.toDataURL('image/jpeg', jpegQuality).split(',', 2)[1];
+                if (!base64) continue;
+
+                frames.push({
+                    participantId,
+                    isScreenShare,
+                    frame: base64,
+                    width: targetWidth,
+                    height: targetHeight,
+                    timestamp: Date.now(),
+                });
+            } catch (err) {
+                this.throttledLogAndSend({
+                    type: 'PerParticipantVideoCaptureManagerCaptureSnapshotFrameError',
+                    participantId,
+                    isScreenShare,
+                    error: err.message,
+                });
+            }
+        }
+
+        return frames;
+    }
+
     startCapture({ captureKey, participantId, isScreenShare, videoPlayer, sourceType }) {
         const sourceConfig = this.getSourceConfig(isScreenShare);
 
@@ -422,11 +542,7 @@ class PerParticipantVideoCaptureManager {
             return;
         }
 
-        const targetCanvas = document.createElement('canvas');
-        targetCanvas.width = targetWidth;
-        targetCanvas.height = targetHeight;
-
-        const ctx = targetCanvas.getContext('2d', { alpha: false });
+        const { targetCanvas, ctx } = this.createTargetCanvas(targetWidth, targetHeight);
         if (!ctx) {
             this.throttledLogAndSend({
                 type: 'PerParticipantVideoCaptureManagerNoCanvasContext',
@@ -435,9 +551,6 @@ class PerParticipantVideoCaptureManager {
             });
             return;
         }
-
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
 
         const capture = {
             participantId,
@@ -464,24 +577,15 @@ class PerParticipantVideoCaptureManager {
 
                 capture.inFlight = true;
 
-                let didDraw = false;
-
-                if (sourceCanvas?.isConnected) {
-                    didDraw = await this.drawSdkScreenshotLetterboxed({
-                        videoPlayer: capture.videoPlayer,
-                        isScreenShare: capture.isScreenShare,
-                        ctx,
-                        targetWidth,
-                        targetHeight,
-                    });
-                } else if (sourceVideo?.isConnected) {
-                    didDraw = this.drawVideoElementLetterboxed({
-                        sourceVideo,
-                        ctx,
-                        targetWidth,
-                        targetHeight,
-                    });
-                }
+                const didDraw = await this.drawVideoPlayerFrameLetterboxed({
+                    videoPlayer: capture.videoPlayer,
+                    isScreenShare: capture.isScreenShare,
+                    sourceCanvas,
+                    sourceVideo,
+                    ctx,
+                    targetWidth,
+                    targetHeight,
+                });
 
                 if (!didDraw) return;
 
@@ -1398,8 +1502,26 @@ class UserManager {
             status: zoomUser.state,
             isHost: zoomUser.isHost,
             humanized_status: zoomUser.state === "active" ? "in_meeting" : "not_in_meeting",
-            isCurrentUser: zoomUser.self
+            isCurrentUser: zoomUser.self,
+            deviceUserId: this.getDeviceUserId(zoomUser)
         };
+    }
+
+    // The SDK's user events don't include the user's strConfUserID, so look it up in the attendee list in redux.
+    // Keep the one we have if it isn't there, since a user who left is no longer in the list.
+    getDeviceUserId(zoomUser) {
+        const deviceId = zoomUser.userId.toString();
+        let attendee = null;
+        try {
+            const attendees = window.__reduxStore?.getState()?.attendeesList?.attendeesList;
+            attendee = Array.isArray(attendees) ? attendees.find(candidate => candidate.userId?.toString() === deviceId) : null;
+        } catch (e) {
+            this.deviceUserIdLookupErrorCount = (this.deviceUserIdLookupErrorCount || 0) + 1;
+            if (this.deviceUserIdLookupErrorCount % 100 === 1) {
+                this.ws.sendJson({ type: 'DeviceUserIdLookupError', error: e.message, count: this.deviceUserIdLookupErrorCount });
+            }
+        }
+        return attendee?.strConfUserID || this.allUsersMap.get(deviceId)?.deviceUserId || null;
     }
 
     detectScreenShareChange(zoomUser) {
@@ -1423,7 +1545,13 @@ class UserManager {
       });
     }
 
+    // The SDK fires its user events while a redux reducer is running, when the store can't be read
+    // (getState throws), so handle them once the dispatch has finished. Timers run in order, so events stay in order.
     singleUserSynced(user) {
+      setTimeout(() => this.handleSingleUserSynced(user), 0);
+    }
+
+    handleSingleUserSynced(user) {
       const convertedUser = this.convertUser(user);
       console.log('singleUserSynced called w', convertedUser);
       // Create array with new user and existing users, then filter for unique deviceIds
@@ -1459,7 +1587,8 @@ class UserManager {
                 humanized_status: user.humanized_status,
                 parentDeviceId: user.parentDeviceId,
                 isCurrentUser: user.isCurrentUser,
-                isHost: user.isHost
+                isHost: user.isHost,
+                deviceUserId: user.deviceUserId
             });
         }
 
@@ -1485,7 +1614,8 @@ class UserManager {
                 humanized_status: user.humanized_status,
                 parentDeviceId: user.parentDeviceId,
                 isCurrentUser: user.isCurrentUser,
-                isHost: user.isHost
+                isHost: user.isHost,
+                deviceUserId: user.deviceUserId
             });
         }
 
@@ -1553,6 +1683,31 @@ window.mixedAudioStreamManager = mixedAudioStreamManager;
 const perParticipantVideoCaptureManager = new PerParticipantVideoCaptureManager();
 window.perParticipantVideoCaptureManager = perParticipantVideoCaptureManager;
 
+// Called by the bot when it receives a PerParticipantVideoSnapshotRequest. The frames are
+// sent back over the websocket in a PerParticipantVideoSnapshotResult message.
+window.capturePerParticipantVideoSnapshot = async (requestId, videoConfig) => {
+    try {
+        if (!window.ws?.mediaSendingEnabled) {
+            throw new Error('Bot is not recording');
+        }
+
+        const frames = await window.perParticipantVideoCaptureManager.captureSnapshot(videoConfig);
+        window.ws?.sendJson({
+            type: 'PerParticipantVideoSnapshotResult',
+            requestId,
+            frames,
+        });
+    } catch (err) {
+        console.error('Error capturing per participant video snapshot', err);
+        window.ws?.sendJson({
+            type: 'PerParticipantVideoSnapshotResult',
+            requestId,
+            frames: [],
+            error: err.message || 'Unknown error',
+        });
+    }
+};
+
 const turnOnCameraArialLabel = "start my video"
 const turnOffCameraArialLabel = "stop my video"
 const turnOnMicArialLabel = "unmute my microphone"
@@ -1561,6 +1716,7 @@ const turnOnScreenshareArialLabel = "Share Screen"
 const turnOffScreenshareClass = "sharer-button--stop"
 
 async function turnOnCamera() {
+    window.attendeeTurnOnCameraWasCalled = true;
     // Click camera button to turn it on
     let cameraButton = null;
     const numAttempts = 30;

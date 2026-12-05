@@ -225,7 +225,8 @@ class LiveTranscriptListWatcher {
     processLiveTranscriptChange(newLTMessage) {
       if (!newLTMessage || typeof newLTMessage !== 'object') return;
 
-      if (!window.initialData?.collectCaptions) return;
+      const collectCaptions = !!window.initialData?.collectCaptions;
+      if (!collectCaptions && !window.initialData?.sendCaptionActivity) return;
 
       const next = new Map(Object.entries(newLTMessage));
       const prev = this.currentMessageMap;
@@ -236,6 +237,10 @@ class LiveTranscriptListWatcher {
         // Only forward to finalization manager if new or changed
         if (!old || old.text !== message.text || old.done !== message.done) {
           if (message.user?.userId != null) {
+            window.captionActivityReporter?.captionReceived(message.user.userId.toString());
+          }
+
+          if (collectCaptions && message.user?.userId != null) {
             // It's defined in zoom_web_chromedriver_page.js. Ugly.
             transcriptMessageFinalizationManager.addMessage({
               userId: message.user.userId,
@@ -254,6 +259,119 @@ class LiveTranscriptListWatcher {
 const liveTranscriptListWatcher = new LiveTranscriptListWatcher();
 window.liveTranscriptListWatcher = liveTranscriptListWatcher;
 
+// The SDK puts each meeting chat message in newChat.meetingChat, but on some accounts it never
+// fires onReceiveChatMsg for it, so the bot records no chat at all. This reads the messages from
+// the store, as LiveTranscriptListWatcher does for captions, as a fallback. A message's msgId is
+// the content.messageId onReceiveChatMsg carries, and both paths record the ids they send.
+// The SDK writes a new message to the store just before it fires onReceiveChatMsg, so the store
+// waits SEND_DELAY_MS and sends the message only if the callback hasn't. Edits don't fire
+// onReceiveChatMsg, so the store sends them right away.
+class MeetingChatListWatcher {
+    // Messages sent more than this before the bot loaded are chat history (continuous meeting
+    // chat), which onReceiveChatMsg doesn't report either.
+    static HISTORY_GRACE_MS = 60 * 1000;
+    static SEND_DELAY_MS = 200;
+
+    constructor() {
+      this.startedAtMs = Date.now();
+      // msgId -> { text: the store's text, to spot edits; sentAtMs: item.t when first seen }.
+      // The SDK moves item.t to the edit time when a message is edited, so the first one is kept.
+      this.storeStateByMsgId = new Map();
+      this.sentMsgIds = new Set(); // ids sent by either path
+      this.lastList = null;
+      this.lastLength = -1;
+      this.reportedMissingText = false;
+      this.sentFromStoreCount = 0;
+    }
+
+    // Called by onReceiveChatMsg. Records that the message with this id is being sent. False when
+    // the store already sent it.
+    markSentByCallback(msgId) {
+      if (this.sentMsgIds.has(msgId)) return false;
+      this.sentMsgIds.add(msgId);
+      return true;
+    }
+
+    processMeetingChatChange(meetingChat) {
+      if (!Array.isArray(meetingChat)) return;
+      // Most store updates are not chat: skip them unless the list changed.
+      if (meetingChat === this.lastList && meetingChat.length === this.lastLength) return;
+      this.lastList = meetingChat;
+      this.lastLength = meetingChat.length;
+
+      for (const item of meetingChat) {
+        try {
+          this.processItem(item);
+        } catch (error) {
+          window.ws?.sendJson({ type: 'ChatMessageError', error: error.message });
+        }
+      }
+    }
+
+    processItem(item) {
+      if (!item || !item.msgId) return;
+      // The bot's own messages are recorded too: onReceiveChatMsg doesn't report them, so they come from here.
+      // Only those to everyone (receiverId 0), since a chat message's `to` can't name any other recipient.
+      if (item.isMyMessage && String(item.receiverId) !== '0') return;
+
+      const text = typeof item.content?.text === 'string' ? item.content.text : null;
+      if (text === null) {
+        // A file, or a shape this code does not know; say so once.
+        if (!item.isFile && !this.reportedMissingText) {
+          this.reportedMissingText = true;
+          window.ws?.sendJson({ type: 'ChatMessageError', error: 'meetingChat item has no content.text; keys: ' + Object.keys(item.content || {}).join(',') });
+        }
+        return;
+      }
+
+      const state = this.storeStateByMsgId.get(item.msgId);
+      if (state) {
+        if (state.text === text) return;
+        // An edit.
+        state.text = text;
+        this.sendFromStore(item, state.sentAtMs);
+        return;
+      }
+
+      const sentAtMs = parseInt(item.t, 10);
+      this.storeStateByMsgId.set(item.msgId, { text, sentAtMs });
+      if (sentAtMs < this.startedAtMs - MeetingChatListWatcher.HISTORY_GRACE_MS) return;
+
+      setTimeout(() => {
+        // onReceiveChatMsg sent it, or an edit made during the delay did.
+        if (this.sentMsgIds.has(item.msgId)) return;
+        try {
+          this.sendFromStore(item, sentAtMs);
+        } catch (error) {
+          window.ws?.sendJson({ type: 'ChatMessageError', error: error.message });
+        }
+      }, MeetingChatListWatcher.SEND_DELAY_MS);
+    }
+
+    sendFromStore(item, sentAtMs) {
+      this.sentMsgIds.add(item.msgId);
+
+      this.sentFromStoreCount++;
+      if (this.sentFromStoreCount % 50 === 1) {
+        window.ws?.sendJson({ type: 'ChatMessageSentFromStore', count: this.sentFromStoreCount, isEdited: !!item.isEdited });
+      }
+
+      // isChatMessageToBot and getChatMessageThreadInfo are defined in zoom_web_chromedriver_page.js.
+      window.ws?.sendJson({
+        type: 'ChatMessage',
+        message_uuid: item.msgId,
+        participant_uuid: String(item.senderId),
+        timestamp: Math.floor((Number.isNaN(sentAtMs) ? Date.now() : sentAtMs) / 1000),
+        text: item.content.text,
+        to_bot: isChatMessageToBot(item),
+        additional_data: getChatMessageThreadInfo(item.msgId),
+      });
+    }
+}
+
+const meetingChatListWatcher = new MeetingChatListWatcher();
+window.meetingChatListWatcher = meetingChatListWatcher;
+
 function onReduxStoreFound() {
     const store = window.__reduxStore;
     if (!store) return;
@@ -269,6 +387,7 @@ function onReduxStoreFound() {
     store.subscribe(() => {
       const next = store.getState();
       window.liveTranscriptListWatcher.processLiveTranscriptChange(next.newLiveTranscription?.newLTMessage || {});
+      window.meetingChatListWatcher.processMeetingChatChange(next.newChat?.meetingChat);
     });
   }
   

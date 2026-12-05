@@ -1,8 +1,7 @@
-import os
 import threading
 from unittest.mock import MagicMock, patch
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from bots.bot_controller.webpage_streamer_manager import WebpageStreamerManager
 
@@ -60,23 +59,23 @@ class TestWebpageStreamerManagerStreamingServiceHostname(TestCase):
             webpage_streamer_service_hostname="k8s-service-hostname",
         )
 
-    @patch.dict(os.environ, {"LAUNCH_BOT_METHOD": "kubernetes"})
+    @override_settings(LAUNCH_BOT_METHOD="kubernetes")
     def test_returns_service_hostname_in_kubernetes(self):
         """Test that streaming_service_hostname returns the service hostname in k8s."""
         manager = self._create_manager()
         result = manager.streaming_service_hostname()
         self.assertEqual(result, "k8s-service-hostname")
 
-    @patch.dict(os.environ, {"LAUNCH_BOT_METHOD": "docker"})
+    @override_settings(LAUNCH_BOT_METHOD="docker")
     def test_returns_local_hostname_in_docker(self):
         """Test that streaming_service_hostname returns local hostname in docker."""
         manager = self._create_manager()
         result = manager.streaming_service_hostname()
         self.assertEqual(result, "attendee-webpage-streamer-local")
 
-    @patch.dict(os.environ, {}, clear=True)
-    def test_returns_local_hostname_when_no_env_var(self):
-        """Test that streaming_service_hostname returns local hostname when env var not set."""
+    @override_settings(LAUNCH_BOT_METHOD="celery")
+    def test_returns_local_hostname_in_celery(self):
+        """Test that streaming_service_hostname returns local hostname with the default celery launch method."""
         manager = self._create_manager()
         result = manager.streaming_service_hostname()
         self.assertEqual(result, "attendee-webpage-streamer-local")

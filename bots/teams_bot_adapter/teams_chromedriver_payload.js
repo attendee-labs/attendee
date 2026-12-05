@@ -2106,7 +2106,12 @@ function syncVirtualStreamsFromParticipant(participant) {
 }
 
 function extractCallIdFromEventDataObject(eventDataObject) {
-    return eventDataObject?.headers?.["X-Microsoft-Skype-Chain-ID"];
+    const headers = eventDataObject?.headers;
+    if (!headers) {
+        return undefined;
+    }
+    const headerKey = Object.keys(headers).find(key => key.toLowerCase() === 'x-microsoft-skype-chain-id');
+    return headerKey ? headers[headerKey] : undefined;
 }
 
 function handleRosterUpdate(eventDataObject) {
@@ -2132,6 +2137,7 @@ function handleRosterUpdate(eventDataObject) {
 
 const subCodeValueForDeniedRequestToJoin = 5854;
 const subCodeForAnonymousJoinDisabledForTenantByPolicy = 5723;
+const subCodeForAnonymousJoinDisabledForMeetingUseEmailOTP = 5761;
 const subCodeForRemovedFromConversationByAnotherParticipant = 5000;
 const subCodeForRemovedFromConversationByAnotherParticipantAlternate = 5300;
 const subCodeForNoNonHiddenParticipantsInTheIncomingRoster = 5020;
@@ -2214,6 +2220,17 @@ function handleConversationEnd(eventDataObject) {
         window.ws?.sendJson({
             type: 'MeetingStatusChange',
             change: 'anonymous_join_disabled_for_tenant_by_policy',
+            meetingId: meetingId
+        });
+        return;
+    }
+
+    if (subCode === subCodeForAnonymousJoinDisabledForMeetingUseEmailOTP)
+    {
+        // For now this won't do anything, but good to have it in our logs. In the future, this should probably be the source of truth for these things, instead of the UI inspection.
+        window.ws?.sendJson({
+            type: 'MeetingStatusChange',
+            change: 'anonymous_join_disabled_for_meeting_use_email_otp',
             meetingId: meetingId
         });
         return;
@@ -2523,6 +2540,8 @@ const processClosedCaptionData = (item) => {
         });
         dominantSpeakerManager.upsertSpeechInterval(captionId, startMs, startMs + durationMs, item.userId);
     }
+
+    window.captionActivityReporter?.captionReceived(item.userId);
 
     // If we don't need the captions, we can leave.
     if (!window.initialData.collectCaptions)
@@ -3358,12 +3377,19 @@ new RTCInterceptor({
                     }
 
                     if (report.type === "inbound-rtp" && report.kind === "audio") {
+                        const codec = stats.get(report.codecId);
                         inboundAudio.push({
                             ssrc: report.ssrc,
                             bytesReceived: report.bytesReceived,
                             packetsReceived: report.packetsReceived,
                             packetsLost: report.packetsLost,
                             jitter: report.jitter,
+                            // Teams' proprietary codecs show up as audio/L16:
+                            // 109 = SATIN, 113 = MUCHv2, 96 = MUCHv3.
+                            codec: codec?.mimeType,
+                            payloadType: codec?.payloadType,
+                            totalSamplesReceived: report.totalSamplesReceived,
+                            totalAudioEnergy: report.totalAudioEnergy,
                         });
                     }
 
@@ -3689,6 +3715,110 @@ window.botOutputManager = botOutputManager;
             };
         }
         return _bind.apply(this, [thisArg, ...args]);
+    };
+})();
+
+// Sends chat messages through the Teams Apollo client instead of typing into the chat input.
+(function () {
+    let cachedApolloClient = null;
+
+    const isApolloClient = (c) => c && typeof c.mutate === "function" && c.cache && c.link;
+    const clientFromProps = (p) => (isApolloClient(p?.client) ? p.client : isApolloClient(p?.value?.client) ? p.value.client : null);
+    const getFiber = (el) => {
+        const key = el && Object.keys(el).find((k) => k.startsWith("__reactFiber$"));
+        return key ? el[key] : null;
+    };
+
+    function nearestApolloClient(el) {
+        for (let f = getFiber(el); f; f = f.return) {
+            const client = clientFromProps(f.memoizedProps);
+            if (client) return client;
+        }
+        return null;
+    }
+
+    // Walk up the React fiber tree to find <ApolloProvider client=...>.
+    // Signed-in meetings have more than one client, so prefer the one the chat panel itself uses.
+    function findApolloClient() {
+        const chatInputClient = nearestApolloClient(document.querySelector('[aria-label="Type a message"], [placeholder="Type a message"]'));
+        if (chatInputClient) {
+            cachedApolloClient = chatInputClient;
+            return cachedApolloClient;
+        }
+        if (isApolloClient(cachedApolloClient)) return cachedApolloClient;
+        for (const el of document.querySelectorAll("body *")) {
+            const client = nearestApolloClient(el);
+            if (client) {
+                cachedApolloClient = client;
+                return cachedApolloClient;
+            }
+        }
+        return null;
+    }
+
+    // Equivalent to:
+    //   mutation sendMessage($convId:ID!,$message:SendMessageInput!,$action:SendMessageAction!)
+    //     { sendMessage(convId:$convId,message:$message,action:$action) { id } }
+    // Built by hand so we don't need the bundle's gql() function.
+    const name = (value) => ({ kind: "Name", value });
+    const variable = (n) => ({ kind: "Variable", name: name(n) });
+    const SEND_MESSAGE = {
+        kind: "Document",
+        definitions: [{
+            kind: "OperationDefinition",
+            operation: "mutation",
+            name: name("sendMessage"),
+            directives: [],
+            variableDefinitions: [["convId", "ID"], ["message", "SendMessageInput"], ["action", "SendMessageAction"]].map(
+                ([n, t]) => ({
+                    kind: "VariableDefinition",
+                    variable: variable(n),
+                    type: { kind: "NonNullType", type: { kind: "NamedType", name: name(t) } },
+                    directives: [],
+                })
+            ),
+            selectionSet: {
+                kind: "SelectionSet",
+                selections: [{
+                    kind: "Field",
+                    name: name("sendMessage"),
+                    arguments: ["convId", "message", "action"].map((n) => ({ kind: "Argument", name: name(n), value: variable(n) })),
+                    directives: [],
+                    selectionSet: {
+                        kind: "SelectionSet",
+                        selections: [{ kind: "Field", name: name("id"), arguments: [], directives: [] }],
+                    },
+                }],
+            },
+        }],
+    };
+
+    // Teams' clientMessageId is a 19-digit random numeric string; keep it in [1e18, 9e18) so it always fits in a signed int64.
+    const generateClientMessageId = () =>
+        String(crypto.getRandomValues(new BigUint64Array(1))[0] % 8000000000000000000n + 1000000000000000000n);
+
+    // html=true sends messageType "RichText/Html" (content should be HTML, e.g. "<p>hi</p>").
+    // convId defaults to the meeting chat thread, e.g. "19:meeting_XXXX@thread.v2".
+    window.sendTeamsChatMessage = async function (content, { html = false, convId, replyChainId } = {}) {
+        const resolvedConvId = convId ?? window.callManager?.getThreadId();
+        if (!resolvedConvId) throw new Error("Meeting chat thread id not found");
+
+        const client = findApolloClient();
+        if (!client) throw new Error("Apollo client not found");
+
+        return client.mutate({
+            mutation: SEND_MESSAGE,
+            variables: {
+                convId: resolvedConvId,
+                action: "Create",
+                message: {
+                    content,
+                    messageType: html ? "RichText/Html" : "Text",
+                    clientMessageId: generateClientMessageId(),
+                    ...(replyChainId ? { replyChainId } : {}),
+                },
+            },
+        });
     };
 })();
 
@@ -4404,6 +4534,11 @@ class CallStatePoller {
             callId: window.callManager.getCallId() ?? null
         });
         this.previousCallState = callState;
+
+        // 3 = Connected.
+        if (callState === 3) {
+            window.customAudioCodecConfigOverride.reportAtCallConnected();
+        }
     }
 }
 
@@ -4720,3 +4855,135 @@ if (window.teamsInitialData?.shouldLogNetworkRequests) {
 
     window.startInterceptingFetchAndXhrRequests({ maxResponseChars: 500 });
   }
+
+// Keeps Teams from using its proprietary SATIN / MUCH audio codecs, so meeting audio arrives as Opus.
+// With SATIN, the inbound mainAudio track decodes to silence and Teams plays the speech through its own
+// decoder stream instead, so the bot captures no audio. Teams reads whether to use these codecs
+// (audioWasmCodec.enable) from the calling config it fetches, so we turn them off in that response.
+//
+// This has to wrap window.fetch while the payload runs at document start, before Teams' code keeps a reference to it.
+// It is installed after the network request logger, so that logger still records the config exactly as the server sent it.
+// The join shield bypass wraps window.fetch later and passes through to this wrapper.
+class CustomAudioCodecConfigOverride {
+    constructor() {
+        this.configRequestsSeen = 0;
+        this.disabledCustomAudioCodecs = [];
+        this.rewriteErrors = [];
+        this.reportedAtCallConnected = false;
+    }
+
+    static isCallingConfigRequest(input) {
+        try {
+            const rawUrl = input instanceof Request ? input.url : String(input);
+            return new URL(rawUrl, window.location.href).pathname.startsWith('/config/v1/Skype/');
+        } catch (_) {
+            return false;
+        }
+    }
+
+    // Turns off every audioWasmCodec in the config. Teams picks a variant per call type
+    // (useInsertableStreams, useInsertableStreamsMultiparty, ...), so search the whole config.
+    static disableCustomAudioCodecs(value, path, disabled) {
+        if (!value || typeof value !== 'object')
+            return disabled;
+        for (const [key, child] of Object.entries(value)) {
+            const childPath = path ? `${path}.${key}` : key;
+            if (key === 'audioWasmCodec' && child?.enable) {
+                disabled.push({ path: childPath, codec: child.codec ?? null });
+                child.enable = false;
+            } else {
+                CustomAudioCodecConfigOverride.disableCustomAudioCodecs(child, childPath, disabled);
+            }
+        }
+        return disabled;
+    }
+
+    static report(event, details = {}) {
+        try { window.ws?.sendJson({ type: 'TeamsCustomAudioCodecOverride', event, ...details }); } catch (_) {}
+    }
+
+    // Never fails the page's request: if anything goes wrong, Teams gets the original response.
+    async rewriteResponse(response) {
+        // Only a 200 has a body to rewrite.
+        if (response.status !== 200)
+            return response;
+        this.configRequestsSeen++;
+        try {
+            const config = await response.clone().json();
+            const disabled = CustomAudioCodecConfigOverride.disableCustomAudioCodecs(config, '', []);
+            if (disabled.length === 0)
+                return response;
+            this.disabledCustomAudioCodecs.push(...disabled);
+
+            const rewritten = new Response(JSON.stringify(config), {
+                status: response.status,
+                statusText: response.statusText,
+                headers: response.headers,
+            });
+            Object.defineProperty(rewritten, 'url', { value: response.url });
+            return rewritten;
+        } catch (error) {
+            this.rewriteErrors.push(error?.message ?? String(error));
+            return response;
+        }
+    }
+
+    install() {
+        if (window.__attendeeCustomAudioCodecConfigOverrideInstalled)
+            return;
+        window.__attendeeCustomAudioCodecConfigOverrideInstalled = true;
+
+        const override = this;
+        const previousFetch = window.fetch;
+        window.fetch = function customAudioCodecConfigOverrideFetch(input) {
+            const fetchPromise = previousFetch.apply(this, arguments);
+            if (!CustomAudioCodecConfigOverride.isCallingConfigRequest(input))
+                return fetchPromise;
+            return fetchPromise.then(response => override.rewriteResponse(response));
+        };
+    }
+
+    // The config loads before the websocket to the bot is open, so report what happened once the call connects.
+    reportAtCallConnected() {
+        if (this.reportedAtCallConnected)
+            return;
+        this.reportedAtCallConnected = true;
+
+        let event;
+        if (this.configRequestsSeen === 0) {
+            // If Teams moves or renames the config request, SATIN can come back.
+            event = 'ConfigNotIntercepted';
+        } else if (this.disabledCustomAudioCodecs.length > 0) {
+            // Teams' config had turned a custom codec on for this join, so the override was needed.
+            event = 'DisabledInConfig';
+        } else if (this.rewriteErrors.length > 0) {
+            event = 'ConfigRewriteError';
+        } else {
+            event = 'NoCustomCodecInConfig';
+        }
+        CustomAudioCodecConfigOverride.report(event, {
+            configRequestsSeen: this.configRequestsSeen,
+            disabledCustomAudioCodecs: this.disabledCustomAudioCodecs,
+            rewriteErrors: this.rewriteErrors.slice(0, 5),
+        });
+
+        // Teams initializes the codec asynchronously, so check a little later that it really stayed off.
+        setTimeout(() => {
+            try {
+                const audioCodecManager = window.callManager?.activeCall?.mediaSession?.mediaSession?.getCurrentSession?.()?.audioCodecManager;
+                if (!audioCodecManager) {
+                    CustomAudioCodecConfigOverride.report('CodecManagerNotFound');
+                } else if (audioCodecManager.isEnabled) {
+                    CustomAudioCodecConfigOverride.report('NotBlocked', { configuredCodec: audioCodecManager.codecConfig?.codec ?? null });
+                } else {
+                    CustomAudioCodecConfigOverride.report('CodecOffAfterConnect');
+                }
+            } catch (error) {
+                CustomAudioCodecConfigOverride.report('ReportError', { error: error?.message ?? String(error) });
+            }
+        }, 10000);
+    }
+}
+
+window.customAudioCodecConfigOverride = new CustomAudioCodecConfigOverride();
+window.customAudioCodecConfigOverride.install();

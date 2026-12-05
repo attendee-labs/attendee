@@ -2,6 +2,7 @@ import logging
 import os
 import time
 
+from django.conf import settings
 from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.by import By
@@ -53,6 +54,13 @@ class ZoomWebUIMethods:
             logger.info(f"webinar_user_email {self.webinar_user_email} provided, joining as a webinar participant.")
             self.attempt_to_join_webinar()
             return
+
+        # Show the bot's image as soon as it is admitted, instead of after the caption setup below,
+        # which can take several seconds of UI waits.
+        if settings.ENABLE_IMMEDIATE_WEB_BOT_IMAGE_DISPLAY:
+            self.wait_for_camera_button_to_be_enabled()
+            self.ready_to_show_bot_image()
+            self.wait_for_camera_to_be_turned_on()
 
         # Then find a button with the arial-label "More meeting control " and click it
         logger.info("Waiting for more meeting control button")
@@ -112,7 +120,8 @@ class ZoomWebUIMethods:
         if self.disable_incoming_video:
             self.disable_incoming_video_in_ui()
 
-        self.ready_to_show_bot_image()
+        if not settings.ENABLE_IMMEDIATE_WEB_BOT_IMAGE_DISPLAY:
+            self.ready_to_show_bot_image()
 
     def attempt_to_join_webinar(self):
         # Webinar attendees are promoted to panelist before they can enable captions.
@@ -143,6 +152,30 @@ class ZoomWebUIMethods:
         self.set_zoom_webinar_closed_captions_language()
 
         self.ready_to_show_bot_image()
+
+    def wait_for_camera_button_to_be_enabled(self):
+        # Right after admission, Zoom shows the camera button but keeps it disabled until video is ready, and ignores clicks on it until then
+        selector = ", ".join(f"{tag}[aria-label='{label}']:not([aria-disabled='true'])" for tag in ("button", "div") for label in ("start my video", "stop my video"))
+        try:
+            WebDriverWait(self.driver, 3, poll_frequency=0.1).until(EC.presence_of_element_located((By.CSS_SELECTOR, selector)))
+        except TimeoutException:
+            logger.info("Camera button was not enabled within 3 seconds, continuing")
+
+    def wait_for_camera_to_be_turned_on(self):
+        # Turning the camera on re-renders Zoom's toolbar, which breaks the caption setup clicks if it happens in the middle of them.
+        # turnOnCamera is triggered asynchronously by the bot controller after ready_to_show_bot_image, and only if the bot has an image to show.
+        try:
+            WebDriverWait(self.driver, 2).until(lambda driver: driver.execute_script("return window.attendeeTurnOnCameraWasCalled === true"))
+        except TimeoutException:
+            logger.info("turnOnCamera was not called, not waiting for camera to be turned on")
+            return
+
+        selector = ", ".join(f"{tag}[aria-label='stop my video']:not([aria-disabled='true'])" for tag in ("button", "div"))
+        try:
+            WebDriverWait(self.driver, 3).until(EC.presence_of_element_located((By.CSS_SELECTOR, selector)))
+            logger.info("Camera is on, continuing with the meeting UI setup")
+        except TimeoutException:
+            logger.info("Camera was not turned on within 3 seconds, continuing")
 
     def is_webinar_attendee(self):
         try:

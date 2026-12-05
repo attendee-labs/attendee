@@ -219,10 +219,13 @@ function startMeeting(signature) {
         if (data.level == 13)
         {
             userEnteredMeeting = true;
-            window.ws.sendJson({
-                type: 'ChatStatusChange',
-                change: 'ready_to_send'
-            });
+            // Avoids race condition where it's not actually ready to send yet
+            setTimeout(() => {
+                window.ws.sendJson({
+                    type: 'ChatStatusChange',
+                    change: 'ready_to_send'
+                });
+            }, 500);
         }
     });
 
@@ -287,12 +290,20 @@ function startMeeting(signature) {
         console.log('onReceiveChatMsg', chatMessage);
 
         try {
+            // Record the message so MeetingChatListWatcher (zoom_web_redux_interceptor.js) doesn't also send it from
+            // the store. False when the store already sent it, which only happens if this callback fires more than
+            // the watcher's SEND_DELAY_MS after the store update.
+            if (window.meetingChatListWatcher && !window.meetingChatListWatcher.markSentByCallback(chatMessage.content.messageId))
+                return;
+
             window.ws.sendJson({
                 type: 'ChatMessage',
                 message_uuid: chatMessage.content.messageId,
                 participant_uuid: chatMessage.senderId.toString(),
                 timestamp: Math.floor(parseInt(chatMessage.content.t) / 1000),
                 text: chatMessage.content.text,
+                to_bot: isChatMessageToBot(chatMessage),
+                additional_data: getChatMessageThreadInfo(chatMessage.content.messageId),
             });
         }
         catch (error) {
@@ -400,6 +411,57 @@ function startMeeting(signature) {
     });
 }
 
+let chatMessageThreadInfoLookupFailureCount = 0;
+
+// The SDK's onReceiveChatMsg payload doesn't include thread info, but the chat item in redux does.
+// The SDK writes the chat item to redux before firing onReceiveChatMsg, so we can look it up synchronously.
+function getChatMessageThreadInfo(messageId) {
+    try {
+        const meetingChat = window.__reduxStore?.getState()?.newChat?.meetingChat;
+        const chatItem = Array.isArray(meetingChat) && messageId ? meetingChat.find((item) => item.msgId === messageId) : null;
+        if (!chatItem) {
+            chatMessageThreadInfoLookupFailureCount++;
+            if (chatMessageThreadInfoLookupFailureCount % 50 === 1) {
+                window.ws?.sendJson({
+                    type: 'ChatMessageThreadInfoLookupFailed',
+                    reduxStoreFound: !!window.__reduxStore,
+                    failureCount: chatMessageThreadInfoLookupFailureCount,
+                });
+            }
+            return {};
+        }
+
+        // Match the native SDK: is_thread means a top-level message (one that can be replied to), is_comment means a reply,
+        // and thread_id is the id of the thread's top-level message, so a top-level message's thread_id is its own id.
+        // Note that redux's isThread means the opposite of the native SDK's IsThread: it's true for replies.
+        if (!chatItem.isThread || !chatItem.mainMsgId)
+            return { is_thread: true, is_comment: false, thread_id: chatItem.msgId };
+
+        // mainMsgId is the parent's xmppMsgId (or msgId as a fallback). Map it back to the parent's msgId,
+        // since that's what we record as the parent's message_uuid.
+        const parentItem = meetingChat.find((item) => item.xmppMsgId === chatItem.mainMsgId || item.msgId === chatItem.mainMsgId);
+        return { is_thread: false, is_comment: true, thread_id: parentItem?.msgId || chatItem.mainMsgId };
+    } catch (error) {
+        window.ws?.sendJson({
+            type: 'ChatMessageThreadInfoLookupError',
+            error: error.message,
+        });
+        return {};
+    }
+}
+
+// The onReceiveChatMsg payload's receiverId is the receiving user's id for a private message, and a built-in id
+// (0 is everyone, 1 is all panelists, 4 and 6 are the waiting room) otherwise. Zoom only delivers a private message
+// to its sender and receiver, so a message is to the bot exactly when its receiver is the bot.
+function isChatMessageToBot(chatMessage) {
+    try {
+        const botUserId = window.__reduxStore?.getState()?.meeting?.currentUser?.userId;
+        return botUserId !== undefined && botUserId !== null && String(chatMessage.receiverId) === String(botUserId);
+    } catch (error) {
+        return false;
+    }
+}
+
 function isGenericJoinError(code) {
     return code == 1 && !userEnteredMeeting;
 }
@@ -435,15 +497,249 @@ function leaveMeeting() {
     ZoomMtg.leaveMeeting({});
 }
 
-function sendChatMessage(text, to_user_uuid ) {
+// ZoomMtg.sendChat can't reply in a thread, but the SDK's internal chat send thunk (the one the reply box in the UI uses)
+// takes a replyTo argument. We get at it through webpack's module registry and dispatch it on the redux store.
+let zoomWebpackRequire = null;
+let zoomChatSendThunkCreator = null;
+
+function getZoomWebpackRequire() {
+    if (zoomWebpackRequire)
+        return zoomWebpackRequire;
+    const chunkGlobal = window.webpackChunk_zoom_webclientjs;
+    if (!chunkGlobal)
+        return null;
+    // Pushing a chunk with an unknown id makes the webpack runtime call our callback with __webpack_require__
+    chunkGlobal.push([['attendee_webpack_require_probe'], {}, (require) => { zoomWebpackRequire = require; }]);
+    return zoomWebpackRequire;
+}
+
+function isZoomChatSendThunkCreator(fn) {
+    if (typeof fn !== 'function' || fn.length !== 3)
+        return false;
+    const source = fn.toString();
+    return source.includes('replyTo') && source.includes('WS_CONF_CHAT_REQ');
+}
+
+// Finds an export of one of the Zoom web client's webpack modules. Tries the module id and export name from the SDK version
+// we currently pin first, then searches every module whose factory source contains all of factorySourceMarkers, so this
+// keeps working if module ids / export names change in an SDK upgrade.
+function findZoomModuleExport(pinnedModuleId, pinnedExportName, factorySourceMarkers, isMatch) {
+    const require = getZoomWebpackRequire();
+    if (!require?.m)
+        return null;
+
+    try {
+        if (require.m[pinnedModuleId] && isMatch(require(pinnedModuleId)?.[pinnedExportName]))
+            return require(pinnedModuleId)[pinnedExportName];
+    } catch (error) {}
+
+    for (const moduleId of Object.keys(require.m)) {
+        const factorySource = require.m[moduleId].toString();
+        if (!factorySourceMarkers.every((marker) => factorySource.includes(marker)))
+            continue;
+        try {
+            const moduleExports = require(moduleId);
+            for (const exportName of Object.keys(moduleExports)) {
+                if (isMatch(moduleExports[exportName]))
+                    return moduleExports[exportName];
+            }
+        } catch (error) {}
+    }
+    return null;
+}
+
+function getZoomChatSendThunkCreator() {
+    // Pinned SDK version: module 17984, export dX
+    if (!zoomChatSendThunkCreator)
+        zoomChatSendThunkCreator = findZoomModuleExport(17984, 'dX', ['replyTo', 'WS_CONF_CHAT_REQ'], isZoomChatSendThunkCreator);
+    return zoomChatSendThunkCreator;
+}
+
+// Built-in chat receivers (see ZoomMtg.sendChat). Zoom doesn't support thread replies to waiting room chats.
+const ZOOM_CHAT_RECEIVER_WAITING_ROOM_USERS = 4;
+const ZOOM_CHAT_RECEIVER_WAITING_ROOM_TO_HOSTS = 6;
+
+// Zoom's mention type for a single user (the composer's mentionType; 2 is @all, 3 a channel).
+const ZOOM_CHAT_MENTION_TYPE_USER = 1;
+
+// A mention in a chat message request: @{participant uuid}. For the Zoom web bot a participant's uuid is their Zoom userId.
+const CHAT_MENTION_PATTERN = /@\{([^{}\s"']+)\}/g;
+
+// The XMPP domain Zoom chat addresses users on. The web client builds a user's chat id as
+// `${strConfUserID}@${xmppConfig.wcXMPPPingServer}`; that config isn't in redux. The meeting's chat
+// channel is there, on the conference subdomain of that domain (web_sch_...@conference.xmpp.zoom.us),
+// so it's available before anyone has chatted. Any chat message's sender address is a fallback.
+function getZoomChatXmppDomain(state) {
+    const domainOf = (jid) => (typeof jid === 'string' && jid.includes('@')) ? jid.split('@')[1].split('/')[0] : null;
+    const channelDomain = domainOf(state?.meeting?.meetingOptions?.channelId);
+    if (channelDomain)
+        return channelDomain.replace(/^conference\./, '');
+    const message = (state?.newChat?.meetingChat || []).find((item) => domainOf(item.ownerRes));
+    return message ? domainOf(message.ownerRes) : null;
+}
+
+// Replaces each @{userId} in the text with @DisplayName and builds the mention items Zoom's chat send
+// thunk takes (jid, start/end positions, type) for them. The user is looked up in
+// window.userManager.allUsersMap, which carries deviceUserId (the strConfUserID) and displayName.
+// A mention that can't be made is sent as plain text: @DisplayName when the participant is known, and
+// left as written when not. Each such mention adds to errors; the others are still sent as mentions.
+// Returns { text, items, errors }.
+function parseMentionsFromText(text) {
+    const matches = Array.from(text.matchAll(CHAT_MENTION_PATTERN));
+    if (!matches.length)
+        return { text, items: [], errors: [] };
+
+    const errors = [];
+    const domain = getZoomChatXmppDomain(window.__reduxStore?.getState());
+    if (!domain)
+        errors.push('Zoom chat XMPP domain not found');
+
+    let processedText = '';
+    let lastIndex = 0;
+    const items = [];
+
+    for (const match of matches) {
+        processedText += text.slice(lastIndex, match.index);
+        lastIndex = match.index + match[0].length;
+
+        const userId = match[1];
+        const user = window.userManager?.allUsersMap?.get(userId);
+        if (!user?.displayName) {
+            errors.push(`No participant found for ${userId}`);
+            processedText += match[0];
+            continue;
+        }
+
+        const mentionStart = processedText.length;
+        processedText += `@${user.displayName}`;
+
+        if (!domain)
+            continue;
+        if (!user.deviceUserId) {
+            errors.push(`No conf user id found for participant ${userId}`);
+            continue;
+        }
+        items.push({
+            jid: `${user.deviceUserId}@${domain}`,
+            start: mentionStart,
+            // The composer's convention: end is the index of the name's last character
+            end: mentionStart + user.displayName.length,
+            type: ZOOM_CHAT_MENTION_TYPE_USER,
+        });
+    }
+    processedText += text.slice(lastIndex);
+
+    return { text: processedText, items, errors };
+}
+
+// Sends through the SDK's internal chat send thunk, which takes rich text: the text with its mentions
+// and styling. It sends the message and then the mention event that notifies each mentioned user.
+function sendChatMessageWithMentions(text, receiverId, mentionItems, replyInfo) {
+    const store = window.__reduxStore;
+    if (!store)
+        return 'Redux store not found';
+    const createSendThunk = getZoomChatSendThunkCreator();
+    if (!createSendThunk)
+        return 'Zoom chat send function not found';
+    store.dispatch(createSendThunk({ text: text.trimEnd(), styleItems: [], mention: mentionItems }, receiverId, replyInfo));
+    return null;
+}
+
+function sendThreadedChatMessage(text, threadId, mentionItems) {
+    const store = window.__reduxStore;
+    if (!store)
+        return 'Redux store not found';
+    const meetingChat = store.getState()?.newChat?.meetingChat;
+    if (!Array.isArray(meetingChat))
+        return 'Chat list not found in redux';
+
+    let parentItem = meetingChat.find((item) => item.msgId === threadId || item.xmppMsgId === threadId);
+    // If we were given a reply's id, reply in the thread it belongs to
+    if (parentItem?.isThread && parentItem.mainMsgId)
+        parentItem = meetingChat.find((item) => item.xmppMsgId === parentItem.mainMsgId || item.msgId === parentItem.mainMsgId);
+    if (!parentItem)
+        return 'Thread parent message not found';
+
+    // Mirrors how the Zoom UI picks the receiver for a reply: same audience as the parent message
+    if (parentItem.isSilentModeUser || parentItem.receiverId === ZOOM_CHAT_RECEIVER_WAITING_ROOM_USERS || parentItem.receiverId === ZOOM_CHAT_RECEIVER_WAITING_ROOM_TO_HOSTS)
+        return 'Thread replies are not supported for waiting room chats';
+    let receiverId = parentItem.receiverId;
+    if (parentItem.isShowPrivately && !parentItem.isMyMessage)
+        receiverId = parentItem.senderId;
+    if (receiverId === undefined || receiverId === null)
+        return 'Could not determine receiver for thread reply';
+
+    const createSendThunk = getZoomChatSendThunkCreator();
+    if (!createSendThunk)
+        return 'Zoom chat send function not found';
+
+    const replyInfo = {
+        mainMsgId: parentItem.xmppMsgId || parentItem.msgId,
+        mainMsgTime: parentItem.t,
+        owner: parentItem.ownerRes,
+    };
+    if (mentionItems?.length)
+        return sendChatMessageWithMentions(text, receiverId, mentionItems, replyInfo);
+    store.dispatch(createSendThunk(text.trimEnd(), receiverId, replyInfo));
+    return null;
+}
+
+function sendChatMessage(text, to_user_uuid, thread_id) {
+    let sendText = text;
+    let mentionItems = [];
+
+    try {
+        const parsed = parseMentionsFromText(text);
+        sendText = parsed.text;
+        mentionItems = parsed.items;
+        if (parsed.errors.length)
+            window.ws.sendJson({ type: 'sendChatMessageMentionsError', error: parsed.errors.join('; ') });
+    } catch (e) {
+        window.ws.sendJson({ type: 'sendChatMessageMentionsError', error: e.message });
+    }
+
+    if (thread_id) {
+        let error;
+        try {
+            error = sendThreadedChatMessage(sendText, thread_id, mentionItems);
+        } catch (e) {
+            error = e.message;
+        }
+        if (!error)
+            return;
+        // Don't drop the message, send it without a thread instead
+        window.ws.sendJson({
+            type: 'sendThreadedChatMessageError',
+            error: error,
+            thread_id: thread_id,
+        });
+    }
+
+    // ZoomMtg.sendChat takes plain text only, so a message with mentions goes through the chat send thunk
+    if (mentionItems.length) {
+        let error;
+        try {
+            error = sendChatMessageWithMentions(sendText, to_user_uuid ? parseInt(to_user_uuid, 10) : 0, mentionItems, undefined);
+        } catch (e) {
+            error = e.message;
+        }
+        if (!error)
+            return;
+        window.ws.sendJson({ type: 'sendChatMessageMentionsError', error: error });
+    }
+
     ZoomMtg.sendChat({
-        message: text,
+        message: sendText,
         userId: to_user_uuid ? parseInt(to_user_uuid, 10) : 0,
         success: (success) => {
             console.log('sendChatMessage success', success);
         },
         error: (error) => {
             console.log('sendChatMessage error', error);
+            window.ws.sendJson({
+                type: 'sendChatMessageError',
+                error: JSON.stringify(error)
+            });
         }
     });
 }
@@ -506,6 +802,113 @@ function closeRequestPermissionModal() {
 }
 
 window.sendChatMessage = sendChatMessage;
+
+// ZoomMtg has no API for chat reactions. The reaction picker in the Zoom UI dispatches the SDK's internal "send vote emoji" thunk,
+// sendVoteEmoji(emoji, msgId, addToRecentEmojis), which sends the reaction as a WS_CONF_CHAT_REQ with an encoded emoji xmpp payload.
+// The thunk toggles: it removes the reaction if the current user already reacted with that emoji, otherwise it adds it.
+let zoomSendVoteEmojiThunkCreator = null;
+let zoomMeetingConfig = null;
+
+function isZoomSendVoteEmojiThunkCreator(fn) {
+    if (typeof fn !== 'function' || fn.length !== 3)
+        return false;
+    const source = fn.toString();
+    return source.includes('voteMap') && source.includes('encodedEmoji') && source.includes('WS_CONF_CHAT_REQ');
+}
+
+function getZoomSendVoteEmojiThunkCreator() {
+    // Pinned SDK version: module 90978, export D
+    if (!zoomSendVoteEmojiThunkCreator)
+        zoomSendVoteEmojiThunkCreator = findZoomModuleExport(90978, 'D', ['voteMap', 'encodedEmoji', 'WS_CONF_CHAT_REQ'], isZoomSendVoteEmojiThunkCreator);
+    return zoomSendVoteEmojiThunkCreator;
+}
+
+function getZoomMeetingOptions() {
+    // Pinned SDK version: module 67954, export Ay (the web client's MeetingConfig)
+    if (!zoomMeetingConfig)
+        zoomMeetingConfig = findZoomModuleExport(67954, 'Ay', ['isNewJoinFlow', 'MeetingConfig'], (config) => !!config && typeof config === 'object' && 'meetingOptions' in config);
+    return zoomMeetingConfig?.meetingOptions || window.MeetingConfig?.meetingOptions || null;
+}
+
+// When an account limits chat reactions, the Zoom UI only offers these (compared without skin tone or variation selector)
+const ZOOM_LIMITED_CHAT_REACTION_EMOJIS = ['\u{1F44F}', '\u{1F44D}', '\u{1F602}', '\u{1F62E}', '\u{2764}', '\u{1F389}'];
+
+function isZoomLimitedChatReactionEmoji(emoji) {
+    return ZOOM_LIMITED_CHAT_REACTION_EMOJIS.includes(emoji.replace(/[\u{FE0F}\u{1F3FB}-\u{1F3FF}]/gu, ''));
+}
+
+// The thunk keys voteMap by the emoji without zero width characters.
+function hasSelfReaction(chatItem, emoji) {
+    return !!chatItem.voteMap?.get?.(emoji.replace(/[\u200B-\u200D\uFEFF]/g, ''))?.selfSent;
+}
+
+function sendChatMessageReactionOrGetError(messageId, emoji, action, fallbackEmoji) {
+    const store = window.__reduxStore;
+    if (!store)
+        return 'Redux store not found';
+    const meetingChat = store.getState()?.newChat?.meetingChat;
+    if (!Array.isArray(meetingChat))
+        return 'Chat list not found in redux';
+
+    const chatItem = meetingChat.find((item) => item.msgId === messageId || item.xmppMsgId === messageId);
+    if (!chatItem)
+        return 'Chat message not found';
+
+    const meetingOptions = getZoomMeetingOptions();
+    if (meetingOptions?.isEnableMeetingChatReaction === false)
+        return 'Chat reactions are disabled in this meeting';
+    if (action === 'add' && meetingOptions?.newMeetingChatExperience?.emojiScopeSelectInMeetingChat && !isZoomLimitedChatReactionEmoji(emoji)) {
+        // The client's fallback for meetings that limit chat reactions, when it's one they allow
+        if (!fallbackEmoji || !isZoomLimitedChatReactionEmoji(fallbackEmoji))
+            return 'This meeting only allows these chat reactions: \u{1F44F} \u{1F44D} \u{1F602} \u{1F62E} \u{2764}\u{FE0F} \u{1F389}';
+        emoji = fallbackEmoji;
+    }
+    // Removing takes down whichever of the two the bot put up
+    if (action === 'remove' && fallbackEmoji && !hasSelfReaction(chatItem, emoji) && hasSelfReaction(chatItem, fallbackEmoji))
+        emoji = fallbackEmoji;
+
+    // The thunk toggles, so only dispatch it when it will do what was asked.
+    const alreadyReacted = hasSelfReaction(chatItem, emoji);
+    if ((action === 'add') === alreadyReacted)
+        return null;
+
+    const createSendVoteEmojiThunk = getZoomSendVoteEmojiThunkCreator();
+    if (!createSendVoteEmojiThunk)
+        return 'Zoom chat reaction function not found';
+
+    // The UI passes the emoji picker's emoji data; the thunk only needs content unless addToRecentEmojis is true
+    const result = store.dispatch(createSendVoteEmojiThunk({ content: emoji }, chatItem.xmppMsgId || chatItem.msgId, false));
+    // On success the thunk returns the promise for the send. Otherwise it returns nothing (message not found) or the
+    // action for the error toast it shows (no permission to chat with the message's audience, or a waiting room chat).
+    if (typeof result?.then !== 'function')
+        return 'Zoom did not send the reaction';
+    result.catch((error) => {
+        window.ws?.sendJson({
+            type: 'sendChatMessageReactionError',
+            error: error?.message || String(error),
+            message_id: messageId,
+        });
+    });
+    return null;
+}
+
+function sendChatMessageReaction(messageId, emoji, action, fallbackEmoji) {
+    let error;
+    try {
+        error = sendChatMessageReactionOrGetError(messageId, emoji, action, fallbackEmoji);
+    } catch (e) {
+        error = e.message;
+    }
+    if (!error)
+        return;
+    window.ws?.sendJson({
+        type: 'sendChatMessageReactionError',
+        error: error,
+        message_id: messageId,
+    });
+}
+
+window.sendChatMessageReaction = sendChatMessageReaction;
 
 function askForMediaCapturePermission() {
     madeInitialRequestForRecordingPermission = true;

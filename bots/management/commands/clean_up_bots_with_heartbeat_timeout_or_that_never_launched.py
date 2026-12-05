@@ -30,7 +30,7 @@ class Command(BaseCommand):
         return client.CoreV1Api()
 
     def retrieve_bot_infrastructure_information(self, bot) -> dict | None:
-        if os.getenv("LAUNCH_BOT_METHOD") == "kubernetes":
+        if settings.LAUNCH_BOT_METHOD == "kubernetes":
             try:
                 v1 = self.create_k8s_client()
                 return retrieve_bot_pod_information(v1, self.namespace, find_bot_pod_name(v1, self.namespace, bot))
@@ -62,9 +62,9 @@ class Command(BaseCommand):
             logger.error(f"Failed to create fatal error {event_sub_type} event for bot {bot.id}: {str(e)}")
 
         # There isn't really a safe way to terminate the bot if it's running as a celery task
-        if os.getenv("LAUNCH_BOT_METHOD") == "kubernetes":
+        if settings.LAUNCH_BOT_METHOD == "kubernetes":
             self._terminate_kubernetes_pod(bot)
-        elif os.getenv("LAUNCH_BOT_METHOD") == "docker-compose-multi-host":
+        elif settings.LAUNCH_BOT_METHOD == "docker-compose-multi-host":
             self._terminate_ephemeral_docker_container(bot)
 
     def _terminate_kubernetes_pod(self, bot):
