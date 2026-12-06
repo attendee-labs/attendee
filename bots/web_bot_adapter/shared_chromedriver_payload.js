@@ -486,6 +486,9 @@ class BotOutputManager {
     static AUDIO_FOLLOWER_WINDOW_SIZE = 2048;
     static AUDIO_FOLLOWER_AUDIBLE_RMS = 0.00316;
     static AUDIO_FOLLOWER_SILENCE_MS = 2000;
+    // How long a stopped stream keeps the mic on, waiting for it to restart at another destination.
+    // On Zoom web a switch out of screenshare took up to about 1.9 s, so 2 s was too tight.
+    static AUDIO_FOLLOWER_SWITCH_HOLD_MS = 4000;
 
     /**
      * @param {Object} callbacks
@@ -714,7 +717,7 @@ class BotOutputManager {
     startMicFollowingAudio(sourceNode) {
         this.stopMicFollowingAudio();
         // A stream moving to another destination (webcam to screenshare) stops and restarts its follower
-        // about a second apart, so a mic that was on stays on through the switch
+        // one to two seconds apart, so a mic that was on stays on through the switch
         const micOn = this.audioFollowerMicOffTimeout != null;
         clearTimeout(this.audioFollowerMicOffTimeout);
         this.audioFollowerMicOffTimeout = null;
@@ -752,7 +755,7 @@ class BotOutputManager {
             // Already disconnected
         }
 
-        // Turn the mic off after the usual quiet delay, unless a new follower takes it over first
+        // Turn the mic off after a hold long enough for a destination switch, unless a new follower takes it over first
         if (follower.micOn) {
             clearTimeout(this.audioFollowerMicOffTimeout);
             this.audioFollowerMicOffTimeout = setTimeout(() => {
@@ -760,7 +763,7 @@ class BotOutputManager {
                 if (!this.isPlayingAudioQueue) {
                     this.disableMic();
                 }
-            }, BotOutputManager.AUDIO_FOLLOWER_SILENCE_MS);
+            }, BotOutputManager.AUDIO_FOLLOWER_SWITCH_HOLD_MS);
         }
     }
 
