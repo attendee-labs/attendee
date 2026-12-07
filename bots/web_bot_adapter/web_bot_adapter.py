@@ -370,7 +370,12 @@ class WebBotAdapter(BotAdapter):
             else:
                 other_bots_in_meeting_names.append(participant["fullName"])
 
-        if len(all_participants_in_meeting_excluding_other_bots) == 1 and all_participants_in_meeting_excluding_other_bots[0]["isCurrentUser"]:
+        # A signed-in Google Meet bot loads the meeting once before signing in, which can
+        # leave a stale extra device of the bot itself (isCurrentUser=True) marked as in the meeting.
+        # Count every isCurrentUser device as "the bot" so the only-participant timeout still fires.
+        others_in_meeting = [p for p in all_participants_in_meeting_excluding_other_bots if not p["isCurrentUser"]]
+        bot_in_meeting = any(p["isCurrentUser"] for p in all_participants_in_meeting_excluding_other_bots)
+        if not others_in_meeting and bot_in_meeting:
             if self.only_one_participant_in_meeting_at is None:
                 self.only_one_participant_in_meeting_at = time.time()
                 logger.info(f"only_one_participant_in_meeting_at set to {self.only_one_participant_in_meeting_at}. Ignoring other bots in meeting: {other_bots_in_meeting_names}")
