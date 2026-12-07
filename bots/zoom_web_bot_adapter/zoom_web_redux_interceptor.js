@@ -373,11 +373,12 @@ const meetingChatListWatcher = new MeetingChatListWatcher();
 window.meetingChatListWatcher = meetingChatListWatcher;
 
 // Detects when someone else in the meeting (the host or a co-host, alone or with Mute All) mutes
-// the bot. It uses the rule the Zoom client itself uses to show "The host muted you": when the
-// server mutes a participant, it clears the lowest bit of their caps and sets it again, so the bit
-// turning on while the bot is muted means someone else muted it. Muting itself only changes
-// meeting.currentUser.muted. While muted by someone else, the bot doesn't unmute itself
-// (turnOnMic in zoom_web_chromedriver_payload.js checks mutedByOtherParticipant).
+// the bot. When the server mutes a participant, it clears the lowest bit of their caps and sets it
+// again about 100 ms later; the Zoom client shows "The host muted you" when the bit comes back on
+// while the participant is muted. Muting itself only changes meeting.currentUser.muted. The bit is
+// also off while the bot joins and comes on when it joins the audio muted, so it only counts when
+// the bit went from on to off while the bot was in the audio. While muted by someone else, the bot
+// doesn't unmute itself (turnOnMic in zoom_web_chromedriver_payload.js checks mutedByOtherParticipant).
 class BotMicrophoneWatcher {
     static MUTED_BY_OTHER_PARTICIPANT_CAPS_BIT = 1;
 
@@ -385,6 +386,8 @@ class BotMicrophoneWatcher {
       this.lastCurrentUser = null;
       // Whether the caps bit was set in the last state seen, or null before the first one
       this.capsBitSet = null;
+      // Whether the caps bit went from on to off while the bot was in the audio
+      this.capsBitClearedInAudio = false;
       this.mutedByOtherParticipant = false;
     }
 
@@ -396,9 +399,15 @@ class BotMicrophoneWatcher {
       const caps = currentUser.caps;
       this.capsBitSet = typeof caps === 'number' ? (caps & BotMicrophoneWatcher.MUTED_BY_OTHER_PARTICIPANT_CAPS_BIT) !== 0 : null;
 
-      if (currentUser.muted === true) {
+      if (capsBitWasSet === true && this.capsBitSet === false) {
+        this.capsBitClearedInAudio = !!currentUser.audio;
+      }
+
+      if (capsBitWasSet === false && this.capsBitSet === true) {
+        const capsBitWasClearedInAudio = this.capsBitClearedInAudio;
+        this.capsBitClearedInAudio = false;
         // Like the Zoom client, only count it when the bot is in the audio and isn't the host
-        if (currentUser.audio && !isHost && capsBitWasSet === false && this.capsBitSet === true && !this.mutedByOtherParticipant) {
+        if (capsBitWasClearedInAudio && currentUser.muted === true && currentUser.audio && !isHost && !this.mutedByOtherParticipant) {
           this.mutedByOtherParticipant = true;
           window.ws?.sendJson({
             type: 'BotMediaDeviceStateChangedByOtherParticipant',
@@ -406,8 +415,8 @@ class BotMicrophoneWatcher {
             other_participant_id: null,
             change_type: 'mute_microphone'
           });
+          return;
         }
-        return;
       }
 
       // The bot doesn't unmute itself while muted by someone else, so this unmute wasn't the bot's
