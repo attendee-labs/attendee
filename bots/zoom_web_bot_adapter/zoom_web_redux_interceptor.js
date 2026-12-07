@@ -381,6 +381,8 @@ window.meetingChatListWatcher = meetingChatListWatcher;
 // doesn't unmute itself (turnOnMic in zoom_web_chromedriver_payload.js checks mutedByOtherParticipant).
 class BotMicrophoneWatcher {
     static MUTED_BY_OTHER_PARTICIPANT_CAPS_BIT = 1;
+    static UNMUTE_DIALOG_BUTTON_ATTEMPTS = 20;
+    static UNMUTE_DIALOG_BUTTON_RETRY_MS = 100;
 
     constructor() {
       this.lastCurrentUser = null;
@@ -389,6 +391,7 @@ class BotMicrophoneWatcher {
       // Whether the caps bit went from on to off while the bot was in the audio
       this.capsBitClearedInAudio = false;
       this.mutedByOtherParticipant = false;
+      this.unmuteByHostDialogVisible = false;
     }
 
     processCurrentUserChange(currentUser, isHost) {
@@ -425,6 +428,40 @@ class BotMicrophoneWatcher {
         window.ws?.sendJson({ type: 'BotMicrophoneUnmutedByOtherParticipant' });
       }
     }
+
+    // The host's "Ask to Unmute" opens a dialog that waits for the participant to accept, and no
+    // one is there to accept it for the bot, so the bot accepts it itself. That unmutes the bot,
+    // even when participants can't unmute themselves, and processCurrentUserChange then clears
+    // mutedByOtherParticipant, so the bot's next audio is heard.
+    processUnmuteByHostDialogChange(unmuteByHost) {
+      const visible = !!unmuteByHost?.visible;
+      const wasVisible = this.unmuteByHostDialogVisible;
+      this.unmuteByHostDialogVisible = visible;
+      if (!visible || wasVisible) return;
+
+      // Click outside the store update that opened the dialog, once the dialog has rendered
+      setTimeout(() => this.acceptUnmuteRequest(0), 0);
+    }
+
+    acceptUnmuteRequest(attempt) {
+      if (!this.unmuteByHostDialogVisible) return;
+
+      const dialog = document.querySelector('.dialog-unmute-container');
+      const unmuteButton = dialog && Array.from(dialog.querySelectorAll('button')).find(button => button.innerText.trim() === 'Unmute');
+      if (unmuteButton) {
+        // Clicking unmutes the bot right away, which clears mutedByOtherParticipant
+        const mutedByOtherParticipant = this.mutedByOtherParticipant;
+        unmuteButton.click();
+        window.ws?.sendJson({ type: 'BotAcceptedUnmuteRequest', mutedByOtherParticipant });
+        return;
+      }
+
+      if (attempt + 1 < BotMicrophoneWatcher.UNMUTE_DIALOG_BUTTON_ATTEMPTS) {
+        setTimeout(() => this.acceptUnmuteRequest(attempt + 1), BotMicrophoneWatcher.UNMUTE_DIALOG_BUTTON_RETRY_MS);
+        return;
+      }
+      window.ws?.sendJson({ type: 'Error', message: 'Unmute button not found in the unmute request dialog' });
+    }
 }
 
 const botMicrophoneWatcher = new BotMicrophoneWatcher();
@@ -447,6 +484,7 @@ function onReduxStoreFound() {
       window.liveTranscriptListWatcher.processLiveTranscriptChange(next.newLiveTranscription?.newLTMessage || {});
       window.meetingChatListWatcher.processMeetingChatChange(next.newChat?.meetingChat);
       window.botMicrophoneWatcher.processCurrentUserChange(next.meeting?.currentUser, next.meeting?.isHost);
+      window.botMicrophoneWatcher.processUnmuteByHostDialogChange(next.dialog?.unmuteByHost);
     });
   }
   
