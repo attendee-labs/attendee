@@ -409,9 +409,17 @@ class WebBotAdapter(BotAdapter):
         if self.recording_paused:
             return
 
+        caption = json_data.get("caption") or {}
+        # Google Meet sometimes emits a caption event (e.g. an empty placeholder)
+        # without a deviceId. Passing it on raises KeyError('deviceId'), which kills the whole
+        # websocket handler, so every later caption/event of the meeting is lost. Skip it instead.
+        if caption.get("deviceId") is None or caption.get("captionId") is None:
+            logger.warning("Skipping caption update without deviceId/captionId: %s", self.mask_transcript_if_required(json_data))
+            return
+
         # Count a caption as audio activity
         self.last_audio_message_processed_time = time.time()
-        self.upsert_caption_callback(json_data["caption"])
+        self.upsert_caption_callback(caption)
 
     def send_media_capture_health_signal(self, signal: MediaCaptureHealthSignal):
         if not self.media_capture_health_signal_callback:
