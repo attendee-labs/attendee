@@ -372,6 +372,55 @@ class MeetingChatListWatcher {
 const meetingChatListWatcher = new MeetingChatListWatcher();
 window.meetingChatListWatcher = meetingChatListWatcher;
 
+// Detects when someone else in the meeting (the host or a co-host, alone or with Mute All) mutes
+// the bot. It uses the rule the Zoom client itself uses to show "The host muted you": when the
+// server mutes a participant, it clears the lowest bit of their caps and sets it again, so the bit
+// turning on while the bot is muted means someone else muted it. Muting itself only changes
+// meeting.currentUser.muted. While muted by someone else, the bot doesn't unmute itself
+// (turnOnMic in zoom_web_chromedriver_payload.js checks mutedByOtherParticipant).
+class BotMicrophoneWatcher {
+    static MUTED_BY_OTHER_PARTICIPANT_CAPS_BIT = 1;
+
+    constructor() {
+      this.lastCurrentUser = null;
+      // Whether the caps bit was set in the last state seen, or null before the first one
+      this.capsBitSet = null;
+      this.mutedByOtherParticipant = false;
+    }
+
+    processCurrentUserChange(currentUser, isHost) {
+      if (!currentUser || currentUser === this.lastCurrentUser) return;
+      this.lastCurrentUser = currentUser;
+
+      const capsBitWasSet = this.capsBitSet;
+      const caps = currentUser.caps;
+      this.capsBitSet = typeof caps === 'number' ? (caps & BotMicrophoneWatcher.MUTED_BY_OTHER_PARTICIPANT_CAPS_BIT) !== 0 : null;
+
+      if (currentUser.muted === true) {
+        // Like the Zoom client, only count it when the bot is in the audio and isn't the host
+        if (currentUser.audio && !isHost && capsBitWasSet === false && this.capsBitSet === true && !this.mutedByOtherParticipant) {
+          this.mutedByOtherParticipant = true;
+          window.ws?.sendJson({
+            type: 'BotMediaDeviceStateChangedByOtherParticipant',
+            // The store doesn't say who muted the bot
+            other_participant_id: null,
+            change_type: 'mute_microphone'
+          });
+        }
+        return;
+      }
+
+      // The bot doesn't unmute itself while muted by someone else, so this unmute wasn't the bot's
+      if (currentUser.muted === false && this.mutedByOtherParticipant) {
+        this.mutedByOtherParticipant = false;
+        window.ws?.sendJson({ type: 'BotMicrophoneUnmutedByOtherParticipant' });
+      }
+    }
+}
+
+const botMicrophoneWatcher = new BotMicrophoneWatcher();
+window.botMicrophoneWatcher = botMicrophoneWatcher;
+
 function onReduxStoreFound() {
     const store = window.__reduxStore;
     if (!store) return;
@@ -388,6 +437,7 @@ function onReduxStoreFound() {
       const next = store.getState();
       window.liveTranscriptListWatcher.processLiveTranscriptChange(next.newLiveTranscription?.newLTMessage || {});
       window.meetingChatListWatcher.processMeetingChatChange(next.newChat?.meetingChat);
+      window.botMicrophoneWatcher.processCurrentUserChange(next.meeting?.currentUser, next.meeting?.isHost);
     });
   }
   
