@@ -5,8 +5,11 @@ These tests verify the end-to-end flow for async transcription with Assembly AI,
 which uses the grouped utterances approach rather than individual utterance processing.
 """
 
+import hashlib
+import hmac
 import json
 import os
+import time
 from unittest import mock
 
 from django.test import Client, override_settings
@@ -1296,6 +1299,94 @@ class TestElevenLabsWebhook(ElevenLabsAsyncTranscriptionTestCase):
 
         self.assertEqual(response.status_code, 400)
         self.mock_termination_task.delay.assert_not_called()
+
+
+@mock.patch.dict(os.environ, {"ELEVENLABS_WEBHOOK_SECRET": "wsec_test_secret"})
+class TestElevenLabsWebhookSignatureVerification(ElevenLabsAsyncTranscriptionTestCase):
+    """Tests for the signature verification of the ElevenLabs speech-to-text webhook endpoint."""
+
+    def setUp(self):
+        super().setUp()
+        self.client = Client()
+        self.utterances = self._create_utterances(count=2)
+        self.third_party_transcription_job = self._create_third_party_transcription_job(self.utterances)
+        self.body = json.dumps({"type": "speech_to_text_transcription", "data": {"request_id": "request-123"}})
+
+        patcher = mock.patch("bots.external_webhooks_views.process_utterance_group_for_async_transcription_upon_third_party_job_termination")
+        self.mock_termination_task = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _signature_header(self, body, secret="wsec_test_secret", timestamp=None):
+        timestamp = int(time.time()) if timestamp is None else timestamp
+        signature = hmac.new(secret.encode("utf-8"), f"{timestamp}.{body}".encode("utf-8"), hashlib.sha256).hexdigest()
+        return f"t={timestamp},v0={signature}"
+
+    def _post_webhook(self, body, signature_header=None):
+        headers = {"ElevenLabs-Signature": signature_header} if signature_header is not None else {}
+        return self.client.post("/external_webhooks/elevenlabs", data=body, content_type="application/json", headers=headers)
+
+    def _assert_rejected(self, response):
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.content, b"")
+        self.third_party_transcription_job.refresh_from_db()
+        self.assertEqual(self.third_party_transcription_job.state, ThirdPartyTranscriptionJobStates.PENDING)
+        self.mock_termination_task.delay.assert_not_called()
+
+    def _assert_accepted(self, response):
+        self.assertEqual(response.status_code, 200)
+        self.third_party_transcription_job.refresh_from_db()
+        self.assertEqual(self.third_party_transcription_job.state, ThirdPartyTranscriptionJobStates.COMPLETE)
+        self.mock_termination_task.delay.assert_called_once_with(self.third_party_transcription_job.id)
+
+    def test_valid_signature_is_accepted(self):
+        self._assert_accepted(self._post_webhook(self.body, self._signature_header(self.body)))
+
+    def test_signature_from_another_secret_is_rejected(self):
+        self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body, secret="wsec_other_secret")))
+
+    def test_signature_for_another_body_is_rejected(self):
+        other_body = json.dumps({"type": "speech_to_text_transcription", "data": {"request_id": "request-456"}})
+        self._assert_rejected(self._post_webhook(self.body, self._signature_header(other_body)))
+
+    def test_missing_signature_is_rejected(self):
+        self._assert_rejected(self._post_webhook(self.body))
+
+    def test_malformed_signature_is_rejected(self):
+        for signature_header in ["", "garbage", "t=,v0=", "t=abc,v0=abc", f"t={int(time.time())}", "v0=abc", f"t={int(time.time())},v0=é"]:
+            with self.subTest(signature_header=signature_header):
+                self._assert_rejected(self._post_webhook(self.body, signature_header))
+
+    def test_stale_timestamp_is_rejected(self):
+        stale_timestamp = int(time.time()) - 31 * 60
+        self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body, timestamp=stale_timestamp)))
+
+    def test_timestamp_within_tolerance_is_accepted(self):
+        recent_timestamp = int(time.time()) - 29 * 60
+        self._assert_accepted(self._post_webhook(self.body, self._signature_header(self.body, timestamp=recent_timestamp)))
+
+    def test_timestamp_far_in_the_future_is_rejected(self):
+        future_timestamp = int(time.time()) + 31 * 60
+        self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body, timestamp=future_timestamp)))
+
+    def test_invalid_signature_is_rejected_before_the_payload_is_parsed(self):
+        response = self._post_webhook("not json", self._signature_header("not json", secret="wsec_other_secret"))
+        self._assert_rejected(response)
+
+    @mock.patch.dict(os.environ, {"ELEVENLABS_WEBHOOK_SECRET": "wsec_first_secret, wsec_second_secret"})
+    def test_any_of_several_secrets_is_accepted(self):
+        self._assert_accepted(self._post_webhook(self.body, self._signature_header(self.body, secret="wsec_second_secret")))
+
+    @mock.patch.dict(os.environ, {"ELEVENLABS_WEBHOOK_SECRET": "wsec_first_secret, wsec_second_secret"})
+    def test_secret_not_among_several_secrets_is_rejected(self):
+        self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body, secret="wsec_test_secret")))
+
+    @mock.patch.dict(os.environ, {"ELEVENLABS_WEBHOOK_SECRET": ""})
+    def test_verification_is_skipped_without_a_secret(self):
+        self._assert_accepted(self._post_webhook(self.body))
+
+    @mock.patch.dict(os.environ, {"ELEVENLABS_WEBHOOK_SECRET": ""})
+    def test_invalid_signature_is_ignored_without_a_secret(self):
+        self._assert_accepted(self._post_webhook(self.body, "t=1,v0=invalid"))
 
 
 class TestProcessUtteranceGroupUponThirdPartyJobTermination(ElevenLabsAsyncTranscriptionTestCase):

@@ -1,6 +1,9 @@
+import hashlib
+import hmac
 import json
 import logging
 import os
+import time
 from datetime import timedelta
 
 import stripe
@@ -203,16 +206,60 @@ class ExternalWebhookZoomOAuthAppView(View):
         return HttpResponse(status=200)
 
 
+# ElevenLabs' own SDKs reject webhook events that are more than 30 minutes old
+ELEVENLABS_WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = 30 * 60
+
+
+def _verify_elevenlabs_webhook_signature(body: bytes, signature_header: str | None, secrets: list[str]) -> bool:
+    """
+    Verify the ElevenLabs-Signature header, which has the form "t=<unix timestamp>,v0=<hex digest>".
+    The digest is the HMAC-SHA256 of "<timestamp>.<raw request body>", keyed with the webhook's secret.
+    """
+    if not signature_header:
+        return False
+
+    timestamp = None
+    signatures = []
+    for part in signature_header.split(","):
+        key, _, value = part.strip().partition("=")
+        if key == "t":
+            timestamp = value
+        elif key == "v0":
+            signatures.append(value)
+
+    if not timestamp or not timestamp.isascii() or not timestamp.isdigit() or not signatures:
+        return False
+
+    if abs(time.time() - int(timestamp)) > ELEVENLABS_WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS:
+        return False
+
+    signed_payload = timestamp.encode("utf-8") + b"." + body
+    is_valid = False
+    for secret in secrets:
+        expected_signature = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+        for signature in signatures:
+            # Compared as bytes because compare_digest raises on non-ASCII strings
+            if hmac.compare_digest(expected_signature.encode("utf-8"), signature.encode("utf-8")):
+                is_valid = True
+    return is_valid
+
+
 @method_decorator(csrf_exempt, name="dispatch")
 class ExternalWebhookElevenLabsView(View):
     """
     View to handle ElevenLabs speech-to-text webhook events.
     This endpoint is called by ElevenLabs when a third party transcription job completes or fails.
-    The signature is not verified because the payload is only used to identify the job and whether it succeeded;
+    The signature is verified when the ELEVENLABS_WEBHOOK_SECRET environment variable is set. Without it any payload is accepted,
+    which is tolerable because the payload is only used to identify the job and whether it succeeded;
     the transcript itself is fetched from the ElevenLabs API.
     """
 
     def post(self, request, *args, **kwargs):
+        secrets = [secret.strip() for secret in os.getenv("ELEVENLABS_WEBHOOK_SECRET", "").split(",") if secret.strip()]
+        if secrets and not _verify_elevenlabs_webhook_signature(body=request.body, signature_header=request.headers.get("ElevenLabs-Signature"), secrets=secrets):
+            logger.error("Invalid ElevenLabs webhook signature")
+            return HttpResponse(status=400)
+
         try:
             event = json.loads(request.body)
         except json.JSONDecodeError as e:

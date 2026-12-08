@@ -142,6 +142,18 @@ To use a custom OpenAI-compatible endpoint (such as a proxy server or alternativ
 
 Example: `OPENAI_BASE_URL=https://your-proxy.com/v1` and `OPENAI_MODEL_NAME=whisper-large-v3`
 
+### ElevenLabs
+
+#### Note on ElevenLabs webhooks for async transcription
+
+For Attendee self-hosters only. When `USE_THIRD_PARTY_TRANSCRIPTION_JOBS_FOR_ELEVENLABS_ASYNC_TRANSCRIPTION` is set to `true`, async transcriptions are submitted to ElevenLabs in webhook mode, and ElevenLabs delivers the result to `https://<your-attendee-domain>/external_webhooks/elevenlabs`. Create a speech-to-text webhook with HMAC authentication for that URL in your ElevenLabs workspace settings.
+
+To verify that these events really come from ElevenLabs, set this environment variable:
+
+- `ELEVENLABS_WEBHOOK_SECRET`: The secret ElevenLabs shows when the webhook is created (default: not set, the signature is not verified)
+
+When it is set, Attendee checks the `ElevenLabs-Signature` header of every event and responds with status 400 to events that are unsigned, signed with another secret, or more than 30 minutes old. If several ElevenLabs webhooks post to the same Attendee deployment, for example from different ElevenLabs workspaces, list their secrets separated by commas.
+
 ### Custom Async (Bring Your Own Platform)
 
 For Attendee self-hosters only. Lets you use your own self-hosted transcription service. See the [Custom Async Transcription](https://github.com/attendee-labs/attendee/blob/main/docs/custom_async_transcription.md) page for more details.
