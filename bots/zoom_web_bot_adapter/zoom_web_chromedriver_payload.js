@@ -1744,7 +1744,18 @@ async function turnOnCamera() {
     }
 }
 
+let turnOnMicSkippedCount = 0;
+
 function turnOnMic() {
+    // Someone else in the meeting muted the bot (see BotMicrophoneWatcher in zoom_web_redux_interceptor.js),
+    // so stay muted instead of unmuting for the next audio the bot plays
+    if (window.botMicrophoneWatcher?.mutedByOtherParticipant) {
+        turnOnMicSkippedCount++;
+        if (turnOnMicSkippedCount % 100 === 1) {
+            window.ws?.sendJson({ type: 'TurnOnMicSkippedBecauseMutedByOtherParticipant', count: turnOnMicSkippedCount });
+        }
+        return;
+    }
     // Click microphone button to turn it on
     const microphoneButton = document.querySelector(`button[aria-label="${turnOnMicArialLabel}"]`) || document.querySelector(`div[aria-label="${turnOnMicArialLabel}"]`);
     if (microphoneButton) {
