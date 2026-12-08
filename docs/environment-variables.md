@@ -157,7 +157,7 @@ This document lists all supported environment variables for the Attendee applica
 | `GLOBAL_WEBHOOK_RATE_LIMIT_RETRY_DELAY_SECONDS` | Integer | `3` | Delay (in seconds) before retrying webhook delivery when rate limit is hit. |
 | `DELIVER_WEBHOOK_REQUEST_TIMEOUT` | Float | `10` | Seconds to wait for the webhook destination to respond before the delivery attempt counts as failed. |
 | `DELIVER_WEBHOOK_VERIFY_SSL` | Boolean | `true` | Verify SSL certificates when delivering webhooks. Set to `false` for self-signed certificates (not recommended for production). |
-| `ELEVENLABS_WEBHOOK_SECRET` | String | (None) | Secret of the ElevenLabs webhook that delivers async speech-to-text results to `/external_webhooks/elevenlabs`. When set, events without a valid `ElevenLabs-Signature` header are rejected. When not set, the signature is not verified. Accepts several comma-separated secrets if more than one ElevenLabs webhook posts to this deployment. |
+| `ELEVENLABS_WEBHOOK_SECRET` | String | (None) | Secret of the ElevenLabs webhook that delivers async speech-to-text results to `/external_webhooks/elevenlabs`. When set, events without a valid `ElevenLabs-Signature` header are rejected. When not set or empty, the signature is not verified. Accepts several comma-separated secrets if more than one ElevenLabs webhook posts to this deployment; empty entries are ignored, and a value with no secrets at all (e.g. `,`) rejects every event. |
 
 ---
 

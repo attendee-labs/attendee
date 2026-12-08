@@ -150,9 +150,9 @@ For Attendee self-hosters only. When `USE_THIRD_PARTY_TRANSCRIPTION_JOBS_FOR_ELE
 
 To verify that these events really come from ElevenLabs, set this environment variable:
 
-- `ELEVENLABS_WEBHOOK_SECRET`: The secret ElevenLabs shows when the webhook is created (default: not set, the signature is not verified)
+- `ELEVENLABS_WEBHOOK_SECRET`: The secret ElevenLabs shows when the webhook is created (default: not set or empty, the signature is not verified)
 
-When it is set, Attendee checks the `ElevenLabs-Signature` header of every event and responds with status 400 to events that are unsigned, signed with another secret, or more than 30 minutes old. If several ElevenLabs webhooks post to the same Attendee deployment, for example from different ElevenLabs workspaces, list their secrets separated by commas.
+When it is set, Attendee checks the `ElevenLabs-Signature` header of every event and responds with status 400 to events that are unsigned, signed with another secret, or more than 30 minutes old. If several ElevenLabs webhooks post to the same Attendee deployment, for example from different ElevenLabs workspaces, list their secrets separated by commas. A value that contains only commas or whitespace between them is treated as a misconfiguration and every event is rejected.
 
 ### Custom Async (Bring Your Own Platform)
 

@@ -1332,6 +1332,10 @@ class TestElevenLabsWebhookSignatureVerification(ElevenLabsAsyncTranscriptionTes
         self.assertEqual(self.third_party_transcription_job.state, ThirdPartyTranscriptionJobStates.PENDING)
         self.mock_termination_task.delay.assert_not_called()
 
+    def _assert_rejected_after_acceptance(self, response):
+        self.assertEqual(response.status_code, 400)
+        self.mock_termination_task.delay.assert_not_called()
+
     def _assert_accepted(self, response):
         self.assertEqual(response.status_code, 200)
         self.third_party_transcription_job.refresh_from_db()
@@ -1355,6 +1359,12 @@ class TestElevenLabsWebhookSignatureVerification(ElevenLabsAsyncTranscriptionTes
         for signature_header in ["", "garbage", "t=,v0=", "t=abc,v0=abc", f"t={int(time.time())}", "v0=abc", f"t={int(time.time())},v0=é"]:
             with self.subTest(signature_header=signature_header):
                 self._assert_rejected(self._post_webhook(self.body, signature_header))
+
+    def test_oversized_timestamp_is_rejected(self):
+        for timestamp in ["9" * 13, "9" * 309, "9" * 5000]:
+            with self.subTest(timestamp_length=len(timestamp)):
+                self._assert_rejected(self._post_webhook(self.body, f"t={timestamp},v0=abc"))
+                self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body, timestamp=timestamp)))
 
     def test_stale_timestamp_is_rejected(self):
         stale_timestamp = int(time.time()) - 31 * 60
@@ -1380,9 +1390,31 @@ class TestElevenLabsWebhookSignatureVerification(ElevenLabsAsyncTranscriptionTes
     def test_secret_not_among_several_secrets_is_rejected(self):
         self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body, secret="wsec_test_secret")))
 
+    @mock.patch.dict(os.environ, {"ELEVENLABS_WEBHOOK_SECRET": "wsec_first_secret,, wsec_second_secret,"})
+    def test_empty_entries_among_several_secrets_are_ignored(self):
+        self._assert_accepted(self._post_webhook(self.body, self._signature_header(self.body, secret="wsec_second_secret")))
+        self.mock_termination_task.reset_mock()
+        self._assert_rejected_after_acceptance(self._post_webhook(self.body, self._signature_header(self.body, secret="")))
+
+    def test_secret_value_without_any_secrets_rejects_everything(self):
+        for secrets_env_var in [",", " , , "]:
+            with self.subTest(secrets_env_var=secrets_env_var), mock.patch.dict(os.environ, {"ELEVENLABS_WEBHOOK_SECRET": secrets_env_var}):
+                self._assert_rejected(self._post_webhook(self.body))
+                self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body, secret="")))
+                self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body)))
+
     @mock.patch.dict(os.environ, {"ELEVENLABS_WEBHOOK_SECRET": ""})
     def test_verification_is_skipped_without_a_secret(self):
         self._assert_accepted(self._post_webhook(self.body))
+
+    @mock.patch.dict(os.environ, {"ELEVENLABS_WEBHOOK_SECRET": "  "})
+    def test_verification_is_skipped_with_a_blank_secret(self):
+        self._assert_accepted(self._post_webhook(self.body))
+
+    def test_verification_is_skipped_when_the_secret_is_unset(self):
+        with mock.patch.dict(os.environ):
+            del os.environ["ELEVENLABS_WEBHOOK_SECRET"]
+            self._assert_accepted(self._post_webhook(self.body))
 
     @mock.patch.dict(os.environ, {"ELEVENLABS_WEBHOOK_SECRET": ""})
     def test_invalid_signature_is_ignored_without_a_secret(self):

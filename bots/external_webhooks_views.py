@@ -227,10 +227,11 @@ def _verify_elevenlabs_webhook_signature(body: bytes, signature_header: str | No
         elif key == "v0":
             signatures.append(value)
 
-    if not timestamp or not timestamp.isascii() or not timestamp.isdigit() or not signatures:
+    # The length is bounded so that an oversized number can't raise when it is converted or compared
+    if not timestamp or len(timestamp) > 12 or not timestamp.isascii() or not timestamp.isdigit() or not signatures:
         return False
 
-    if abs(time.time() - int(timestamp)) > ELEVENLABS_WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS:
+    if abs(int(time.time()) - int(timestamp)) > ELEVENLABS_WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS:
         return False
 
     signed_payload = timestamp.encode("utf-8") + b"." + body
@@ -249,16 +250,22 @@ class ExternalWebhookElevenLabsView(View):
     """
     View to handle ElevenLabs speech-to-text webhook events.
     This endpoint is called by ElevenLabs when a third party transcription job completes or fails.
-    The signature is verified when the ELEVENLABS_WEBHOOK_SECRET environment variable is set. Without it any payload is accepted,
+    The signature is verified when the ELEVENLABS_WEBHOOK_SECRET environment variable is set. When it is unset or empty any payload is accepted,
     which is tolerable because the payload is only used to identify the job and whether it succeeded;
     the transcript itself is fetched from the ElevenLabs API.
     """
 
     def post(self, request, *args, **kwargs):
-        secrets = [secret.strip() for secret in os.getenv("ELEVENLABS_WEBHOOK_SECRET", "").split(",") if secret.strip()]
-        if secrets and not _verify_elevenlabs_webhook_signature(body=request.body, signature_header=request.headers.get("ElevenLabs-Signature"), secrets=secrets):
-            logger.error("Invalid ElevenLabs webhook signature")
-            return HttpResponse(status=400)
+        secrets_env_var = os.getenv("ELEVENLABS_WEBHOOK_SECRET", "").strip()
+        if secrets_env_var:
+            secrets = [secret.strip() for secret in secrets_env_var.split(",") if secret.strip()]
+            if not secrets:
+                # Fail closed: a value like "," means verification was intended but no secret was provided
+                logger.error("ELEVENLABS_WEBHOOK_SECRET is set but contains no secrets, rejecting ElevenLabs webhook")
+                return HttpResponse(status=400)
+            if not _verify_elevenlabs_webhook_signature(body=request.body, signature_header=request.headers.get("ElevenLabs-Signature"), secrets=secrets):
+                logger.error("Invalid ElevenLabs webhook signature")
+                return HttpResponse(status=400)
 
         try:
             event = json.loads(request.body)
