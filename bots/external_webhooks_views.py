@@ -7,6 +7,7 @@ import time
 from datetime import timedelta
 
 import stripe
+from cryptography.fernet import InvalidToken
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -244,6 +245,7 @@ def _verify_elevenlabs_webhook_signature(body: bytes, signature_header: str | No
 
 
 def _get_elevenlabs_webhook_secret(project: Project) -> str | None:
+    """Raises InvalidToken or ValueError if the project's ElevenLabs credentials can't be decrypted or decoded."""
     elevenlabs_credentials_record = project.credentials.filter(credential_type=Credentials.CredentialTypes.ELEVENLABS).first()
     if not elevenlabs_credentials_record:
         return None
@@ -295,9 +297,16 @@ class ExternalWebhookElevenLabsView(View):
             return HttpResponse(status=200)
 
         # Otherwise this endpoint would be a way around the signature verification of the project's own endpoint
-        if not project and _get_elevenlabs_webhook_secret(third_party_transcription_job.recording.bot.project):
-            logger.warning(f"Ignoring unverified ElevenLabs webhook event for request {request_id} because its project has a webhook secret")
-            return HttpResponse(status=200)
+        if not project:
+            try:
+                project_has_webhook_secret = bool(_get_elevenlabs_webhook_secret(third_party_transcription_job.recording.bot.project))
+            except (InvalidToken, ValueError):
+                # Unreadable credentials may hold a webhook secret, so the event is ignored like the one of a project that has one
+                logger.error(f"Ignoring unverified ElevenLabs webhook event for request {request_id} because its project's ElevenLabs credentials could not be read")
+                return HttpResponse(status=200)
+            if project_has_webhook_secret:
+                logger.warning(f"Ignoring unverified ElevenLabs webhook event for request {request_id} because its project has a webhook secret")
+                return HttpResponse(status=200)
 
         # Conditional update so a duplicate webhook doesn't launch the termination task twice
         updated_count = ThirdPartyTranscriptionJob.objects.filter(id=third_party_transcription_job.id, state=ThirdPartyTranscriptionJobStates.PENDING).update(state=new_state, failure_data=failure_data, updated_at=timezone.now())
@@ -319,7 +328,11 @@ class ExternalWebhookElevenLabsProjectView(ExternalWebhookElevenLabsView):
 
     def post(self, request, object_id):
         project = Project.objects.filter(object_id=object_id).first()
-        webhook_secret = _get_elevenlabs_webhook_secret(project) if project else None
+        try:
+            webhook_secret = _get_elevenlabs_webhook_secret(project) if project else None
+        except (InvalidToken, ValueError):
+            logger.error(f"ElevenLabs credentials of project {project.object_id} could not be read, rejecting ElevenLabs webhook event")
+            return HttpResponse(status=400)
         if not webhook_secret:
             logger.error("Received ElevenLabs webhook event for a project that does not exist or has no webhook secret")
             return HttpResponse(status=400)

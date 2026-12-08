@@ -1439,6 +1439,38 @@ class TestElevenLabsProjectWebhook(ElevenLabsAsyncTranscriptionTestCase):
                 self.assertEqual(response.status_code, 200)
                 self._assert_job_is_untouched()
 
+    def _make_credentials_unreadable(self):
+        # Like a record that is still encrypted with a key this process no longer has
+        Credentials.objects.filter(id=self.elevenlabs_credentials.id).update(_encrypted_data=b"not-a-valid-fernet-token")
+
+    def _event_bodies(self):
+        return [self.body, json.dumps({"type": "webhook_error", "request_id": "request-123", "error_message": "Audio could not be decoded"})]
+
+    def test_project_endpoint_rejects_everything_when_credentials_are_unreadable(self):
+        self._make_credentials_unreadable()
+        for body in self._event_bodies():
+            for signature_header in [None, self._signature_header(body), self._signature_header(body, secret="")]:
+                with self.subTest(body=body, signature_header=signature_header):
+                    self._assert_rejected(self._post_webhook(body, signature_header))
+
+    def test_global_endpoint_ignores_jobs_of_projects_with_unreadable_credentials(self):
+        self._make_credentials_unreadable()
+        for body in self._event_bodies():
+            with self.subTest(body=body):
+                response = self.client.post("/external_webhooks/elevenlabs", data=body, content_type="application/json")
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.content, b"")
+                self._assert_job_is_untouched()
+
+    def test_credentials_that_are_not_valid_json_are_treated_as_unreadable(self):
+        with mock.patch("bots.models.decrypt_credentials", return_value=b"not json"):
+            self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body)))
+            response = self.client.post("/external_webhooks/elevenlabs", data=self.body, content_type="application/json")
+
+        self.assertEqual(response.status_code, 200)
+        self._assert_job_is_untouched()
+
     def test_global_endpoint_accepts_jobs_of_projects_without_a_webhook_secret(self):
         self.elevenlabs_credentials.set_credentials({"api_key": "test_elevenlabs_api_key"})
 
