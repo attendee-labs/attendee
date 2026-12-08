@@ -17,7 +17,7 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
-from bots.bot_sso_utils import get_google_meet_set_cookie_url
+from bots.bot_sso_utils import GOOGLE_MEET_SIGN_IN_SESSION_COOKIE_NAME, get_google_meet_set_cookie_url, get_google_meet_sign_in_session_cookie_cdp_params
 from bots.google_meet_bot_adapter.okta_authenticator import OktaAuthenticator, OktaSessionError
 from bots.models import RecordingViews
 from bots.utils import mask_url_query_param_values
@@ -1192,6 +1192,44 @@ class GoogleMeetUIMethods:
                 raise OktaSessionError(f"Failed to establish Okta browser session. No 'sid' cookie after {timeout}s. Ensure {okta_domain} is a trusted origin in Okta Admin.")
             time.sleep(1)
 
+    # The cookie identifies this bot's session when Google redirects the browser to GoogleMeetSignInView.
+    def set_google_meet_sign_in_session_cookie(self, session_id):
+        if not session_id:
+            logger.warning("Could not set Google Meet sign in session cookie: session_id is missing")
+            return
+
+        if self.set_google_meet_sign_in_session_cookie_via_cdp(session_id):
+            return
+
+        logger.warning("Falling back to navigating to the Google Meet set cookie URL")
+        self.set_google_meet_sign_in_session_cookie_via_navigation(session_id)
+
+    def set_google_meet_sign_in_session_cookie_via_cdp(self, session_id):
+        cookie_params = get_google_meet_sign_in_session_cookie_cdp_params(session_id)
+        try:
+            self.driver.execute_cdp_cmd("Network.setCookie", cookie_params)
+            cookie_is_present = self.google_meet_sign_in_session_cookie_is_present(session_id, cookie_params["url"])
+        except Exception:
+            logger.exception("Could not set Google Meet sign in session cookie via CDP")
+            return False
+
+        if not cookie_is_present:
+            logger.warning(f"Google Meet sign in session cookie was not found after setting it via CDP. url: {cookie_params['url']}, secure: {cookie_params['secure']}")
+            return False
+
+        logger.info(f"Set Google Meet sign in session cookie via CDP for {cookie_params['url']}")
+        return True
+
+    def set_google_meet_sign_in_session_cookie_via_navigation(self, session_id):
+        google_meet_set_cookie_url = get_google_meet_set_cookie_url(session_id)
+        logger.info(f"Navigating to Google Meet set cookie URL: {mask_url_query_param_values(google_meet_set_cookie_url)}")
+        self.driver.get(google_meet_set_cookie_url)
+
+    # Network.getCookies only returns cookies Chrome would send to the url, so this also catches e.g. a Secure cookie on an http url.
+    def google_meet_sign_in_session_cookie_is_present(self, session_id, url):
+        cookies = self.driver.execute_cdp_cmd("Network.getCookies", {"urls": [url]}).get("cookies", [])
+        return any(c.get("name") == GOOGLE_MEET_SIGN_IN_SESSION_COOKIE_NAME and c.get("value") == session_id for c in cookies)
+
     def login_to_google_meet_account(self):
         if settings.USE_OKTA_LOGIN_FOR_SIGNED_IN_GOOGLE_MEET_BOTS:
             try:
@@ -1203,9 +1241,7 @@ class GoogleMeetUIMethods:
         self.google_meet_bot_login_session = self.create_google_meet_bot_login_session_callback()
         logger.info("Logging in to Google Meet account")
         session_id = self.google_meet_bot_login_session.get("session_id")
-        google_meet_set_cookie_url = get_google_meet_set_cookie_url(session_id)
-        logger.info(f"Navigating to Google Meet set cookie URL: {mask_url_query_param_values(google_meet_set_cookie_url)}")
-        self.driver.get(google_meet_set_cookie_url)
+        self.set_google_meet_sign_in_session_cookie(session_id)
 
         # There's two ways you can login to Google. You can type in a specific email or you can go to this
         # special url for the whole domain
@@ -1217,10 +1253,12 @@ class GoogleMeetUIMethods:
 
         # Wait for cookies indicating that we have logged in successfully
         start_waiting_at = time.time()
+        num_cookie_checks = 0
         while not self.has_google_cookies_that_indicate_logged_in(self.driver):
+            num_cookie_checks += 1
             time.sleep(1)
             logger.info(f"Waiting for cookies indicating that we have logged in successfully. Current URL: {self.driver.current_url}")
-            if time.time() - start_waiting_at > 30:
+            if time.time() - start_waiting_at > 30 and num_cookie_checks >= 2:
                 # We'll raise an exception if it's not logged in after 30 seconds
                 logger.warning(f"Login timed out, after 30 seconds, no Google auth cookies were present. Current URL: {self.driver.current_url}")
                 raise UiLoginAttemptFailedException("No Google auth cookies were present", "login_to_google_meet_account")

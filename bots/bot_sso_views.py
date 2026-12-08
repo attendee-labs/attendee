@@ -1,12 +1,17 @@
 import logging
-import os
 
+from django.conf import settings
 from django.http import HttpResponse, HttpResponseBadRequest
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from bots.bot_sso_utils import _build_sign_in_saml_response, _html_auto_post_form, get_bot_login_for_google_meet_sign_in_session
+from bots.bot_sso_utils import (
+    GOOGLE_MEET_SIGN_IN_SESSION_COOKIE_NAME,
+    _build_sign_in_saml_response,
+    _html_auto_post_form,
+    get_bot_login_for_google_meet_sign_in_session,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,9 +38,9 @@ class GoogleMeetSetCookieView(View):
         # Set a cookie with the session_id
         response = HttpResponse("Google Meet Set Cookie")
         response.set_cookie(
-            "google_meet_sign_in_session_id",
+            GOOGLE_MEET_SIGN_IN_SESSION_COOKIE_NAME,
             session_id,
-            secure=os.getenv("USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS", "true") == "true",
+            secure=settings.USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS,
             httponly=True,
             samesite="Lax",
         )
@@ -52,7 +57,7 @@ class GoogleMeetSignInView(View):
 
     def get(self, request):
         # Get the session_id from the cookie
-        session_id = request.COOKIES.get("google_meet_sign_in_session_id")
+        session_id = request.COOKIES.get(GOOGLE_MEET_SIGN_IN_SESSION_COOKIE_NAME)
         if not session_id:
             logger.warning("GoogleMeetSignInView could not sign in: session_id is missing")
             return HttpResponseBadRequest("Could not sign in")

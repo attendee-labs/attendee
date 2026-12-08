@@ -1,9 +1,9 @@
 import logging
-import os
 import threading
 import time
 
 import requests
+from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ class WebpageStreamerManager:
 
     def streaming_service_hostname(self):
         # If we're running in k8s, the streaming service will be on another pod which is addressable using via a per-pod service
-        if os.getenv("LAUNCH_BOT_METHOD") == "kubernetes":
+        if settings.LAUNCH_BOT_METHOD == "kubernetes":
             return f"{self.webpage_streamer_service_hostname}"
         # Otherwise the streaming service will be running in a separate docker compose service, so we address it using the service name
         return "attendee-webpage-streamer-local"

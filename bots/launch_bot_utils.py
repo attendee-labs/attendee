@@ -1,6 +1,5 @@
 import json
 import logging
-import os
 
 from django.conf import settings
 
@@ -12,13 +11,13 @@ logger = logging.getLogger(__name__)
 def launch_bot(bot):
     # If this instance is running in Kubernetes, use the Kubernetes pod creator
     # which spins up a new pod for the bot
-    logger.info(f"Launching bot {bot.object_id} ({bot.id}) with method {os.getenv('LAUNCH_BOT_METHOD', 'celery')}")
-    if os.getenv("LAUNCH_BOT_METHOD") == "kubernetes":
+    logger.info(f"Launching bot {bot.object_id} ({bot.id}) with method {settings.LAUNCH_BOT_METHOD}")
+    if settings.LAUNCH_BOT_METHOD == "kubernetes":
         if bot.should_launch_bot_pod_with_runner_pool():
             _launch_bot_pod_with_runner_pool(bot)
         else:
             _launch_bot_pod_directly(bot)
-    elif os.getenv("LAUNCH_BOT_METHOD") == "docker-compose-multi-host":
+    elif settings.LAUNCH_BOT_METHOD == "docker-compose-multi-host":
         # Launch bot via dedicated Celery app (bot_launcher) which uses ephemeral Docker containers
         from .tasks.run_bot_in_ephemeral_container_task import run_bot_in_ephemeral_container
 

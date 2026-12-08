@@ -164,7 +164,7 @@ class WebBotAdapter(BotAdapter):
             return {
                 "participant_uuid": participant_id,
                 "participant_full_name": self.participants_info[participant_id]["fullName"],
-                "participant_user_uuid": None,
+                "participant_user_uuid": self.participants_info[participant_id].get("deviceUserId"),
                 "participant_is_the_bot": self.participants_info[participant_id]["isCurrentUser"],
                 "participant_is_host": self.participants_info[participant_id].get("isHost", False),
             }
@@ -442,6 +442,10 @@ class WebBotAdapter(BotAdapter):
 
         self.upsert_chat_message_callback(json_data)
 
+    def handle_per_participant_video_snapshot_result(self, json_data):
+        # Overridden by adapters that support per participant video snapshots
+        logger.warning("Received per participant video snapshot result for request %s, but this adapter does not support snapshots", json_data.get("requestId"))
+
     def handle_bot_media_device_state_changed_by_other_participant(self, json_data):
         if not self.bot_media_device_state_changed_by_other_participant_callback:
             return
@@ -488,6 +492,9 @@ class WebBotAdapter(BotAdapter):
                     if json_data_is_dict:
                         if json_data.get("type") == "CaptionUpdate":
                             logger.info("Received JSON message: %s", self.mask_transcript_if_required(json_data))
+                        elif json_data.get("type") == "PerParticipantVideoSnapshotResult":
+                            # Don't log the frames themselves
+                            logger.info("Received JSON message: PerParticipantVideoSnapshotResult for request %s with %s frames", json_data.get("requestId"), len(json_data.get("frames") or []))
                         else:
                             logger.info("Received JSON message: %s", json_data)
 
@@ -503,6 +510,9 @@ class WebBotAdapter(BotAdapter):
 
                         elif json_data.get("type") == "ChatMessage":
                             self.handle_chat_message(json_data)
+
+                        elif json_data.get("type") == "PerParticipantVideoSnapshotResult":
+                            self.handle_per_participant_video_snapshot_result(json_data)
 
                         elif json_data.get("type") == "BotMediaDeviceStateChangedByOtherParticipant":
                             self.handle_bot_media_device_state_changed_by_other_participant(json_data)
@@ -653,6 +663,11 @@ class WebBotAdapter(BotAdapter):
 
     def send_login_required_message(self):
         self.send_message_callback({"message": self.Messages.LOGIN_REQUIRED})
+
+    def reset_image_media_request(self):
+        if not settings.ENABLE_IMMEDIATE_WEB_BOT_IMAGE_DISPLAY:
+            return
+        self.send_message_callback({"message": self.Messages.RESET_IMAGE_MEDIA_REQUEST})
 
     def capture_screenshot_and_mhtml_file(self):
         # Take a screenshot and mhtml file of the page, because it is helpful to have for debugging
@@ -904,7 +919,7 @@ class WebBotAdapter(BotAdapter):
         self.start_domain_allow_list_listener()
         logger.info(f"web driver server initialized at port {self.driver.service.port}")
 
-        initial_data_code = f"window.initialData = {{websocketPort: {self.websocket_port}, videoFrameWidth: {self.video_frame_size[0]}, videoFrameHeight: {self.video_frame_size[1]}, botName: {json.dumps(self.display_name)}, addClickRipple: {'true' if self.should_create_debug_recording else 'false'}, recordingView: '{self.recording_view}', sendMixedAudio: {'true' if self.add_mixed_audio_chunk_callback else 'false'}, sendPerParticipantAudio: {'true' if self.add_audio_chunk_callback else 'false'}, perParticipantRealtimeVideoConfiguration: {json.dumps(self.per_participant_realtime_video_configuration.to_dict())}, roomSyncSourceParticipantConfiguration: {json.dumps(self.room_sync_source_participant_configuration.to_dict()) if self.room_sync_source_participant_configuration else 'null'}, sendPerParticipantVideo: {'true' if self.add_per_participant_video_frame_callback else 'false'}, collectCaptions: {'true' if self.upsert_caption_callback else 'false'}, sendCaptionActivity: {'true' if self.media_capture_health_signal_callback else 'false'}, recordParticipantSpeechStartStopEvents: {'true' if self.record_participant_speech_start_stop_events else 'false'}}}"
+        initial_data_code = f"window.initialData = {{websocketPort: {self.websocket_port}, videoFrameWidth: {self.video_frame_size[0]}, videoFrameHeight: {self.video_frame_size[1]}, botName: {json.dumps(self.display_name)}, addClickRipple: {'true' if self.should_create_debug_recording else 'false'}, recordingView: '{self.recording_view}', sendMixedAudio: {'true' if self.add_mixed_audio_chunk_callback else 'false'}, sendPerParticipantAudio: {'true' if self.add_audio_chunk_callback else 'false'}, perParticipantRealtimeVideoConfiguration: {json.dumps(self.per_participant_realtime_video_configuration.to_dict())}, roomSyncSourceParticipantConfiguration: {json.dumps(self.room_sync_source_participant_configuration.to_dict()) if self.room_sync_source_participant_configuration else 'null'}, sendPerParticipantVideo: {'true' if self.add_per_participant_video_frame_callback else 'false'}, collectCaptions: {'true' if self.upsert_caption_callback else 'false'}, sendCaptionActivity: {'true' if self.media_capture_health_signal_callback else 'false'}, recordParticipantSpeechStartStopEvents: {'true' if self.record_participant_speech_start_stop_events else 'false'}, muteBotBetweenVoiceAgentTurns: {'true' if os.getenv('ENABLE_VOICE_AGENT_AUTOMUTE') == 'true' else 'false'}}}"
 
         # Get directory of current file
         current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -1070,8 +1085,10 @@ class WebBotAdapter(BotAdapter):
     def repeatedly_attempt_to_join_meeting(self):
         logger.info(f"Trying to join meeting at {self.meeting_url}")
 
-        # Expected exceptions are ones that we expect to happen and are not a big deal, so we only increment num_retries once every three expected exceptions
+        # Expected exceptions are ones that we expect to happen and are not a big deal, so they are tracked separately
+        # from num_retries. After max_expected_exceptions of them we request a pod restart.
         num_expected_exceptions = 0
+        max_expected_exceptions = 5
         num_retries = 0
         max_retries = 3
         authorized_user_not_in_meeting_first_seen_at = None
@@ -1079,6 +1096,7 @@ class WebBotAdapter(BotAdapter):
         while num_retries <= max_retries:
             try:
                 self.init_driver()
+                self.reset_image_media_request()
                 self.attempt_to_join_meeting()
                 logger.info("Successfully joined meeting")
                 break
@@ -1138,20 +1156,14 @@ class WebBotAdapter(BotAdapter):
                 logger.warning(f"Failed to join meeting and the {e.__class__.__name__} exception is infinitely retryable so retrying")
 
             except UiRetryableExpectedException as e:
-                if num_retries >= max_retries:
-                    logger.info(f"Failed to join meeting and the {e.__class__.__name__} exception is retryable but the number of retries exceeded the limit and there were {num_expected_exceptions} expected exceptions, so returning")
-                    self.send_debug_screenshot_message(step=e.step, exception=e, inner_exception=e.inner_exception)
-                    return
-
                 num_expected_exceptions += 1
-                if num_expected_exceptions % 5 == 0:
-                    num_retries += 1
-                    logger.info(f"Failed to join meeting and the {e.__class__.__name__} exception is expected and {num_expected_exceptions} expected exceptions have occurred, so incrementing num_retries. This usually indicates that the meeting has not started yet, so we will restart the pod after {settings.BLOCKED_BY_PLATFORM_POD_RESTART_DELAY_SECONDS} seconds and retry")
+                if num_expected_exceptions >= max_expected_exceptions:
+                    logger.info(f"Failed to join meeting and the {e.__class__.__name__} exception is expected and {num_expected_exceptions} expected exceptions have occurred. This usually indicates that the meeting has not started yet, so we will restart the pod after {settings.BLOCKED_BY_PLATFORM_POD_RESTART_DELAY_SECONDS} seconds and retry")
                     # We're going to start a new pod to see if that fixes the issue
                     self.send_message_callback({"message": self.Messages.BLOCKED_BY_PLATFORM_REPEATEDLY})
                     return
                 else:
-                    logger.info(f"Failed to join meeting and the {e.__class__.__name__} exception is expected so not incrementing num_retries, but {num_expected_exceptions} expected exceptions have occurred")
+                    logger.info(f"Failed to join meeting and the {e.__class__.__name__} exception is expected so retrying, {num_expected_exceptions} expected exceptions have occurred")
 
             except UiRetryableException as e:
                 if num_retries >= max_retries:
@@ -1502,8 +1514,11 @@ class WebBotAdapter(BotAdapter):
         # Call the JavaScript function to enqueue the PCM chunk
         self.driver.execute_script("window.botOutputManager.playPCMAudio(arguments[0], arguments[1]);", audio_data, sample_rate)
 
-    def send_chat_message(self, text, to_user_uuid):
+    def send_chat_message(self, text, to_user_uuid, thread_id=None):
         logger.info("send_chat_message not supported in web bots")
+
+    def send_chat_message_reaction(self, message_uuid, emoji, action, fallback_emoji=None):
+        logger.info("send_chat_message_reaction not supported in this bot")
 
     # Sub-classes can override this to add class-specific initial data code
     def subclass_specific_initial_data_code(self):

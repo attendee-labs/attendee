@@ -24,6 +24,7 @@ from .models import (
     AsyncTranscription,
     AsyncTranscriptionStates,
     Bot,
+    BotChatMessageReactionActions,
     BotChatMessageToOptions,
     BotEventSubTypes,
     BotEventTypes,
@@ -640,7 +641,7 @@ class BotValidationMixin:
             raise serializers.ValidationError({"view": "View must be speaker_view or gallery_view or speaker_view_no_sidebar"})
 
         # You can only reserve additional storage if you're using Kubernetes to launch the bot
-        if value.get("reserve_additional_storage") and os.getenv("LAUNCH_BOT_METHOD") != "kubernetes":
+        if value.get("reserve_additional_storage") and settings.LAUNCH_BOT_METHOD != "kubernetes":
             raise serializers.ValidationError({"reserve_additional_storage": "Not supported unless using Kubernetes"})
 
         return value
@@ -1084,7 +1085,14 @@ class BotChatMessageRequestSerializer(serializers.Serializer):
         help_text="The UUID of the user to send the message to. Required if 'to' is 'specific_user'.",
     )
     to = serializers.ChoiceField(choices=BotChatMessageToOptions.values, help_text="Who to send the message to.", default=BotChatMessageToOptions.EVERYONE)
-    message = serializers.CharField(help_text="The message text to send. Does not support emojis currently. For Microsoft Teams, you can use basic HTML tags to format the message including <p>, <br>, <b>, <i>, and <a>.")
+    message = serializers.CharField(help_text="The message text to send. For Microsoft Teams, you can use basic HTML tags to format the message including <p>, <br>, <b>, <i>, and <a>. Mentions are supported for Zoom Web bots only. To mention a participant, write @{participant_uuid}, using the uuid from the participants endpoint.")
+    thread_id = serializers.CharField(
+        max_length=255,
+        required=False,
+        allow_null=True,
+        allow_blank=True,
+        help_text="The ID of the thread to reply in, taken from additional_data.thread_id on the chat message object. Only supported for Zoom.",
+    )
 
     def validate(self, data):
         to_value = data.get("to")
@@ -1100,11 +1108,204 @@ class BotChatMessageRequestSerializer(serializers.Serializer):
     def validate_message(self, value):
         if len(value) > 10000:
             raise serializers.ValidationError("Message must be less than 10000 characters")
+        return value
 
-        """Validate that the message only contains characters in the Basic Multilingual Plane (BMP)."""
-        for char in value:
-            if ord(char) > 0xFFFF:
-                raise serializers.ValidationError("Message cannot contain emojis or rare script characters.")
+
+PER_PARTICIPANT_VIDEO_RESOLUTION_CHOICES = ["none", "360p", "720p", "1080p"]
+
+
+@extend_schema_serializer(
+    examples=[
+        OpenApiExample(
+            "Current screenshare frame",
+            value={
+                "screenshare_resolution": "1080p",
+            },
+            description="Capture the current screenshare frame at 1080p. Webcams are not captured.",
+        ),
+        OpenApiExample(
+            "Webcams and screenshare",
+            value={
+                "webcam_resolution": "360p",
+                "screenshare_resolution": "720p",
+            },
+            description="Capture the current frame of every participant's webcam and screenshare",
+        ),
+    ]
+)
+class PerParticipantVideoSnapshotRequestSerializer(serializers.Serializer):
+    webcam_resolution = serializers.ChoiceField(
+        choices=PER_PARTICIPANT_VIDEO_RESOLUTION_CHOICES,
+        default="none",
+        help_text="Resolution for per-participant webcam frames. 'none' skips webcams. JPEG quality is determined by resolution: 360p (quality 70), 720p (quality 60), 1080p (quality 50). Defaults to 'none'.",
+    )
+    screenshare_resolution = serializers.ChoiceField(
+        choices=PER_PARTICIPANT_VIDEO_RESOLUTION_CHOICES,
+        default="360p",
+        help_text="Resolution for per-participant screenshare frames. 'none' skips screenshares. JPEG quality is determined by resolution: 360p (quality 70), 720p (quality 60), 1080p (quality 50). Defaults to '360p'.",
+    )
+
+    def validate(self, data):
+        if data.get("webcam_resolution") == "none" and data.get("screenshare_resolution") == "none":
+            raise serializers.ValidationError("At least one of webcam_resolution or screenshare_resolution must be set to a non-none value.")
+        return data
+
+
+class PerParticipantVideoFrameSerializer(serializers.Serializer):
+    participant_uuid = serializers.CharField(help_text="The UUID of the participant whose video this frame is from")
+    participant_user_uuid = serializers.CharField(allow_null=True, help_text="The user UUID of the participant, if available")
+    participant_name = serializers.CharField(allow_null=True, help_text="The name of the participant, if available")
+    source = serializers.ChoiceField(choices=["webcam", "screenshare"], help_text="Whether the frame is from the participant's webcam or screenshare")
+    frame = serializers.CharField(help_text="The base64-encoded image")
+    format = serializers.CharField(help_text="The image format of the frame. Always 'jpeg'.")
+    width = serializers.IntegerField(help_text="Width of the frame in pixels. The video is letterboxed to fit the requested resolution.")
+    height = serializers.IntegerField(help_text="Height of the frame in pixels")
+    timestamp_ms = serializers.IntegerField(help_text="When the frame was captured, in milliseconds since the Unix epoch")
+
+
+class PerParticipantVideoSnapshotSerializer(serializers.Serializer):
+    frames = PerParticipantVideoFrameSerializer(many=True, help_text="One frame per participant video source that was visible to the bot when the snapshot was taken. Empty if nothing matching the request was visible.")
+
+
+# The exact strings Zoom's emoji picker sends (mostly fully qualified), so a bot's reaction and a participant's
+# land on the same count. Emoji missing from Zoom's emoji data show as a blank reaction, so they aren't listed.
+ALLOWED_CHAT_MESSAGE_REACTION_EMOJIS = (
+    "😂",
+    "❤️",
+    "🤣",
+    "👍",
+    "😭",
+    "🙏",
+    "😘",
+    "🥰",
+    "😍",
+    "😊",
+    "🎉",
+    "😁",
+    "💕",
+    "🥺",
+    "😅",
+    "🔥",
+    "☺️",
+    "🤦",
+    "♥️",
+    "🤷",
+    "🙄",
+    "😆",
+    "🤗",
+    "😉",
+    "🎂",
+    "🤔",
+    "👏",
+    "🙂",
+    "😳",
+    "🥳",
+    "😎",
+    "👌",
+    "💜",
+    "😔",
+    "💪",
+    "✨",
+    "💖",
+    "👀",
+    "😋",
+    "😏",
+    "😢",
+    "👉",
+    "💗",
+    "😩",
+    "💯",
+    "💙",
+    "😃",
+    "✅",
+    "😮",
+    "👎",
+    "🚀",
+    "🙌",
+    "💡",
+    "📈",
+    "🤯",
+    "🧠",
+    "🤝",
+    "💰",
+    "🐐",
+    "⚡",
+    # Status and workflow reactions bots use to show progress on a request
+    "❌",
+    "⏹️",
+    "⏳",
+    "🔄",
+    "⚠️",
+    "🛑",
+    "🚧",
+    "🏁",
+    "📌",
+    "📝",
+    "🔍",
+    "🐛",
+    "🛠️",
+    "🤖",
+    "👋",
+    "🙋",
+    "✋",
+    "🤞",
+    "⭐",
+    "🧐",
+    "😬",
+    "\U0001f575",  # 🕵 without U+FE0F, as Zoom's picker sends it
+    "👆",
+    "👇",
+)
+
+# The only reactions a meeting that limits chat reactions allows
+LIMITED_CHAT_MESSAGE_REACTION_EMOJIS = ("👏", "👍", "😂", "😮", "❤️", "🎉")
+
+
+@extend_schema_serializer(
+    examples=[
+        OpenApiExample(
+            "Add a reaction",
+            value={"message_id": "msg_xxxxxxxxxxxxxxxx", "emoji": "👀"},
+            description="React to a chat message with 👀",
+        ),
+        OpenApiExample(
+            "Remove a reaction",
+            value={"message_id": "msg_xxxxxxxxxxxxxxxx", "emoji": "👀", "action": "remove"},
+            description="Remove the bot's 👀 reaction from a chat message",
+        ),
+    ]
+)
+class BotChatMessageReactionRequestSerializer(serializers.Serializer):
+    message_id = serializers.CharField(
+        max_length=32,
+        help_text="The id of the chat message to react to.",
+    )
+    emoji = serializers.CharField(
+        max_length=100,
+        trim_whitespace=True,
+        help_text="A single Unicode emoji, for example 👀 or ✅.",
+    )
+    action = serializers.ChoiceField(
+        choices=BotChatMessageReactionActions.values,
+        default=BotChatMessageReactionActions.ADD,
+        help_text="Whether to add the reaction or remove a reaction the bot added earlier.",
+    )
+    fallback_emoji = serializers.CharField(
+        max_length=100,
+        required=False,
+        allow_null=True,
+        trim_whitespace=True,
+        help_text=f"Zoom only. The reaction to use instead of emoji in meetings that limit chat reactions to {' '.join(LIMITED_CHAT_MESSAGE_REACTION_EMOJIS)}, when emoji isn't one of them. Must be one of those. Pass the same value when removing the reaction, so whichever one the bot put up is removed.",
+    )
+
+    def validate_emoji(self, value):
+        if value not in ALLOWED_CHAT_MESSAGE_REACTION_EMOJIS:
+            raise serializers.ValidationError(f"Unsupported emoji. Must be one of: {' '.join(ALLOWED_CHAT_MESSAGE_REACTION_EMOJIS)}")
+        return value
+
+    def validate_fallback_emoji(self, value):
+        if value is not None and value not in LIMITED_CHAT_MESSAGE_REACTION_EMOJIS:
+            raise serializers.ValidationError(f"Unsupported fallback emoji. Must be one of: {' '.join(LIMITED_CHAT_MESSAGE_REACTION_EMOJIS)}")
         return value
 
 
@@ -1186,13 +1387,13 @@ WEBSOCKET_SETTINGS_SCHEMA = {
                 },
                 "webcam_resolution": {
                     "type": "string",
-                    "enum": ["none", "360p", "720p", "1080p"],
+                    "enum": PER_PARTICIPANT_VIDEO_RESOLUTION_CHOICES,
                     "default": "360p",
                     "description": "Resolution for per-participant webcam video. 'none' disables webcam streaming. Framerate and JPEG quality are determined by resolution: 360p (2fps, quality 70), 720p (1fps, quality 60), 1080p (1fps, quality 50). Defaults to '360p'.",
                 },
                 "screenshare_resolution": {
                     "type": "string",
-                    "enum": ["none", "360p", "720p", "1080p"],
+                    "enum": PER_PARTICIPANT_VIDEO_RESOLUTION_CHOICES,
                     "default": "360p",
                     "description": "Resolution for per-participant screenshare video. 'none' disables screenshare streaming. Framerate and JPEG quality are determined by resolution: 360p (2fps, quality 70), 720p (1fps, quality 60), 1080p (1fps, quality 50). Defaults to '360p'.",
                 },
@@ -2231,7 +2432,7 @@ class PatchBotSerializer(BotValidationMixin, serializers.Serializer):
     meeting_url = serializers.CharField(help_text="The URL of the meeting to join, e.g. https://zoom.us/j/123?pwd=456", required=False)
     metadata = serializers.JSONField(help_text="JSON object containing metadata to associate with the bot", required=False)
     bot_name = serializers.CharField(help_text="The name of the bot, e.g. 'My Bot'", required=False, allow_blank=False)
-    bot_image = BotImageSerializer(help_text="The image for the bot", required=False, default=None)
+    bot_image = BotImageSerializer(help_text="The image for the bot. Set to null to remove the image.", required=False, allow_null=True)
     recording_settings = RecordingSettingsJSONField(
         help_text="The settings for the bot's recording. The settings specified here will completely replace the existing settings.",
         required=False,

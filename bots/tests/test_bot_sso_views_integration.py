@@ -4,7 +4,7 @@ import uuid
 import xml.etree.ElementTree as ET
 import zlib
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import MagicMock
 
 import redis
 from cryptography import x509
@@ -12,11 +12,12 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from django.conf import settings
-from django.test import Client, TransactionTestCase
+from django.test import Client, TransactionTestCase, override_settings
 from django.urls import reverse
 
 from accounts.models import Organization
 from bots.bot_sso_utils import create_google_meet_sign_in_session
+from bots.google_meet_bot_adapter.google_meet_ui_methods import GoogleMeetUIMethods
 from bots.models import Bot, BotLogin, BotLoginGroup, BotLoginPlatform, Project
 
 
@@ -153,7 +154,7 @@ class BotSsoViewsIntegrationTest(TransactionTestCase):
         if keys:
             redis_client.delete(*keys)
 
-    @patch.dict(os.environ, {"USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS": "false"})
+    @override_settings(USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS=False)
     def test_set_cookie_view_with_valid_session_when_secure_cookie_env_var_disabled(self):
         """When USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS=false, the cookie must
         not be Secure so the in-cluster HTTP sign-in flow can use it."""
@@ -176,7 +177,7 @@ class BotSsoViewsIntegrationTest(TransactionTestCase):
         self.assertTrue(cookie["httponly"])
         self.assertEqual(cookie["samesite"], "Lax")
 
-    @patch.dict(os.environ, {"USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS": "true"})
+    @override_settings(USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS=True)
     def test_set_cookie_view_with_valid_session_when_secure_cookie_env_var_enabled(self):
         """When USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS=true, the cookie keeps
         the Secure flag."""
@@ -413,3 +414,94 @@ class BotSsoViewsIntegrationTest(TransactionTestCase):
         sign_out_url = reverse("bot_sso:google_meet_sign_out")
         sign_out_response = self.client.get(sign_out_url)
         self.assertEqual(sign_out_response.status_code, 200)
+
+    def _set_sign_in_session_cookie(self, session_id, **mock_driver_kwargs):
+        ui_methods = self._ui_methods_with_mock_cookie_driver(session_id, **mock_driver_kwargs)
+        with self.assertLogs("bots.google_meet_bot_adapter.google_meet_ui_methods") as logs:
+            ui_methods.set_google_meet_sign_in_session_cookie(session_id)
+        return ui_methods.driver, logs.output
+
+    def _ui_methods_with_mock_cookie_driver(self, session_id, cdp_stores_cookie=True, set_cookie_raises=False):
+        """Returns GoogleMeetUIMethods with a mock driver that simulates whether CDP actually stores the cookie."""
+        ui_methods = GoogleMeetUIMethods()
+        ui_methods.driver = MagicMock()
+        cookie_stored = [False]
+
+        def execute_cdp_cmd(cmd, params):
+            if cmd == "Network.setCookie":
+                if set_cookie_raises:
+                    raise Exception("Sanitizing cookie failed")
+                cookie_stored[0] = cdp_stores_cookie
+                return {}
+            if cmd == "Network.getCookies":
+                return {"cookies": [{"name": "google_meet_sign_in_session_id", "value": session_id}] if cookie_stored[0] else []}
+            return {}
+
+        ui_methods.driver.execute_cdp_cmd.side_effect = execute_cdp_cmd
+        return ui_methods
+
+    @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN=None, USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS=True)
+    def test_cdp_sign_in_session_cookie_matches_set_cookie_view(self):
+        session_id = create_google_meet_sign_in_session(self.bot, self.google_meet_bot_login)
+
+        driver, logs = self._set_sign_in_session_cookie(session_id)
+        execute_cdp_cmd = driver.execute_cdp_cmd
+
+        execute_cdp_cmd.assert_any_call(
+            "Network.setCookie",
+            {
+                "name": "google_meet_sign_in_session_id",
+                "value": session_id,
+                "url": "https://app.example.com/",
+                "path": "/",
+                "secure": True,
+                "httpOnly": True,
+                "sameSite": "Lax",
+            },
+        )
+        execute_cdp_cmd.assert_any_call("Network.getCookies", {"urls": ["https://app.example.com/"]})
+        driver.get.assert_not_called()
+        self.assertTrue(any("Set Google Meet sign in session cookie via CDP" in line for line in logs))
+
+    @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN="attendee-app.ai.svc.cluster.local:8000", USE_SECURE_COOKIE_FOR_SIGNED_IN_GOOGLE_MEET_BOTS=False)
+    def test_cdp_sign_in_session_cookie_uses_internal_site_domain(self):
+        session_id = create_google_meet_sign_in_session(self.bot, self.google_meet_bot_login)
+
+        driver, _ = self._set_sign_in_session_cookie(session_id)
+
+        cookie_params = driver.execute_cdp_cmd.call_args_list[0].args[1]
+        self.assertEqual(cookie_params["url"], "http://attendee-app.ai.svc.cluster.local:8000/")
+        self.assertFalse(cookie_params["secure"])
+
+    @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN=None)
+    def test_sign_in_session_cookie_falls_back_to_navigation_when_cdp_cookie_not_stored(self):
+        session_id = create_google_meet_sign_in_session(self.bot, self.google_meet_bot_login)
+
+        driver, logs = self._set_sign_in_session_cookie(session_id, cdp_stores_cookie=False)
+
+        driver.get.assert_called_once_with(f"https://app.example.com{reverse('bot_sso:google_meet_set_cookie')}?session_id={session_id}")
+        self.assertTrue(any("WARNING" in line and "was not found after setting it via CDP" in line for line in logs))
+
+    @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN=None)
+    def test_sign_in_session_cookie_falls_back_to_navigation_when_cdp_raises(self):
+        session_id = create_google_meet_sign_in_session(self.bot, self.google_meet_bot_login)
+
+        driver, logs = self._set_sign_in_session_cookie(session_id, set_cookie_raises=True)
+
+        driver.get.assert_called_once()
+        self.assertTrue(any("Could not set Google Meet sign in session cookie via CDP" in line for line in logs))
+
+    @override_settings(SITE_DOMAIN="app.example.com", INTERNAL_SITE_DOMAIN=None)
+    def test_sign_in_session_cookie_raises_when_navigation_raises(self):
+        session_id = create_google_meet_sign_in_session(self.bot, self.google_meet_bot_login)
+        ui_methods = self._ui_methods_with_mock_cookie_driver(session_id, cdp_stores_cookie=False)
+        ui_methods.driver.get.side_effect = Exception("Navigation failed")
+
+        with self.assertRaisesMessage(Exception, "Navigation failed"):
+            ui_methods.set_google_meet_sign_in_session_cookie(session_id)
+
+    def test_sign_in_session_cookie_not_set_without_session_id(self):
+        driver, _ = self._set_sign_in_session_cookie(None)
+
+        driver.execute_cdp_cmd.assert_not_called()
+        driver.get.assert_not_called()
