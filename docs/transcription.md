@@ -146,13 +146,12 @@ Example: `OPENAI_BASE_URL=https://your-proxy.com/v1` and `OPENAI_MODEL_NAME=whis
 
 #### Note on ElevenLabs webhooks for async transcription
 
-For Attendee self-hosters only. When `USE_THIRD_PARTY_TRANSCRIPTION_JOBS_FOR_ELEVENLABS_ASYNC_TRANSCRIPTION` is set to `true`, async transcriptions are submitted to ElevenLabs in webhook mode, and ElevenLabs delivers the result to `https://<your-attendee-domain>/external_webhooks/elevenlabs`. Create a speech-to-text webhook with HMAC authentication for that URL in your ElevenLabs workspace settings.
+For Attendee self-hosters only. When the `USE_THIRD_PARTY_TRANSCRIPTION_JOBS_FOR_ELEVENLABS_ASYNC_TRANSCRIPTION` environment variable is set to `true`, async transcriptions are submitted to ElevenLabs in webhook mode, and ElevenLabs delivers the result to a webhook endpoint in Attendee. There are two endpoints:
 
-To verify that these events really come from ElevenLabs, set this environment variable:
+- `https://<your-attendee-domain>/external_webhooks/elevenlabs/projects/<project_id>` (recommended): Verifies that each event really comes from ElevenLabs. In your ElevenLabs workspace settings, create a speech-to-text webhook with HMAC authentication for this URL. Then enter the secret ElevenLabs shows you as the Webhook Secret of the project's ElevenLabs credentials in the Settings > Credentials page, which also shows the exact URL once the secret is saved. Attendee checks the `ElevenLabs-Signature` header of every event and responds with status 400 to events that are unsigned, signed with another secret, or more than 30 minutes old. Events are also rejected if the project has no webhook secret.
+- `https://<your-attendee-domain>/external_webhooks/elevenlabs` (legacy): Shared by all projects and does not verify the events. Once a project has a webhook secret, this endpoint ignores events for that project's transcriptions, so point the ElevenLabs webhook at the project's own endpoint before saving the secret.
 
-- `ELEVENLABS_WEBHOOK_SECRET`: The secret ElevenLabs shows when the webhook is created (default: not set or empty, the signature is not verified)
-
-When it is set, Attendee checks the `ElevenLabs-Signature` header of every event and responds with status 400 to events that are unsigned, signed with another secret, or more than 30 minutes old. If several ElevenLabs webhooks post to the same Attendee deployment, for example from different ElevenLabs workspaces, list their secrets separated by commas. A value that contains only commas or whitespace between them is treated as a misconfiguration and every event is rejected.
+Editing the ElevenLabs credentials replaces both the API key and the webhook secret, so enter the webhook secret again when you change the API key.
 
 ### Custom Async (Bring Your Own Platform)
 

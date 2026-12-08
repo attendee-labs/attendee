@@ -26,6 +26,11 @@ urlpatterns = [
         name="external-webhook-elevenlabs",
     ),
     path(
+        "elevenlabs/projects/<str:object_id>",
+        external_webhooks_views.ExternalWebhookElevenLabsProjectView.as_view(),
+        name="external-webhook-elevenlabs-project",
+    ),
+    path(
         "zoom/oauth_apps/<str:object_id>",
         external_webhooks_views.ExternalWebhookZoomOAuthAppView.as_view(),
         name="external-webhook-zoom-oauth-app",

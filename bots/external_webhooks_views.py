@@ -13,7 +13,7 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from .models import CalendarNotificationChannel, ThirdPartyTranscriptionJob, ThirdPartyTranscriptionJobStates, TranscriptionProviders, ZoomOAuthApp, ZoomOAuthConnection
+from .models import CalendarNotificationChannel, Credentials, Project, ThirdPartyTranscriptionJob, ThirdPartyTranscriptionJobStates, TranscriptionProviders, ZoomOAuthApp, ZoomOAuthConnection
 from .stripe_utils import process_checkout_session_completed, process_customer_updated, process_payment_intent_succeeded
 from .tasks.process_utterance_group_for_async_transcription_upon_third_party_job_termination_task import process_utterance_group_for_async_transcription_upon_third_party_job_termination
 from .zoom_oauth_connections_utils import _upsert_zoom_meeting_to_zoom_oauth_connection_mapping, _verify_zoom_webhook_signature, compute_zoom_webhook_validation_response
@@ -210,12 +210,12 @@ class ExternalWebhookZoomOAuthAppView(View):
 ELEVENLABS_WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = 30 * 60
 
 
-def _verify_elevenlabs_webhook_signature(body: bytes, signature_header: str | None, secrets: list[str]) -> bool:
+def _verify_elevenlabs_webhook_signature(body: bytes, signature_header: str | None, secret: str) -> bool:
     """
     Verify the ElevenLabs-Signature header, which has the form "t=<unix timestamp>,v0=<hex digest>".
     The digest is the HMAC-SHA256 of "<timestamp>.<raw request body>", keyed with the webhook's secret.
     """
-    if not signature_header:
+    if not signature_header or not secret:
         return False
 
     timestamp = None
@@ -234,15 +234,20 @@ def _verify_elevenlabs_webhook_signature(body: bytes, signature_header: str | No
     if abs(int(time.time()) - int(timestamp)) > ELEVENLABS_WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS:
         return False
 
-    signed_payload = timestamp.encode("utf-8") + b"." + body
+    expected_signature = hmac.new(secret.encode("utf-8"), timestamp.encode("utf-8") + b"." + body, hashlib.sha256).hexdigest()
     is_valid = False
-    for secret in secrets:
-        expected_signature = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
-        for signature in signatures:
-            # Compared as bytes because compare_digest raises on non-ASCII strings
-            if hmac.compare_digest(expected_signature.encode("utf-8"), signature.encode("utf-8")):
-                is_valid = True
+    for signature in signatures:
+        # Compared as bytes because compare_digest raises on non-ASCII strings
+        if hmac.compare_digest(expected_signature.encode("utf-8"), signature.encode("utf-8")):
+            is_valid = True
     return is_valid
+
+
+def _get_elevenlabs_webhook_secret(project: Project) -> str | None:
+    elevenlabs_credentials_record = project.credentials.filter(credential_type=Credentials.CredentialTypes.ELEVENLABS).first()
+    if not elevenlabs_credentials_record:
+        return None
+    return (elevenlabs_credentials_record.get_credentials() or {}).get("webhook_secret") or None
 
 
 @method_decorator(csrf_exempt, name="dispatch")
@@ -250,23 +255,15 @@ class ExternalWebhookElevenLabsView(View):
     """
     View to handle ElevenLabs speech-to-text webhook events.
     This endpoint is called by ElevenLabs when a third party transcription job completes or fails.
-    The signature is verified when the ELEVENLABS_WEBHOOK_SECRET environment variable is set. When it is unset or empty any payload is accepted,
-    which is tolerable because the payload is only used to identify the job and whether it succeeded;
+    The signature is not verified because the payload is only used to identify the job and whether it succeeded;
     the transcript itself is fetched from the ElevenLabs API.
+    Projects that want their events verified use ExternalWebhookElevenLabsProjectView instead. This endpoint ignores their jobs.
     """
 
     def post(self, request, *args, **kwargs):
-        secrets_env_var = os.getenv("ELEVENLABS_WEBHOOK_SECRET", "").strip()
-        if secrets_env_var:
-            secrets = [secret.strip() for secret in secrets_env_var.split(",") if secret.strip()]
-            if not secrets:
-                # Fail closed: a value like "," means verification was intended but no secret was provided
-                logger.error("ELEVENLABS_WEBHOOK_SECRET is set but contains no secrets, rejecting ElevenLabs webhook")
-                return HttpResponse(status=400)
-            if not _verify_elevenlabs_webhook_signature(body=request.body, signature_header=request.headers.get("ElevenLabs-Signature"), secrets=secrets):
-                logger.error("Invalid ElevenLabs webhook signature")
-                return HttpResponse(status=400)
+        return self._process_event(request)
 
+    def _process_event(self, request, project=None):
         try:
             event = json.loads(request.body)
         except json.JSONDecodeError as e:
@@ -288,9 +285,18 @@ class ExternalWebhookElevenLabsView(View):
 
         logger.info(f"Received ElevenLabs webhook event {event_type} for request {request_id}")
 
-        third_party_transcription_job = ThirdPartyTranscriptionJob.objects.filter(provider=TranscriptionProviders.ELEVENLABS, provider_job_id=request_id).first()
+        third_party_transcription_jobs = ThirdPartyTranscriptionJob.objects.filter(provider=TranscriptionProviders.ELEVENLABS, provider_job_id=request_id)
+        if project:
+            # Other projects that share the ElevenLabs workspace have their events delivered here too
+            third_party_transcription_jobs = third_party_transcription_jobs.filter(recording__bot__project=project)
+        third_party_transcription_job = third_party_transcription_jobs.first()
         if not third_party_transcription_job:
             logger.warning(f"No third party transcription job found for ElevenLabs request {request_id}")
+            return HttpResponse(status=200)
+
+        # Otherwise this endpoint would be a way around the signature verification of the project's own endpoint
+        if not project and _get_elevenlabs_webhook_secret(third_party_transcription_job.recording.bot.project):
+            logger.warning(f"Ignoring unverified ElevenLabs webhook event for request {request_id} because its project has a webhook secret")
             return HttpResponse(status=200)
 
         # Conditional update so a duplicate webhook doesn't launch the termination task twice
@@ -302,6 +308,27 @@ class ExternalWebhookElevenLabsView(View):
         process_utterance_group_for_async_transcription_upon_third_party_job_termination.delay(third_party_transcription_job.id)
 
         return HttpResponse(status=200)
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class ExternalWebhookElevenLabsProjectView(ExternalWebhookElevenLabsView):
+    """
+    View to handle the ElevenLabs speech-to-text webhook events of a single project.
+    Every event must be signed with the webhook secret from the project's ElevenLabs credentials.
+    """
+
+    def post(self, request, object_id):
+        project = Project.objects.filter(object_id=object_id).first()
+        webhook_secret = _get_elevenlabs_webhook_secret(project) if project else None
+        if not webhook_secret:
+            logger.error("Received ElevenLabs webhook event for a project that does not exist or has no webhook secret")
+            return HttpResponse(status=400)
+
+        if not _verify_elevenlabs_webhook_signature(body=request.body, signature_header=request.headers.get("ElevenLabs-Signature"), secret=webhook_secret):
+            logger.error(f"Invalid ElevenLabs webhook signature for project {project.object_id}")
+            return HttpResponse(status=400)
+
+        return self._process_event(request, project=project)
 
 
 @method_decorator(csrf_exempt, name="dispatch")
