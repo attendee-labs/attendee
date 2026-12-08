@@ -432,8 +432,11 @@ class BotMicrophoneWatcher {
     // The host's "Ask to Unmute" opens a dialog that waits for the participant to accept, and no
     // one is there to accept it for the bot, so the bot accepts it itself. That unmutes the bot,
     // even when participants can't unmute themselves, and processCurrentUserChange then clears
-    // mutedByOtherParticipant, so the bot's next audio is heard.
+    // mutedByOtherParticipant, so the bot's next audio is heard. Only when the bot mutes itself
+    // between voice agent turns (ENABLE_VOICE_AGENT_AUTOMUTE).
     processUnmuteByHostDialogChange(unmuteByHost) {
+      if (!window.initialData?.muteBotBetweenVoiceAgentTurns) return;
+
       const visible = !!unmuteByHost?.visible;
       const wasVisible = this.unmuteByHostDialogVisible;
       this.unmuteByHostDialogVisible = visible;
