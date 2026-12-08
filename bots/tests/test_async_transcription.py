@@ -1127,9 +1127,12 @@ class TestShouldCreateThirdPartyTranscriptionJob(ElevenLabsAsyncTranscriptionTes
 class TestCreateThirdPartyTranscriptionJob(ElevenLabsAsyncTranscriptionTestCase):
     """Tests for submitting an utterance group to ElevenLabs as a third party transcription job."""
 
+    @mock.patch.dict(os.environ)
     @mock.patch("bots.transcription_utils.requests.post")
     @mock.patch("bots.transcription_utils.get_mp3_for_utterance_group")
     def test_creates_a_pending_job_without_writing_transcriptions(self, mock_get_mp3, mock_post):
+        # The environment is restored after the test
+        os.environ.pop("ELEVENLABS_WEBHOOK_ID", None)
         utterances = self._create_utterances(count=3)
         mock_get_mp3.return_value = b"fake-mp3-data"
         mock_post.return_value = _mock_response(202, {"request_id": "request-abc", "transcription_id": "transcription-def"})
