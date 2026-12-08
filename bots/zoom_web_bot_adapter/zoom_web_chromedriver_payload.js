@@ -1563,6 +1563,9 @@ class UserManager {
       );
       this.newUsersListSynced(uniqueUsers);
       this.detectScreenShareChange(user);
+      if (user.self) {
+        botMicrophone.selfMuteChanged(user.muted);
+      }
     }
 
     newUsersListSynced(newUsersList) {
@@ -1744,7 +1747,50 @@ async function turnOnCamera() {
     }
 }
 
+// The bot's own microphone. The bot turns it on whenever it plays audio, so once someone else in
+// the meeting mutes it, it stays muted until someone unmutes it, instead of unmuting with the next audio.
+const botMicrophone = {
+    // Whether the bot last turned its mic on (true) or off (false)
+    wantsOn: false,
+    // The bot's mute state from its last user event, or null before the first one that has it
+    muted: null,
+    mutedByOtherParticipant: false,
+
+    selfMuteChanged(muted) {
+        if (typeof muted !== 'boolean' || muted === this.muted) {
+            return;
+        }
+        const wasMuted = this.muted;
+        this.muted = muted;
+
+        // Muted while the bot wanted its mic on: someone else muted it
+        if (muted && wasMuted === false && this.wantsOn && !this.mutedByOtherParticipant) {
+            this.mutedByOtherParticipant = true;
+            window.ws?.sendJson({
+                type: 'BotMediaDeviceStateChangedByOtherParticipant',
+                other_participant_id: null,
+                change_type: 'mute_microphone'
+            });
+            return;
+        }
+
+        // The bot doesn't unmute itself while muted by someone else, so a person unmuted it
+        if (!muted && this.mutedByOtherParticipant) {
+            this.mutedByOtherParticipant = false;
+            this.wantsOn = true;
+            window.ws?.sendJson({
+                type: 'BotMicrophoneUnmutedByOtherParticipant'
+            });
+        }
+    },
+};
+
 function turnOnMic() {
+    if (botMicrophone.mutedByOtherParticipant) {
+        console.log("Not turning on the microphone: someone in the meeting muted the bot");
+        return;
+    }
+    botMicrophone.wantsOn = true;
     // Click microphone button to turn it on
     const microphoneButton = document.querySelector(`button[aria-label="${turnOnMicArialLabel}"]`) || document.querySelector(`div[aria-label="${turnOnMicArialLabel}"]`);
     if (microphoneButton) {
@@ -1756,6 +1802,7 @@ function turnOnMic() {
 }
 
 function turnOffMic() {
+    botMicrophone.wantsOn = false;
     // Click microphone button to turn it off
     const microphoneButton = document.querySelector(`button[aria-label="${turnOffMicArialLabel}"]`) || document.querySelector(`div[aria-label="${turnOffMicArialLabel}"]`);
     if (microphoneButton) {
