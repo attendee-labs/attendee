@@ -379,6 +379,8 @@ window.meetingChatListWatcher = meetingChatListWatcher;
 // also off while the bot joins and comes on when it joins the audio muted, so it only counts when
 // the bit went from on to off while the bot was in the audio. While muted by someone else, the bot
 // doesn't unmute itself (turnOnMic in zoom_web_chromedriver_payload.js checks mutedByOtherParticipant).
+// A false positive would keep the bot from talking, so this only runs when the bot mutes itself
+// between voice agent turns (ENABLE_VOICE_AGENT_AUTOMUTE).
 class BotMicrophoneWatcher {
     static MUTED_BY_OTHER_PARTICIPANT_CAPS_BIT = 1;
 
@@ -392,6 +394,7 @@ class BotMicrophoneWatcher {
     }
 
     processCurrentUserChange(currentUser, isHost) {
+      if (!window.initialData?.muteBotBetweenVoiceAgentTurns) return;
       if (!currentUser || currentUser === this.lastCurrentUser) return;
       this.lastCurrentUser = currentUser;
 
