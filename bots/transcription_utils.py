@@ -546,8 +546,8 @@ def create_third_party_transcription_job_via_elevenlabs_from_mp3(
     # The request returns early and the transcription is delivered to the speech-to-text webhooks configured in ElevenLabs
     data["webhook"] = True
     # Without a webhook_id, ElevenLabs sends the transcription to every speech-to-text webhook configured in the workspace
-    if os.getenv("ELEVENLABS_WEBHOOK_ID"):
-        data["webhook_id"] = os.getenv("ELEVENLABS_WEBHOOK_ID")
+    if transcription_settings.elevenlabs_webhook_id():
+        data["webhook_id"] = transcription_settings.elevenlabs_webhook_id()
     headers = {
         "xi-api-key": api_key,
     }

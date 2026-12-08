@@ -146,10 +146,12 @@ Example: `OPENAI_BASE_URL=https://your-proxy.com/v1` and `OPENAI_MODEL_NAME=whis
 
 #### Note on webhook mode for async transcription
 
-For Attendee self-hosters only. By default, async transcription waits for ElevenLabs to return the transcript in the response. To have ElevenLabs deliver the result to a webhook instead, set these environment variables:
+For Attendee self-hosters only. By default, async transcription waits for ElevenLabs to return the transcript in the response. To have ElevenLabs deliver the result to a webhook instead, set the environment variable `USE_THIRD_PARTY_TRANSCRIPTION_JOBS_FOR_ELEVENLABS_ASYNC_TRANSCRIPTION` to `true` (default: `false`). This requires a speech-to-text webhook in your ElevenLabs workspace that points to `https://<your-attendee-host>/external_webhooks/elevenlabs`.
 
-- `USE_THIRD_PARTY_TRANSCRIPTION_JOBS_FOR_ELEVENLABS_ASYNC_TRANSCRIPTION`: Set to `true` to enable webhook mode (default: `false`). Requires a speech-to-text webhook in your ElevenLabs workspace that points to `https://<your-attendee-host>/external_webhooks/elevenlabs`.
-- `ELEVENLABS_WEBHOOK_ID`: The ID of the ElevenLabs webhook to deliver the results to, sent as ElevenLabs' `webhook_id` parameter (default: not set). When it is not set, ElevenLabs sends the results to every speech-to-text webhook configured in the workspace. Set it when several Attendee deployments (such as dev and test) share one ElevenLabs workspace, so each deployment only receives its own results.
+By default, ElevenLabs sends the results to every speech-to-text webhook configured in the workspace. To send them to one webhook only, for example when several workloads (such as dev and test) share one ElevenLabs workspace, set the webhook's ID. It is sent as ElevenLabs' `webhook_id` parameter and only has an effect in webhook mode:
+
+- `transcription_settings.elevenlabs.webhook_id`: Sets the webhook ID for a single bot or async transcription.
+- `ELEVENLABS_WEBHOOK_ID`: Environment variable that sets the webhook ID for all requests that don't set `transcription_settings.elevenlabs.webhook_id` (default: not set).
 
 ### Custom Async (Bring Your Own Platform)
 
