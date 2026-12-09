@@ -2457,13 +2457,13 @@ const handleAudioTrack = async (event) => {
   }
 };
 
-const webcamSenderTracker = new WebcamSenderTracker();
-new WebcamKeyframeRedrawBurster(webcamSenderTracker);
+// The bot's peer connections, so the BotOutputManager can find the senders of the bot's webcam
+const botPeerConnections = new Set();
 
 new RTCInterceptor({
     onPeerConnectionCreate: (peerConnection) => {
         console.log('New RTCPeerConnection created:', peerConnection);
-        webcamSenderTracker.addPeerConnection(peerConnection);
+        botPeerConnections.add(peerConnection);
         peerConnection.addEventListener('datachannel', (event) => {
             console.log('datachannel', event);
             if (event.channel.label === "collections") {               
@@ -2851,6 +2851,14 @@ botOutputManager = new BotOutputManager({
     turnOffScreenshare: turnOffScreenshare,
     turnOnMic: turnOnMic,
     turnOffMic: turnOffMic,
+    getPeerConnections: () => {
+        for (const peerConnection of botPeerConnections) {
+            if (peerConnection.connectionState === 'closed')
+                botPeerConnections.delete(peerConnection);
+        }
+        return botPeerConnections;
+    },
+    burstStaticImageRedrawOnKeyframe: true,
 });
 
 window.botOutputManager = botOutputManager;
