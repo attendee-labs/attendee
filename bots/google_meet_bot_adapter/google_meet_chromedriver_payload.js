@@ -2457,9 +2457,13 @@ const handleAudioTrack = async (event) => {
   }
 };
 
+const webcamSenderTracker = new WebcamSenderTracker();
+new WebcamKeyframeRedrawBurster(webcamSenderTracker);
+
 new RTCInterceptor({
     onPeerConnectionCreate: (peerConnection) => {
         console.log('New RTCPeerConnection created:', peerConnection);
+        webcamSenderTracker.addPeerConnection(peerConnection);
         peerConnection.addEventListener('datachannel', (event) => {
             console.log('datachannel', event);
             if (event.channel.label === "collections") {               

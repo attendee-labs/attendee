@@ -3054,9 +3054,14 @@ const handleVideoTrack = async (event) => {
 // LOOK FOR https://api.flightproxy.skype.com/api/v2/cpconv
 
 // LOOK FOR https://teams.live.com/api/chatsvc/consumer/v1/threads?view=msnp24Equivalent&threadIds=19%3Ameeting_Y2U4ZDk5NzgtOWQwYS00YzNjLTg2ODktYmU5MmY2MGEyNzJj%40thread.v2
+const webcamSenderTracker = new WebcamSenderTracker();
+new WebcamKeyframeRedrawBurster(webcamSenderTracker);
+new WebcamStaticImageDegradationPreferenceSetter(webcamSenderTracker);
+
 new RTCInterceptor({
     onPeerConnectionCreate: (peerConnection) => {
         realConsole?.log('New RTCPeerConnection created:', peerConnection);
+        webcamSenderTracker.addPeerConnection(peerConnection);
 
         // Unique id so downstream consumers can tell which peer connection a
         // given stats/state message belongs to (Teams creates several).

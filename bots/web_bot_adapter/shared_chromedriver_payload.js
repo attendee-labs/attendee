@@ -30,6 +30,8 @@ class BotVideoOutputStream {
         this.canvas.height = this.canvasHeightForImage;
         this.canvasCtx = this.canvas.getContext("2d");
         this.imageRedrawInterval = null;
+        this.imageRedrawBurstInterval = null;
+        this.imageRedrawBurstTimeout = null;
         this.imageToDraw = null;
         this.imageDrawParams = null;
 
@@ -81,12 +83,10 @@ class BotVideoOutputStream {
             this.canvas.width = this.canvasWidthForImage;
             this.canvas.height = this.canvasHeightForImage;
             this.imageDrawParams = this.calculateImageDrawParamsForLetterBoxing(this.imageToDraw.width, this.imageToDraw.height);
-            this.canvasCtx.drawImage(this.imageToDraw, this.imageDrawParams.offsetX, this.imageDrawParams.offsetY, this.imageDrawParams.width, this.imageDrawParams.height);
+            this._drawImage();
             // Set up an interval that redraws the image every 1000ms. Needed to work in Teams.
             if (!this.imageRedrawInterval) {
-                this.imageRedrawInterval = setInterval(() => {
-                    this.canvasCtx.drawImage(this.imageToDraw, this.imageDrawParams.offsetX, this.imageDrawParams.offsetY, this.imageDrawParams.width, this.imageDrawParams.height);
-                }, 1000);
+                this.imageRedrawInterval = setInterval(() => this._drawImage(), 1000);
             }
             this.ensureInputOn();
 
@@ -357,7 +357,33 @@ class BotVideoOutputStream {
         }
     }
 
+    _drawImage() {
+        this.canvasCtx.drawImage(this.imageToDraw, this.imageDrawParams.offsetX, this.imageDrawParams.offsetY, this.imageDrawParams.width, this.imageDrawParams.height);
+    }
+
+    // Redraws the static image at 30 fps for a few seconds. Call this when the encoder sends a new keyframe.
+    // The keyframe of a static image starts out heavily compressed, and the encoder sharpens it a little with each
+    // following frame. At the normal 1 fps redraw that takes about a minute; at 30 fps it takes a few seconds.
+    burstImageRedraw(durationMs = 5000) {
+        if (!this.imageRedrawInterval)
+            return; // Not showing a static image
+        clearTimeout(this.imageRedrawBurstTimeout);
+        if (!this.imageRedrawBurstInterval)
+            this.imageRedrawBurstInterval = setInterval(() => this._drawImage(), 33);
+        this.imageRedrawBurstTimeout = setTimeout(() => this._stopImageRedrawBurst(), durationMs);
+    }
+
+    _stopImageRedrawBurst() {
+        clearTimeout(this.imageRedrawBurstTimeout);
+        this.imageRedrawBurstTimeout = null;
+        if (this.imageRedrawBurstInterval) {
+            clearInterval(this.imageRedrawBurstInterval);
+            this.imageRedrawBurstInterval = null;
+        }
+    }
+
     _stopImageRedrawInterval() {
+        this._stopImageRedrawBurst();
         if (this.imageRedrawInterval) {
             clearInterval(this.imageRedrawInterval);
             this.imageRedrawInterval = null;
@@ -1069,6 +1095,126 @@ class BotOutputManager {
         }, 60000);
     }
 }
+// Keeps track of the bot's peer connections, so we can find the senders that are sending the bot's webcam video.
+class WebcamSenderTracker {
+    constructor() {
+        this.peerConnections = new Set();
+    }
+
+    addPeerConnection(peerConnection) {
+        this.peerConnections.add(peerConnection);
+    }
+
+    getWebcamSenders() {
+        // The platforms send clones of the bot's webcam track (see BotOutputManager), and clones keep the source track's label.
+        const webcamTrackLabel = window.botOutputManager?.webcamVideoOutputStream?.sourceVideoTrack?.label;
+        if (!webcamTrackLabel)
+            return [];
+
+        const webcamSenders = [];
+        for (const peerConnection of this.peerConnections) {
+            if (peerConnection.connectionState === 'closed') {
+                this.peerConnections.delete(peerConnection);
+                continue;
+            }
+            for (const sender of peerConnection.getSenders()) {
+                if (sender.track?.kind === 'video' && sender.track.readyState === 'live' && sender.track.label === webcamTrackLabel)
+                    webcamSenders.push(sender);
+            }
+        }
+        return webcamSenders;
+    }
+}
+
+// Calls a function every second while the bot's webcam is showing a static image. Errors are reported at most once a minute.
+class StaticImageWebcamPoller {
+    static POLL_INTERVAL_MS = 1000;
+    static ERROR_REPORT_INTERVAL_MS = 60000;
+
+    constructor(name, poll) {
+        this.lastErrorReportedAt = null;
+        setInterval(() => {
+            const webcamVideoOutputStream = window.botOutputManager?.webcamVideoOutputStream;
+            poll(webcamVideoOutputStream, !!webcamVideoOutputStream?.imageRedrawInterval).catch((error) => {
+                const now = Date.now();
+                if (this.lastErrorReportedAt !== null && now - this.lastErrorReportedAt < StaticImageWebcamPoller.ERROR_REPORT_INTERVAL_MS)
+                    return;
+                this.lastErrorReportedAt = now;
+                window.ws?.sendJson({ type: name + 'Error', error: error?.message || String(error) });
+            });
+        }, StaticImageWebcamPoller.POLL_INTERVAL_MS);
+    }
+}
+
+// The bot redraws a static image only once a second. When the encoder sends a new keyframe (when the bot joins, when
+// the platform changes the resolution it wants, after packet loss), the keyframe starts out heavily compressed and the
+// encoder sharpens it a little with each following frame, so at 1 fps the image stays blurry for up to a minute.
+// So when the encoder sends a new keyframe, redraw the image at 30 fps for a few seconds.
+class WebcamKeyframeRedrawBurster {
+    constructor(webcamSenderTracker) {
+        this.webcamSenderTracker = webcamSenderTracker;
+        // outbound-rtp stats id -> "keyFramesEncoded/frameWidth/frameHeight" at the last poll
+        this.encoderStateByStream = new Map();
+        new StaticImageWebcamPoller('WebcamKeyframeRedrawBurster', (webcamVideoOutputStream, showingStaticImage) => this.burstOnNewKeyframe(webcamVideoOutputStream, showingStaticImage));
+    }
+
+    async burstOnNewKeyframe(webcamVideoOutputStream, showingStaticImage) {
+        if (!showingStaticImage)
+            return;
+
+        let sawNewKeyframe = false;
+        for (const sender of this.webcamSenderTracker.getWebcamSenders()) {
+            const stats = await sender.getStats();
+            stats.forEach((stat) => {
+                if (stat.type !== 'outbound-rtp' || !stat.keyFramesEncoded)
+                    return;
+                // When the resolution changes, Chrome restarts the encoder, which sends a new keyframe but resets
+                // keyFramesEncoded to 1. So look for any change, not just an increase.
+                const encoderState = `${stat.keyFramesEncoded}/${stat.frameWidth}/${stat.frameHeight}`;
+                if (encoderState !== this.encoderStateByStream.get(stat.id))
+                    sawNewKeyframe = true;
+                this.encoderStateByStream.set(stat.id, encoderState);
+            });
+        }
+
+        if (sawNewKeyframe)
+            webcamVideoOutputStream.burstImageRedraw();
+    }
+}
+
+// When Chrome's first bandwidth estimate in a call is low, it lowers the resolution of the webcam video, and only raises
+// it again after about 60 frames, which takes a minute at the 1 fps a static image is redrawn at. For a static image,
+// resolution matters more than frame rate, so while one is showing, tell Chrome to lower the frame rate instead.
+class WebcamStaticImageDegradationPreferenceSetter {
+    constructor(webcamSenderTracker) {
+        this.webcamSenderTracker = webcamSenderTracker;
+        // sender -> its degradationPreference before we changed it
+        this.originalDegradationPreferenceBySender = new Map();
+        new StaticImageWebcamPoller('WebcamStaticImageDegradationPreferenceSetter', (webcamVideoOutputStream, showingStaticImage) => this.update(showingStaticImage));
+    }
+
+    async update(showingStaticImage) {
+        for (const sender of this.webcamSenderTracker.getWebcamSenders()) {
+            const parameters = sender.getParameters();
+            if (showingStaticImage) {
+                // The platform can reset the sender's parameters, so check every time
+                if (parameters.degradationPreference === 'maintain-resolution')
+                    continue;
+                if (!this.originalDegradationPreferenceBySender.has(sender))
+                    this.originalDegradationPreferenceBySender.set(sender, parameters.degradationPreference);
+                parameters.degradationPreference = 'maintain-resolution';
+            } else {
+                if (!this.originalDegradationPreferenceBySender.has(sender))
+                    continue;
+                // Chrome behaves as 'balanced' when degradationPreference is not set
+                parameters.degradationPreference = this.originalDegradationPreferenceBySender.get(sender) ?? 'balanced';
+                this.originalDegradationPreferenceBySender.delete(sender);
+            }
+            await sender.setParameters(parameters);
+        }
+    }
+}
+
 // Tells the adapter that captions are being generated, so it can check that per-participant audio is being captured while people speak.
 // Only sends whether a caption was seen, not the caption itself, and at most once a minute.
 class CaptionActivityReporter {
