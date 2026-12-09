@@ -526,6 +526,7 @@ class BotOutputManager {
      * @param {boolean} [callOriginalGetUserMedia=false]
      * @param {boolean} [burstStaticImageRedrawOnKeyframe=false] See StaticImageWebcamEncoderTuner. Needs getPeerConnections.
      * @param {boolean} [maintainResolutionForStaticImage=false] See StaticImageWebcamEncoderTuner. Needs getPeerConnections.
+     * @param {boolean} [doubleStaticImageLayerResolution=false] See StaticImageWebcamEncoderTuner.
      */
     constructor({
         turnOnWebcam = () => {},
@@ -538,6 +539,7 @@ class BotOutputManager {
         callOriginalGetUserMedia = false,
         burstStaticImageRedrawOnKeyframe = false,
         maintainResolutionForStaticImage = false,
+        doubleStaticImageLayerResolution = false,
     } = {}) {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
             throw new Error("navigator.mediaDevices.getUserMedia is not available in this context.");
@@ -590,12 +592,13 @@ class BotOutputManager {
             stopMicFollowingAudio: () => this.stopMicFollowingAudio(),
         });
 
-        if (getPeerConnections && (burstStaticImageRedrawOnKeyframe || maintainResolutionForStaticImage)) {
+        if ((getPeerConnections && (burstStaticImageRedrawOnKeyframe || maintainResolutionForStaticImage)) || doubleStaticImageLayerResolution) {
             this.staticImageWebcamEncoderTuner = new StaticImageWebcamEncoderTuner({
                 webcamVideoOutputStream: this.webcamVideoOutputStream,
                 getPeerConnections: getPeerConnections,
                 burstRedrawOnKeyframe: burstStaticImageRedrawOnKeyframe,
                 maintainResolution: maintainResolutionForStaticImage,
+                doubleLayerResolution: doubleStaticImageLayerResolution,
             });
         }
 
@@ -1111,7 +1114,7 @@ class BotOutputManager {
     }
 }
 // The bot redraws a static image only once a second, which the encoders handle badly. This checks the webcam's
-// senders every second and works around it in two ways, each enabled by a BotOutputManager option:
+// senders every second and works around it in up to three ways, each enabled by a BotOutputManager option:
 //
 // burstRedrawOnKeyframe: When the encoder sends a new keyframe (when the bot joins, when the platform changes the
 // resolution it wants, after packet loss), the keyframe starts out heavily compressed and the encoder sharpens it
@@ -1121,15 +1124,26 @@ class BotOutputManager {
 // maintainResolution: When Chrome's first bandwidth estimate in a call is low, it lowers the resolution of the
 // webcam video, and only raises it again after about 60 frames, which takes a minute at 1 fps. For a static image,
 // resolution matters more than frame rate, so while one is showing, tell Chrome to lower the frame rate instead.
+//
+// doubleLayerResolution: The platform sends the webcam as several simulcast layers of different sizes and only turns
+// on the layers that viewers ask for. A viewer with the bot in a small tile, such as a 6-person Zoom gallery, asks
+// for the smallest layer (320x160 from our 1280x640 canvas). The platform's server forwards a layer without looking
+// at its size, so while a static image is showing, encode each layer at twice the width and height the platform
+// sets. The layer's bitrate limit stays the same, which is plenty for a static image at 1 fps.
 class StaticImageWebcamEncoderTuner {
     static POLL_INTERVAL_MS = 1000;
     static ERROR_REPORT_INTERVAL_MS = 60000;
 
-    constructor({ webcamVideoOutputStream, getPeerConnections, burstRedrawOnKeyframe, maintainResolution }) {
+    constructor({ webcamVideoOutputStream, getPeerConnections, burstRedrawOnKeyframe, maintainResolution, doubleLayerResolution }) {
         this.webcamVideoOutputStream = webcamVideoOutputStream;
         this.getPeerConnections = getPeerConnections;
         this.burstRedrawOnKeyframe = burstRedrawOnKeyframe;
         this.maintainResolution = maintainResolution;
+        this.doubleLayerResolution = doubleLayerResolution;
+        // sender -> the scaleResolutionDownBy of each encoding, as the platform last set them
+        this.platformScalesBySender = new Map();
+        if (doubleLayerResolution)
+            this.interceptSetParameters();
         // outbound-rtp stats id -> "keyFramesEncoded/frameWidth/frameHeight" at the last poll
         this.encoderStateByStream = new Map();
         // sender -> its degradationPreference before we changed it
@@ -1148,6 +1162,13 @@ class StaticImageWebcamEncoderTuner {
             await this.burstOnNewKeyframe(webcamSenders);
         if (this.maintainResolution)
             await this.updateDegradationPreference(webcamSenders, showingStaticImage);
+        if (this.doubleLayerResolution)
+            await this.updateLayerResolution(showingStaticImage);
+    }
+
+    isWebcamSender(sender) {
+        const webcamTrackLabel = this.webcamVideoOutputStream.sourceVideoTrack?.label;
+        return !!webcamTrackLabel && sender.track?.kind === 'video' && sender.track.label === webcamTrackLabel;
     }
 
     getWebcamSenders() {
@@ -1157,7 +1178,7 @@ class StaticImageWebcamEncoderTuner {
             return [];
 
         const webcamSenders = [];
-        for (const peerConnection of this.getPeerConnections()) {
+        for (const peerConnection of this.getPeerConnections?.() ?? []) {
             if (peerConnection.connectionState === 'closed')
                 continue;
             for (const sender of peerConnection.getSenders()) {
@@ -1186,6 +1207,53 @@ class StaticImageWebcamEncoderTuner {
 
         if (sawNewKeyframe)
             this.webcamVideoOutputStream.burstImageRedraw();
+    }
+
+    // Wraps setParameters so the platform's own changes to the webcam's layers are seen, and doubled while a static image is showing
+    interceptSetParameters() {
+        const tuner = this;
+        const originalSetParameters = RTCRtpSender.prototype.setParameters;
+        this.originalSetParameters = originalSetParameters;
+        RTCRtpSender.prototype.setParameters = function (parameters, ...rest) {
+            if (tuner.isWebcamSender(this) && parameters?.encodings) {
+                tuner.platformScalesBySender.set(this, parameters.encodings.map((encoding) => encoding.scaleResolutionDownBy));
+                tuner.applyLayerScales(parameters, tuner.platformScalesBySender.get(this), !!tuner.webcamVideoOutputStream.imageRedrawInterval);
+            }
+            return originalSetParameters.call(this, parameters, ...rest);
+        };
+    }
+
+    // Sets each encoding's scaleResolutionDownBy to the platform's value, or half of it (at least 1) when doubling.
+    // Returns whether anything changed.
+    applyLayerScales(parameters, platformScales, double) {
+        let changed = false;
+        parameters.encodings.forEach((encoding, index) => {
+            const platformScale = platformScales[index];
+            if (platformScale === undefined)
+                return;
+            const scale = double ? Math.max(1, platformScale / 2) : platformScale;
+            if (encoding.scaleResolutionDownBy !== scale) {
+                encoding.scaleResolutionDownBy = scale;
+                changed = true;
+            }
+        });
+        return changed;
+    }
+
+    // The platform only calls setParameters when its layers change, so switch between doubled and the platform's
+    // sizes here when a static image starts or stops showing
+    async updateLayerResolution(showingStaticImage) {
+        for (const [sender, platformScales] of this.platformScalesBySender) {
+            if (sender.track?.readyState !== 'live') {
+                this.platformScalesBySender.delete(sender);
+                continue;
+            }
+            const parameters = sender.getParameters();
+            if (parameters.encodings.length !== platformScales.length)
+                continue;
+            if (this.applyLayerScales(parameters, platformScales, showingStaticImage))
+                await this.originalSetParameters.call(sender, parameters);
+        }
     }
 
     async updateDegradationPreference(webcamSenders, showingStaticImage) {
