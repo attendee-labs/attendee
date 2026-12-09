@@ -1891,6 +1891,8 @@ botOutputManager = new BotOutputManager({
     turnOnMic: turnOnMic,
     turnOffMic: turnOffMic,
     callOriginalGetUserMedia: true,
+    // In gallery view the webcam is sent over WebRTC, and viewers with the bot in a gallery tile ask for its smallest layer
+    doubleStaticImageLayerResolution: true,
 });
 
 window.botOutputManager = botOutputManager;
