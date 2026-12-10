@@ -502,7 +502,9 @@ function chatEntryToConversation(entry) {
     };
 }
 
-// Fetches the meeting container and resolves its group chat into a conversation, once. Marks chat ready on success.
+// Fetches the meeting container and resolves its group chat into a conversation, once. The container url is
+// not always present the moment the bot joins, so this is retried from the meetingContainer update event and
+// lazily on the first send.
 async function resolveChatConversation() {
     if (chatConversation) return chatConversation;
     const containerUrl = meetingContainerUrl();
@@ -517,10 +519,6 @@ async function resolveChatConversation() {
                 chatConversation = conversation;
                 break;
             }
-        }
-        if (chatConversation && !chatReady) {
-            chatReady = true;
-            send({ type: 'ChatStatusChange', change: 'ready_to_send' });
         }
     } catch (error) {
         sendChatError('resolve', error);
@@ -568,7 +566,14 @@ function setUpChat() {
     try {
         CHAT_ACTIVITY_EVENTS.forEach((name) => webex.internal.mercury?.on(name, handleChatActivity));
         meeting.on('meeting:meetingContainer:update', () => { resolveChatConversation(); });
+        // Pre-warm the conversation, but don't gate readiness on it: the send path resolves it on demand, so
+        // the bot is ready to send as soon as it is in the meeting. If the guest can't reach the conversation
+        // service the send still fails silently.
         resolveChatConversation();
+        if (!chatReady) {
+            chatReady = true;
+            send({ type: 'ChatStatusChange', change: 'ready_to_send' });
+        }
     } catch (error) {
         sendChatError('setup', error);
     }
