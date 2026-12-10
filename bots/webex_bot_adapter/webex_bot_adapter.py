@@ -87,13 +87,6 @@ class WebexBotAdapter(WebBotAdapter, WebexUIMethods):
             return 750
         return 2000
 
-    def add_subclass_specific_chrome_options(self, options):
-        # The bot page is served from 127.0.0.1, but Webex's chat backend services (meeting-container and
-        # conversation) only return CORS headers to *.webex.com origins, so the browser blocks the SDK's chat
-        # requests from our origin (the web client avoids this by running on webex.com). This bot's browser is
-        # ours and ephemeral, so relax the same-origin policy for it. It does not affect the meeting media.
-        options.add_argument("--disable-web-security")
-
     def send_chat_message(self, text, to_user_uuid=None, thread_id=None):
         # The page posts to the meeting's group chat (everyone). Direct messages and threads aren't supported,
         # and chat only works when the bot joined as a guest with conversation access; it fails silently otherwise.
