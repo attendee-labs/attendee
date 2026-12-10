@@ -29,12 +29,12 @@ class WebexBotTestCase(TestCase):
 
 
 class WebexBotCreationTest(WebexBotTestCase):
-    def test_creating_a_webex_bot_requires_an_authorized_service_app(self):
-        expected_error = {"error": f"An authorized Webex Service App is required to create a Webex bot. Please add and authorize it at http://localhost:8000/projects/{self.project.object_id}/credentials"}
-        self.assertEqual(validate_meeting_url_and_credentials(WEBEX_URL, self.project), expected_error)
+    def test_creating_a_webex_bot_needs_no_service_app(self):
+        # Without a Service App the bot joins as an anonymous guest, so creation is allowed.
+        self.assertIsNone(validate_meeting_url_and_credentials(WEBEX_URL, self.project))
 
         self.add_service_app(refresh_token=None)
-        self.assertEqual(validate_meeting_url_and_credentials(WEBEX_URL, self.project), expected_error)
+        self.assertIsNone(validate_meeting_url_and_credentials(WEBEX_URL, self.project))
 
     def test_a_webex_bot_with_an_authorized_service_app_is_valid(self):
         self.add_service_app()
