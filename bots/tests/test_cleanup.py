@@ -273,7 +273,7 @@ class CleanupOldDataCommandTestCase(CleanupFixturesMixin, TestCase):
         self.assertTrue(AudioChunk.objects.filter(pk=old_chunk.pk).exists())
         self.assertTrue(BotResourceSnapshot.objects.filter(pk=old_snapshot.pk).exists())
 
-    def test_default_runs_all_tables(self):
+    def test_default_runs_original_three_tables_only(self):
         old_utterance = self._make_utterance(self.now - timedelta(days=60))
         old_chunk = self._make_audio_chunk(self.now - timedelta(days=60))
         old_snapshot = self._make_snapshot(self.now - timedelta(days=60))
@@ -285,6 +285,15 @@ class CleanupOldDataCommandTestCase(CleanupFixturesMixin, TestCase):
         self.assertFalse(Utterance.objects.filter(pk=old_utterance.pk).exists())
         self.assertFalse(AudioChunk.objects.filter(pk=old_chunk.pk).exists())
         self.assertFalse(BotResourceSnapshot.objects.filter(pk=old_snapshot.pk).exists())
+        self.assertTrue(WebhookDeliveryAttempt.objects.filter(pk=old_attempt.pk).exists())
+        self.assertTrue(ChatMessage.objects.filter(pk=old_message.pk).exists())
+
+    def test_new_tables_are_cleaned_when_requested_explicitly(self):
+        old_attempt = self._make_webhook_delivery_attempt(self.now - timedelta(days=60))
+        old_message = self._make_chat_message(self.now - timedelta(days=60))
+
+        call_command("cleanup_old_data", "--days=30", "--batch-size=10", "--tables=webhook_delivery_attempts,chat_messages")
+
         self.assertFalse(WebhookDeliveryAttempt.objects.filter(pk=old_attempt.pk).exists())
         self.assertFalse(ChatMessage.objects.filter(pk=old_message.pk).exists())
 

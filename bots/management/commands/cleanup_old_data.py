@@ -19,6 +19,10 @@ TABLE_TO_CLEANUP = {
     "chat_messages": cleanup_utils.cleanup_old_chat_messages,
 }
 
+# Tables cleaned when --tables is omitted. Kept fixed so existing cron jobs don't start
+# deleting new tables on upgrade; newer tables must be requested explicitly via --tables.
+DEFAULT_TABLES = ["utterances", "audio_chunks", "snapshots"]
+
 
 class Command(BaseCommand):
     help = "Deletes historical records older than --days for any subset of {utterances, audio_chunks, snapshots, webhook_delivery_attempts, chat_messages}. Dispatches to the shared functions in bots/cleanup_utils.py so this command and the per-table delete_* commands stay in lockstep. A failure in one table does not stop the others; the cron will retry the failed one on the next tick."
@@ -44,8 +48,8 @@ class Command(BaseCommand):
         parser.add_argument(
             "--tables",
             type=str,
-            default=",".join(TABLE_TO_CLEANUP.keys()),
-            help=f"Comma-separated subset of {list(TABLE_TO_CLEANUP.keys())} to clean up (default: all). Unknown values raise an error.",
+            default=",".join(DEFAULT_TABLES),
+            help=f"Comma-separated subset of {list(TABLE_TO_CLEANUP.keys())} to clean up (default: {','.join(DEFAULT_TABLES)}). Unknown values raise an error.",
         )
 
     def handle(self, *args, **options):
