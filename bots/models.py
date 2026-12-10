@@ -871,6 +871,10 @@ class TranscriptionSettings:
     def elevenlabs_diarization_threshold(self):
         return self._settings.get("elevenlabs", {}).get("diarization_threshold", None)
 
+    def elevenlabs_webhook_id(self):
+        # The bot's own setting takes priority over the deployment-wide fallback
+        return self._settings.get("elevenlabs", {}).get("webhook_id") or os.getenv("ELEVENLABS_WEBHOOK_ID") or None
+
     def elevenlabs_base_url(self):
         if os.getenv("ELEVENLABS_BASE_URL"):
             return os.getenv("ELEVENLABS_BASE_URL")

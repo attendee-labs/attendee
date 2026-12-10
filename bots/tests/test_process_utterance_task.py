@@ -2223,6 +2223,7 @@ class ElevenLabsProviderTest(TransactionTestCase):
                 "diarize": True,
                 "diarization_threshold": 0.3,
                 "use_eu_server": True,
+                "webhook_id": "webhook-123",
             }
         }
         bot_serializer = CreateBotSerializer(data={"meeting_url": "https://zoom.us/j/123456789", "bot_name": "Test Bot"})
@@ -2253,6 +2254,7 @@ class ElevenLabsProviderTest(TransactionTestCase):
             "diarization_threshold with num_speakers": {"model_id": "scribe_v2", "diarize": True, "num_speakers": 2, "diarization_threshold": 0.3},
             "too many keyterms": {"model_id": "scribe_v2", "keyterms": [f"term{i}" for i in range(1001)]},
             "too many speakers": {"model_id": "scribe_v2", "num_speakers": 33},
+            "webhook_id that is not a string": {"model_id": "scribe_v2", "webhook_id": 123},
             "unknown property": {"model_id": "scribe_v2", "prompt": "a meeting"},
         }
         for name, elevenlabs_settings in invalid_settings.items():

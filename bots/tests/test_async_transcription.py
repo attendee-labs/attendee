@@ -1127,9 +1127,12 @@ class TestShouldCreateThirdPartyTranscriptionJob(ElevenLabsAsyncTranscriptionTes
 class TestCreateThirdPartyTranscriptionJob(ElevenLabsAsyncTranscriptionTestCase):
     """Tests for submitting an utterance group to ElevenLabs as a third party transcription job."""
 
+    @mock.patch.dict(os.environ)
     @mock.patch("bots.transcription_utils.requests.post")
     @mock.patch("bots.transcription_utils.get_mp3_for_utterance_group")
     def test_creates_a_pending_job_without_writing_transcriptions(self, mock_get_mp3, mock_post):
+        # The environment is restored after the test
+        os.environ.pop("ELEVENLABS_WEBHOOK_ID", None)
         utterances = self._create_utterances(count=3)
         mock_get_mp3.return_value = b"fake-mp3-data"
         mock_post.return_value = _mock_response(202, {"request_id": "request-abc", "transcription_id": "transcription-def"})
@@ -1137,6 +1140,7 @@ class TestCreateThirdPartyTranscriptionJob(ElevenLabsAsyncTranscriptionTestCase)
         process_utterance_group_for_async_transcription([u.id for u in utterances])
 
         self.assertTrue(mock_post.call_args.kwargs["data"]["webhook"])
+        self.assertNotIn("webhook_id", mock_post.call_args.kwargs["data"])
         self.assertEqual(mock_post.call_args.args[0], "https://api.elevenlabs.io/v1/speech-to-text")
 
         third_party_transcription_job = ThirdPartyTranscriptionJob.objects.get()
@@ -1151,6 +1155,67 @@ class TestCreateThirdPartyTranscriptionJob(ElevenLabsAsyncTranscriptionTestCase)
             utterance.refresh_from_db()
             self.assertIsNone(utterance.transcription)
             self.assertIsNone(utterance.failure_data)
+
+    @mock.patch.dict(os.environ, {"ELEVENLABS_WEBHOOK_ID": "webhook-123"})
+    @mock.patch("bots.transcription_utils.requests.post")
+    @mock.patch("bots.transcription_utils.get_mp3_for_utterance_group")
+    def test_sends_webhook_id_when_env_var_is_set(self, mock_get_mp3, mock_post):
+        utterances = self._create_utterances(count=1)
+        mock_get_mp3.return_value = b"fake-mp3-data"
+        mock_post.return_value = _mock_response(202, {"request_id": "request-abc", "transcription_id": "transcription-def"})
+
+        process_utterance_group_for_async_transcription([u.id for u in utterances])
+
+        self.assertTrue(mock_post.call_args.kwargs["data"]["webhook"])
+        self.assertEqual(mock_post.call_args.kwargs["data"]["webhook_id"], "webhook-123")
+        self.assertTrue(ThirdPartyTranscriptionJob.objects.filter(provider_job_id="request-abc").exists())
+
+    @mock.patch.dict(os.environ)
+    @mock.patch("bots.transcription_utils.requests.post")
+    @mock.patch("bots.transcription_utils.get_mp3_for_utterance_group")
+    def test_sends_webhook_id_from_transcription_settings(self, mock_get_mp3, mock_post):
+        # The environment is restored after the test
+        os.environ.pop("ELEVENLABS_WEBHOOK_ID", None)
+        self.async_transcription.settings = {"transcription_settings": {"elevenlabs": {"webhook_id": "webhook-from-settings"}}}
+        self.async_transcription.save()
+        utterances = self._create_utterances(count=1)
+        mock_get_mp3.return_value = b"fake-mp3-data"
+        mock_post.return_value = _mock_response(202, {"request_id": "request-abc", "transcription_id": "transcription-def"})
+
+        process_utterance_group_for_async_transcription([u.id for u in utterances])
+
+        self.assertTrue(mock_post.call_args.kwargs["data"]["webhook"])
+        self.assertEqual(mock_post.call_args.kwargs["data"]["webhook_id"], "webhook-from-settings")
+
+    @mock.patch.dict(os.environ, {"ELEVENLABS_WEBHOOK_ID": "webhook-123"})
+    @mock.patch("bots.transcription_utils.requests.post")
+    @mock.patch("bots.transcription_utils.get_mp3_for_utterance_group")
+    def test_webhook_id_from_transcription_settings_overrides_env_var(self, mock_get_mp3, mock_post):
+        self.async_transcription.settings = {"transcription_settings": {"elevenlabs": {"webhook_id": "webhook-from-settings"}}}
+        self.async_transcription.save()
+        utterances = self._create_utterances(count=1)
+        mock_get_mp3.return_value = b"fake-mp3-data"
+        mock_post.return_value = _mock_response(202, {"request_id": "request-abc", "transcription_id": "transcription-def"})
+
+        process_utterance_group_for_async_transcription([u.id for u in utterances])
+
+        self.assertEqual(mock_post.call_args.kwargs["data"]["webhook_id"], "webhook-from-settings")
+
+    @mock.patch.dict(os.environ, {"ELEVENLABS_WEBHOOK_ID": "webhook-123"})
+    @mock.patch("bots.transcription_utils.requests.post")
+    @mock.patch("bots.transcription_utils.get_mp3_for_utterance_group")
+    def test_webhook_id_is_not_sent_without_webhook_mode(self, mock_get_mp3, mock_post):
+        self.async_transcription.settings = {"transcription_settings": {"elevenlabs": {"webhook_id": "webhook-from-settings"}}}
+        self.async_transcription.save()
+        utterances = self._create_utterances(count=1)
+        mock_get_mp3.return_value = b"fake-mp3-data"
+        mock_post.return_value = _mock_response(200, self._elevenlabs_transcript_response_json())
+
+        with mock.patch.dict(os.environ, {"USE_THIRD_PARTY_TRANSCRIPTION_JOBS_FOR_ELEVENLABS_ASYNC_TRANSCRIPTION": "false"}):
+            process_utterance_group_for_async_transcription([u.id for u in utterances])
+
+        self.assertNotIn("webhook", mock_post.call_args.kwargs["data"])
+        self.assertNotIn("webhook_id", mock_post.call_args.kwargs["data"])
 
     @mock.patch("bots.transcription_utils.requests.post")
     @mock.patch("bots.transcription_utils.get_mp3_for_utterance_group")

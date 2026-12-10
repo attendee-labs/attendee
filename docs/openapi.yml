@@ -3052,6 +3052,14 @@ components:
                     (api.eu.residency.elevenlabs.io). This is an ElevenLabs Enterprise
                     feature and needs an API key from the EU workspace. Defaults to
                     false.
+                webhook_id:
+                  type: string
+                  description: The ID of the ElevenLabs speech-to-text webhook to
+                    send the transcription result to. Only has an effect for async
+                    transcription on Attendee instances that receive ElevenLabs results
+                    by webhook. Defaults to the instance's ELEVENLABS_WEBHOOK_ID environment
+                    variable; if neither is set, ElevenLabs sends the result to all
+                    speech-to-text webhooks configured in the workspace.
               required:
               - model_id
               dependentSchemas:
