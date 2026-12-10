@@ -321,18 +321,23 @@ class BotController:
         return self.bot_in_db.project.webex_service_apps.first()
 
     def create_webex_guest_token(self):
-        from bots.webex_bot_adapter.webex_guest_token import WebexAuthError, create_guest_token_from_refresh_token
+        from bots.webex_bot_adapter.webex_anonymous_guest_token import create_anonymous_guest_token
+        from bots.webex_bot_adapter.webex_guest_token import create_guest_token_from_refresh_token
 
         # The Service App is read on the main thread so no extra sql connection is added, and the requests to Webex stay on the adapter's thread
         webex_service_app = self.main_thread_executor.run(self.get_webex_service_app)
-        if not webex_service_app or not webex_service_app.refresh_token:
-            raise WebexAuthError("Authorized Webex Service App not found")
+        if webex_service_app and webex_service_app.refresh_token:
+            return create_guest_token_from_refresh_token(
+                webex_service_app.client_id,
+                webex_service_app.client_secret,
+                webex_service_app.refresh_token,
+                subject=f"attendee-{self.bot_in_db.object_id}",
+                display_name=self.bot_in_db.name,
+            )
 
-        return create_guest_token_from_refresh_token(
-            webex_service_app.client_id,
-            webex_service_app.client_secret,
-            webex_service_app.refresh_token,
-            subject=f"attendee-{self.bot_in_db.object_id}",
+        # No authorized Service App: join as an anonymous (non-signed-in) guest, the way the Webex web client does.
+        return create_anonymous_guest_token(
+            meeting_url=self.bot_in_db.meeting_url,
             display_name=self.bot_in_db.name,
         )
 

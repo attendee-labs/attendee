@@ -58,3 +58,45 @@ class WebSocketClient {
 }
 
 window.ws = new WebSocketClient();
+
+// Webex's chat backends (meeting-container and conversation) only send CORS headers to *.webex.com origins, so the
+// browser blocks the SDK's chat requests from this page's 127.0.0.1 origin. Reroute just those requests through the
+// static server that serves this page (same origin, so no CORS), which forwards them to Webex. The SDK sends its
+// requests with XMLHttpRequest, and this payload runs before the SDK loads, so patching XHR catches all of them.
+(function routeWebexChatRequestsThroughProxy() {
+    const PROXY_PATH = '/webex-proxy';
+    const { open, setRequestHeader, send } = XMLHttpRequest.prototype;
+
+    function needsProxy(url) {
+        try {
+            const parsed = new URL(url, window.location.href);
+            if (parsed.origin === window.location.origin) return false;
+            return parsed.hostname.includes('meeting-container') || parsed.pathname.includes('/conversation/');
+        } catch {
+            return false;
+        }
+    }
+
+    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+        this.proxiedWebexTarget = needsProxy(url) ? String(new URL(url, window.location.href)) : null;
+        this.hasAuthorizationHeader = false;
+        if (!this.proxiedWebexTarget) return open.call(this, method, url, ...rest);
+
+        open.call(this, method, PROXY_PATH, ...rest);
+        setRequestHeader.call(this, 'X-Webex-Proxy-Target', this.proxiedWebexTarget);
+    };
+
+    XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+        if (String(name).toLowerCase() === 'authorization') this.hasAuthorizationHeader = true;
+        return setRequestHeader.call(this, name, value);
+    };
+
+    XMLHttpRequest.prototype.send = function (body) {
+        // The SDK only adds its token to hosts in its service catalog; make sure Webex still gets it
+        const guestToken = window.webexInitialData?.guestToken;
+        if (this.proxiedWebexTarget && !this.hasAuthorizationHeader && guestToken) {
+            setRequestHeader.call(this, 'Authorization', `Bearer ${guestToken}`);
+        }
+        return send.call(this, body);
+    };
+})();
