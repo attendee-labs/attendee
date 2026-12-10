@@ -15,11 +15,13 @@ TABLE_TO_CLEANUP = {
     "utterances": cleanup_utils.cleanup_old_utterances,
     "audio_chunks": cleanup_utils.cleanup_old_audio_chunks,
     "snapshots": cleanup_utils.cleanup_old_bot_resource_snapshots,
+    "webhook_delivery_attempts": cleanup_utils.cleanup_old_webhook_delivery_attempts,
+    "chat_messages": cleanup_utils.cleanup_old_chat_messages,
 }
 
 
 class Command(BaseCommand):
-    help = "Deletes historical records older than --days for any subset of {utterances, audio_chunks, snapshots}. Dispatches to the shared functions in bots/cleanup_utils.py so this command and the per-table delete_* commands stay in lockstep. A failure in one table does not stop the others; the cron will retry the failed one on the next tick."
+    help = "Deletes historical records older than --days for any subset of {utterances, audio_chunks, snapshots, webhook_delivery_attempts, chat_messages}. Dispatches to the shared functions in bots/cleanup_utils.py so this command and the per-table delete_* commands stay in lockstep. A failure in one table does not stop the others; the cron will retry the failed one on the next tick."
 
     def add_arguments(self, parser):
         parser.add_argument(
