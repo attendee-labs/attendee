@@ -5,14 +5,19 @@ These tests verify the end-to-end flow for async transcription with Assembly AI,
 which uses the grouped utterances approach rather than individual utterance processing.
 """
 
+import hashlib
+import hmac
 import json
 import os
+import time
 from unittest import mock
 
 from django.test import Client, override_settings
 from django.test.testcases import TransactionTestCase
+from django.urls import reverse
 from django.utils import timezone
 
+from accounts.models import User, UserRole
 from bots.models import (
     ApiKey,
     AsyncTranscription,
@@ -1296,6 +1301,221 @@ class TestElevenLabsWebhook(ElevenLabsAsyncTranscriptionTestCase):
 
         self.assertEqual(response.status_code, 400)
         self.mock_termination_task.delay.assert_not_called()
+
+
+class TestElevenLabsProjectWebhook(ElevenLabsAsyncTranscriptionTestCase):
+    """Tests for the per-project ElevenLabs speech-to-text webhook endpoint, which verifies the signature of every event."""
+
+    def setUp(self):
+        super().setUp()
+        self.client = Client()
+        self.elevenlabs_credentials.set_credentials({"api_key": "test_elevenlabs_api_key", "webhook_secret": "wsec_test_secret"})
+        self.utterances = self._create_utterances(count=2)
+        self.third_party_transcription_job = self._create_third_party_transcription_job(self.utterances)
+        self.body = json.dumps({"type": "speech_to_text_transcription", "data": {"request_id": "request-123"}})
+
+        patcher = mock.patch("bots.external_webhooks_views.process_utterance_group_for_async_transcription_upon_third_party_job_termination")
+        self.mock_termination_task = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _signature_header(self, body, secret="wsec_test_secret", timestamp=None):
+        timestamp = int(time.time()) if timestamp is None else timestamp
+        signature = hmac.new(secret.encode("utf-8"), f"{timestamp}.{body}".encode("utf-8"), hashlib.sha256).hexdigest()
+        return f"t={timestamp},v0={signature}"
+
+    def _post_webhook(self, body, signature_header=None, project=None):
+        headers = {"ElevenLabs-Signature": signature_header} if signature_header is not None else {}
+        return self.client.post(f"/external_webhooks/elevenlabs/projects/{(project or self.project).object_id}", data=body, content_type="application/json", headers=headers)
+
+    def _assert_job_is_untouched(self):
+        self.third_party_transcription_job.refresh_from_db()
+        self.assertEqual(self.third_party_transcription_job.state, ThirdPartyTranscriptionJobStates.PENDING)
+        self.mock_termination_task.delay.assert_not_called()
+
+    def _assert_rejected(self, response):
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.content, b"")
+        self._assert_job_is_untouched()
+
+    def _assert_accepted(self, response):
+        self.assertEqual(response.status_code, 200)
+        self.third_party_transcription_job.refresh_from_db()
+        self.assertEqual(self.third_party_transcription_job.state, ThirdPartyTranscriptionJobStates.COMPLETE)
+        self.mock_termination_task.delay.assert_called_once_with(self.third_party_transcription_job.id)
+
+    def test_valid_signature_is_accepted(self):
+        self._assert_accepted(self._post_webhook(self.body, self._signature_header(self.body)))
+
+    def test_error_event_with_valid_signature_fails_job(self):
+        body = json.dumps({"type": "webhook_error", "request_id": "request-123", "error_message": "Audio could not be decoded"})
+
+        response = self._post_webhook(body, self._signature_header(body))
+
+        self.assertEqual(response.status_code, 200)
+        self.third_party_transcription_job.refresh_from_db()
+        self.assertEqual(self.third_party_transcription_job.state, ThirdPartyTranscriptionJobStates.FAILED)
+        self.mock_termination_task.delay.assert_called_once_with(self.third_party_transcription_job.id)
+
+    def test_signature_from_another_secret_is_rejected(self):
+        self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body, secret="wsec_other_secret")))
+
+    def test_signature_for_another_body_is_rejected(self):
+        other_body = json.dumps({"type": "speech_to_text_transcription", "data": {"request_id": "request-456"}})
+        self._assert_rejected(self._post_webhook(self.body, self._signature_header(other_body)))
+
+    def test_missing_signature_is_rejected(self):
+        self._assert_rejected(self._post_webhook(self.body))
+
+    def test_malformed_signature_is_rejected(self):
+        for signature_header in ["", "garbage", "t=,v0=", "t=abc,v0=abc", f"t={int(time.time())}", "v0=abc", f"t={int(time.time())},v0=é"]:
+            with self.subTest(signature_header=signature_header):
+                self._assert_rejected(self._post_webhook(self.body, signature_header))
+
+    def test_oversized_timestamp_is_rejected(self):
+        for timestamp in ["9" * 13, "9" * 309, "9" * 5000]:
+            with self.subTest(timestamp_length=len(timestamp)):
+                self._assert_rejected(self._post_webhook(self.body, f"t={timestamp},v0=abc"))
+                self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body, timestamp=timestamp)))
+
+    def test_stale_timestamp_is_rejected(self):
+        stale_timestamp = int(time.time()) - 31 * 60
+        self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body, timestamp=stale_timestamp)))
+
+    def test_timestamp_within_tolerance_is_accepted(self):
+        recent_timestamp = int(time.time()) - 29 * 60
+        self._assert_accepted(self._post_webhook(self.body, self._signature_header(self.body, timestamp=recent_timestamp)))
+
+    def test_timestamp_far_in_the_future_is_rejected(self):
+        future_timestamp = int(time.time()) + 31 * 60
+        self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body, timestamp=future_timestamp)))
+
+    def test_invalid_signature_is_rejected_before_the_payload_is_parsed(self):
+        self._assert_rejected(self._post_webhook("not json", self._signature_header("not json", secret="wsec_other_secret")))
+
+    def test_invalid_json_with_valid_signature_returns_400(self):
+        self._assert_rejected(self._post_webhook("not json", self._signature_header("not json")))
+
+    def test_project_without_webhook_secret_rejects_everything(self):
+        for credentials in [{"api_key": "test_elevenlabs_api_key"}, {"api_key": "test_elevenlabs_api_key", "webhook_secret": ""}]:
+            with self.subTest(credentials=credentials):
+                self.elevenlabs_credentials.set_credentials(credentials)
+                self._assert_rejected(self._post_webhook(self.body))
+                self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body)))
+                self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body, secret="")))
+
+    def test_project_without_elevenlabs_credentials_rejects_everything(self):
+        self.elevenlabs_credentials.delete()
+        self._assert_rejected(self._post_webhook(self.body))
+        self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body, secret="")))
+
+    def test_unknown_project_is_rejected(self):
+        response = self.client.post("/external_webhooks/elevenlabs/projects/proj_doesnotexist", data=self.body, content_type="application/json", headers={"ElevenLabs-Signature": self._signature_header(self.body)})
+        self._assert_rejected(response)
+
+    def test_job_of_another_project_is_ignored(self):
+        # Projects that share an ElevenLabs workspace receive each other's events, signed with their own webhook's secret
+        other_project = Project.objects.create(name="Other Project", organization=self.organization)
+        other_credentials = Credentials.objects.create(project=other_project, credential_type=Credentials.CredentialTypes.ELEVENLABS)
+        other_credentials.set_credentials({"api_key": "other_api_key", "webhook_secret": "wsec_other_secret"})
+
+        response = self._post_webhook(self.body, self._signature_header(self.body, secret="wsec_other_secret"), project=other_project)
+
+        self.assertEqual(response.status_code, 200)
+        self._assert_job_is_untouched()
+
+    def test_secret_of_another_project_is_rejected(self):
+        other_project = Project.objects.create(name="Other Project", organization=self.organization)
+        other_credentials = Credentials.objects.create(project=other_project, credential_type=Credentials.CredentialTypes.ELEVENLABS)
+        other_credentials.set_credentials({"api_key": "other_api_key", "webhook_secret": "wsec_other_secret"})
+
+        self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body, secret="wsec_other_secret")))
+
+    def test_global_endpoint_ignores_jobs_of_projects_with_a_webhook_secret(self):
+        for signature_header in [None, self._signature_header(self.body)]:
+            with self.subTest(signature_header=signature_header):
+                headers = {"ElevenLabs-Signature": signature_header} if signature_header else {}
+                response = self.client.post("/external_webhooks/elevenlabs", data=self.body, content_type="application/json", headers=headers)
+
+                self.assertEqual(response.status_code, 200)
+                self._assert_job_is_untouched()
+
+    def _make_credentials_unreadable(self):
+        # Like a record that is still encrypted with a key this process no longer has
+        Credentials.objects.filter(id=self.elevenlabs_credentials.id).update(_encrypted_data=b"not-a-valid-fernet-token")
+
+    def _event_bodies(self):
+        return [self.body, json.dumps({"type": "webhook_error", "request_id": "request-123", "error_message": "Audio could not be decoded"})]
+
+    def test_project_endpoint_rejects_everything_when_credentials_are_unreadable(self):
+        self._make_credentials_unreadable()
+        for body in self._event_bodies():
+            for signature_header in [None, self._signature_header(body), self._signature_header(body, secret="")]:
+                with self.subTest(body=body, signature_header=signature_header):
+                    self._assert_rejected(self._post_webhook(body, signature_header))
+
+    def test_global_endpoint_ignores_jobs_of_projects_with_unreadable_credentials(self):
+        self._make_credentials_unreadable()
+        for body in self._event_bodies():
+            with self.subTest(body=body):
+                response = self.client.post("/external_webhooks/elevenlabs", data=body, content_type="application/json")
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.content, b"")
+                self._assert_job_is_untouched()
+
+    def test_credentials_that_are_not_valid_json_are_treated_as_unreadable(self):
+        with mock.patch("bots.models.decrypt_credentials", return_value=b"not json"):
+            self._assert_rejected(self._post_webhook(self.body, self._signature_header(self.body)))
+            response = self.client.post("/external_webhooks/elevenlabs", data=self.body, content_type="application/json")
+
+        self.assertEqual(response.status_code, 200)
+        self._assert_job_is_untouched()
+
+    def test_global_endpoint_accepts_jobs_of_projects_without_a_webhook_secret(self):
+        self.elevenlabs_credentials.set_credentials({"api_key": "test_elevenlabs_api_key"})
+
+        self._assert_accepted(self.client.post("/external_webhooks/elevenlabs", data=self.body, content_type="application/json"))
+
+
+class TestElevenLabsCredentialsWebhookSecret(ElevenLabsAsyncTranscriptionTestCase):
+    """Tests for saving the webhook secret with the ElevenLabs credentials in the dashboard."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = User.objects.create_user(username="admin", email="admin@example.com", password="testpassword123", role=UserRole.ADMIN)
+        self.user.organization = self.organization
+        self.user.save()
+        self.client = Client()
+        self.client.force_login(self.user)
+
+    def _save_credentials(self, data):
+        return self.client.post(reverse("projects:create-credentials", kwargs={"object_id": self.project.object_id}), data={"credential_type": Credentials.CredentialTypes.ELEVENLABS, **data})
+
+    def test_webhook_secret_is_saved_and_webhook_url_is_shown(self):
+        response = self._save_credentials({"api_key": "new_api_key", "webhook_secret": " wsec_new_secret "})
+
+        self.assertEqual(response.status_code, 200)
+        self.elevenlabs_credentials.refresh_from_db()
+        self.assertEqual(self.elevenlabs_credentials.get_credentials(), {"api_key": "new_api_key", "webhook_secret": "wsec_new_secret"})
+        self.assertContains(response, f"/external_webhooks/elevenlabs/projects/{self.project.object_id}")
+        self.assertNotContains(response, "wsec_new_secret")
+
+    def test_webhook_secret_is_optional(self):
+        for data in [{"api_key": "new_api_key"}, {"api_key": "new_api_key", "webhook_secret": "  "}]:
+            with self.subTest(data=data):
+                response = self._save_credentials(data)
+
+                self.assertEqual(response.status_code, 200)
+                self.elevenlabs_credentials.refresh_from_db()
+                self.assertEqual(self.elevenlabs_credentials.get_credentials(), {"api_key": "new_api_key"})
+                self.assertContains(response, "Webhook Secret: not set")
+
+    def test_api_key_is_still_required(self):
+        response = self._save_credentials({"webhook_secret": "wsec_new_secret"})
+
+        self.assertEqual(response.status_code, 400)
+        self.elevenlabs_credentials.refresh_from_db()
+        self.assertEqual(self.elevenlabs_credentials.get_credentials(), {"api_key": "test_elevenlabs_api_key"})
 
 
 class TestProcessUtteranceGroupUponThirdPartyJobTermination(ElevenLabsAsyncTranscriptionTestCase):

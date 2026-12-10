@@ -500,8 +500,12 @@ class CreateCredentialsView(LoginRequiredMixin, ProjectUrlContextMixin, View):
                     return HttpResponse("Missing required credentials data", status=400)
             elif credential_type == Credentials.CredentialTypes.ELEVENLABS:
                 credentials_data = {"api_key": request.POST.get("api_key")}
+                # Only include webhook_secret if it's provided
+                webhook_secret = (request.POST.get("webhook_secret") or "").strip()
+                if webhook_secret:
+                    credentials_data["webhook_secret"] = webhook_secret
 
-                if not all(credentials_data.values()):
+                if not credentials_data.get("api_key"):
                     return HttpResponse("Missing required credentials data", status=400)
             elif credential_type == Credentials.CredentialTypes.KYUTAI:
                 credentials_data = {
