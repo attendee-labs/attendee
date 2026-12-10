@@ -479,47 +479,76 @@ let chatReady = false;
 const seenChatActivityIds = new Set();
 
 function sendChatError(step, error) {
-    send({ type: 'WebexChatError', step, ...describeError(error) });
+    send({ type: 'WebexChatError', step, statusCode: error?.statusCode, ...describeError(error) });
 }
 
 function meetingContainerUrl() {
     return meeting?.locusInfo?.controls?.meetingContainer?.meetingContainerUrl || null;
 }
 
-// Turns a meeting container's chat entry into the conversation object conversation.post needs. The encryption
-// urls are passed through so the SDK doesn't have to download the conversation to find them.
-function chatEntryToConversation(entry) {
-    const data = entry?.data || entry || {};
-    const inMeetingChat = data.inMeetingChat || data;
-    const url = inMeetingChat.url || entry?.url;
-    if (!url) return null;
+// The meeting container lists its parts as extensions; the group chat is the one whose data is a
+// meetingChatDetail. Its inMeetingChat only gains a conversation url once the chat has been created.
+const MEETING_CHAT_DETAIL = 'meetingChatDetail';
+
+function findGroupChatExtension(container) {
+    return (container?.extensions?.items || []).find((ext) => ext?.data?.objectType === MEETING_CHAT_DETAIL) || null;
+}
+
+// Builds the conversation object conversation.post needs, once the chat has a url. The encryption urls are
+// passed through so the SDK doesn't have to download the conversation to find them.
+function conversationFromExtension(ext) {
+    const inMeetingChat = ext?.data?.inMeetingChat;
+    if (!inMeetingChat?.url) return null;
     return {
-        id: inMeetingChat.id || url.split('/').pop(),
-        url,
+        id: inMeetingChat.id || inMeetingChat.url.split('/').pop(),
+        url: inMeetingChat.url,
         objectType: 'conversation',
-        defaultActivityEncryptionKeyUrl: inMeetingChat.defaultActivityEncryptionKeyUrl || data.defaultActivityEncryptionKeyUrl,
-        kmsResourceObjectUrl: inMeetingChat.kmsResourceObjectUrl || data.kmsResourceObjectUrl,
+        defaultActivityEncryptionKeyUrl: inMeetingChat.defaultActivityEncryptionKeyUrl,
+        kmsResourceObjectUrl: inMeetingChat.kmsResourceObjectUrl,
     };
 }
 
-// Fetches the meeting container and resolves its group chat into a conversation, once. The container url is
-// not always present the moment the bot joins, so this is retried from the meetingContainer update event and
-// lazily on the first send.
-async function resolveChatConversation() {
-    if (chatConversation) return chatConversation;
+async function fetchMeetingContainer() {
     const containerUrl = meetingContainerUrl();
     if (!containerUrl) return null;
+    const response = await webex.request({ method: 'GET', uri: containerUrl });
+    return response.body?.items ? response.body.items[0] : response.body;
+}
+
+// Creates the group chat the way the web client does: an "update" activity on the meetingArtifact extension.
+// This is what turns the placeholder into a real conversation with a url.
+async function createGroupChat(container, ext) {
+    await webex.request({
+        method: 'POST',
+        uri: `${container.url}/activities`,
+        body: {
+            actor: { id: webex.internal.device.userId, objectType: 'person' },
+            extension: { extensionType: 'meetingArtifact', id: ext.id, objectType: 'extension' },
+            object: { created: 'True', id: ext.data.id, objectType: MEETING_CHAT_DETAIL },
+            objectType: 'activity',
+            target: { id: container.id, objectType: 'meetingContainer' },
+            verb: 'update',
+        },
+    });
+}
+
+// Resolves the meeting's group chat into a conversation, once. The container url is not always present the
+// moment the bot joins, so this is retried from the meetingContainer update event and lazily on first send.
+// If the chat hasn't been created yet it is created first, then the container is re-fetched for its url.
+async function resolveChatConversation() {
+    if (chatConversation) return chatConversation;
     try {
-        const response = await webex.request({ method: 'GET', uri: containerUrl });
-        const containers = response.body?.items || [response.body];
-        for (const container of containers) {
-            const chat = (container?.meetingChats || [])[0];
-            const conversation = chat && chatEntryToConversation(chat);
-            if (conversation) {
-                chatConversation = conversation;
-                break;
-            }
+        let container = await fetchMeetingContainer();
+        let ext = container && findGroupChatExtension(container);
+        if (!ext) return null;
+        let conversation = conversationFromExtension(ext);
+        if (!conversation) {
+            await createGroupChat(container, ext);
+            container = await fetchMeetingContainer();
+            ext = container && findGroupChatExtension(container);
+            conversation = ext && conversationFromExtension(ext);
         }
+        if (conversation) chatConversation = conversation;
     } catch (error) {
         sendChatError('resolve', error);
     }
@@ -550,7 +579,8 @@ async function handleChatActivity(event) {
         send({
             type: 'ChatMessage',
             message_uuid: activityId || `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-            timestamp: Date.parse(activity.published || '') || Date.now(),
+            // Seconds since epoch: the ChatMessage.timestamp column is a 32-bit int, so milliseconds overflow it.
+            timestamp: Math.floor((Date.parse(activity.published || '') || Date.now()) / 1000),
             text: activity.object?.displayName ?? activity.object?.content ?? '',
             to_bot: false,
             participant_uuid: deviceId || personId || 'unknown',
