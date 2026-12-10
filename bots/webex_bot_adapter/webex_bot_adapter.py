@@ -87,6 +87,11 @@ class WebexBotAdapter(WebBotAdapter, WebexUIMethods):
             return 750
         return 2000
 
+    def send_chat_message(self, text, to_user_uuid=None, thread_id=None):
+        # The page posts to the meeting's group chat (everyone). Direct messages and threads aren't supported,
+        # and chat only works when the bot joined as a guest with conversation access; it fails silently otherwise.
+        self.driver.execute_script("window.sendWebexChatMessage(arguments[0]);", text)
+
     def subclass_specific_after_bot_joined_meeting(self):
         self.after_bot_can_record_meeting()
 

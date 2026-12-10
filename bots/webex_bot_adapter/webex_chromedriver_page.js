@@ -464,6 +464,127 @@ async function startCaptions() {
     if (meeting.transcription?.status !== 'enabled') send({ type: 'ClosedCaptionStatusChange', change: 'save_caption_not_allowed' });
 }
 
+// ---------- In-meeting chat ----------
+
+// Webex has no SDK meetings-plugin API for in-meeting chat. The meeting's group chat lives in a conversation
+// reached through the meeting container (locusInfo.controls.meetingContainer), and messages are posted and
+// received through the SDK's internal conversation plugin, which does the KMS encryption. An unverified guest
+// may lack conversation/KMS access, so everything here is best-effort: any failure is reported and swallowed,
+// and the bot keeps recording. Chat only reaches "ready" once the group chat conversation resolves.
+// In-meeting chat can arrive under either mercury event name depending on the meeting; both carry a
+// conversation activity the conversation plugin decrypts.
+const CHAT_ACTIVITY_EVENTS = ['event:conversation.activity', 'event:conversation.inmeetingchat.activity'];
+let chatConversation = null;
+let chatReady = false;
+const seenChatActivityIds = new Set();
+
+function sendChatError(step, error) {
+    send({ type: 'WebexChatError', step, ...describeError(error) });
+}
+
+function meetingContainerUrl() {
+    return meeting?.locusInfo?.controls?.meetingContainer?.meetingContainerUrl || null;
+}
+
+// Turns a meeting container's chat entry into the conversation object conversation.post needs. The encryption
+// urls are passed through so the SDK doesn't have to download the conversation to find them.
+function chatEntryToConversation(entry) {
+    const data = entry?.data || entry || {};
+    const inMeetingChat = data.inMeetingChat || data;
+    const url = inMeetingChat.url || entry?.url;
+    if (!url) return null;
+    return {
+        id: inMeetingChat.id || url.split('/').pop(),
+        url,
+        objectType: 'conversation',
+        defaultActivityEncryptionKeyUrl: inMeetingChat.defaultActivityEncryptionKeyUrl || data.defaultActivityEncryptionKeyUrl,
+        kmsResourceObjectUrl: inMeetingChat.kmsResourceObjectUrl || data.kmsResourceObjectUrl,
+    };
+}
+
+// Fetches the meeting container and resolves its group chat into a conversation, once. Marks chat ready on success.
+async function resolveChatConversation() {
+    if (chatConversation) return chatConversation;
+    const containerUrl = meetingContainerUrl();
+    if (!containerUrl) return null;
+    try {
+        const response = await webex.request({ method: 'GET', uri: containerUrl });
+        const containers = response.body?.items || [response.body];
+        for (const container of containers) {
+            const chat = (container?.meetingChats || [])[0];
+            const conversation = chat && chatEntryToConversation(chat);
+            if (conversation) {
+                chatConversation = conversation;
+                break;
+            }
+        }
+        if (chatConversation && !chatReady) {
+            chatReady = true;
+            send({ type: 'ChatStatusChange', change: 'ready_to_send' });
+        }
+    } catch (error) {
+        sendChatError('resolve', error);
+    }
+    return chatConversation;
+}
+
+// A posted comment on our meeting chat. Mercury delivers it encrypted, so run it through the conversation
+// plugin's inbound transform first; if that is unavailable the raw event is used as a fallback.
+async function handleChatActivity(event) {
+    try {
+        try {
+            await webex.internal.conversation.processActivityEvent(event);
+        } catch (decryptError) {
+            sendChatError('decrypt', decryptError);
+        }
+        const activity = event?.data?.activity || event?.activity || event;
+        if (!activity || activity.verb !== 'post' || activity.object?.objectType !== 'comment') return;
+        const targetUrl = activity.target?.url;
+        // A guest's conversation scope is just this meeting, but once we know the chat url, keep to it.
+        if (chatConversation && targetUrl && targetUrl !== chatConversation.url) return;
+        const activityId = activity.id;
+        if (activityId && seenChatActivityIds.has(activityId)) return;
+        if (activityId) seenChatActivityIds.add(activityId);
+
+        const personId = activity.actor?.id || activity.actor?.entryUUID;
+        const deviceId = personId ? memberIdForPerson(personId) : null;
+        const member = deviceId ? knownMembers.get(deviceId) : null;
+        send({
+            type: 'ChatMessage',
+            message_uuid: activityId || `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+            timestamp: Date.parse(activity.published || '') || Date.now(),
+            text: activity.object?.displayName ?? activity.object?.content ?? '',
+            to_bot: false,
+            participant_uuid: deviceId || personId || 'unknown',
+            participant_full_name: member?.fullName || activity.actor?.displayName || 'Unknown',
+            can_lazily_insert_participant: true,
+        });
+    } catch (error) {
+        sendChatError('receive', error);
+    }
+}
+
+function setUpChat() {
+    try {
+        CHAT_ACTIVITY_EVENTS.forEach((name) => webex.internal.mercury?.on(name, handleChatActivity));
+        meeting.on('meeting:meetingContainer:update', () => { resolveChatConversation(); });
+        resolveChatConversation();
+    } catch (error) {
+        sendChatError('setup', error);
+    }
+}
+
+// Posts a message to the meeting's group chat (everyone). Called by the adapter. Direct messages aren't supported.
+window.sendWebexChatMessage = async (text) => {
+    try {
+        const conversation = await resolveChatConversation();
+        if (!conversation) throw new Error('No meeting chat conversation available');
+        await webex.internal.conversation.post(conversation, { displayName: text });
+    } catch (error) {
+        sendChatError('send', error);
+    }
+};
+
 // ---------- Bot output (webcam image, audio) ----------
 
 // BotOutputManager (shared_chromedriver_payload.js) replaces getUserMedia with the bot's canvas and audio streams, so the
@@ -569,6 +690,7 @@ async function main() {
         if (!(await joinMeeting())) return;
         joinState.phase = 'joined';
         setUpBotOutput();
+        setUpChat();
         if (wantsCaptions) await startCaptions();
     } catch (error) {
         failJoin(error, 'join');
