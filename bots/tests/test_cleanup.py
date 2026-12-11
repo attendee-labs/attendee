@@ -1,3 +1,4 @@
+import uuid
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
@@ -7,8 +8,8 @@ from django.test import TestCase
 from django.utils import timezone
 
 from accounts.models import Organization
-from bots.cleanup_utils import cleanup_old_audio_chunks, cleanup_old_bot_resource_snapshots, cleanup_old_utterances
-from bots.models import AudioChunk, Bot, BotResourceSnapshot, BotStates, Participant, Project, Recording, RecordingStates, Utterance
+from bots.cleanup_utils import cleanup_old_audio_chunks, cleanup_old_bot_resource_snapshots, cleanup_old_chat_messages, cleanup_old_utterances, cleanup_old_webhook_delivery_attempts
+from bots.models import AudioChunk, Bot, BotChatMessageReactionRequest, BotResourceSnapshot, BotStates, ChatMessage, ChatMessageToOptions, Participant, Project, Recording, RecordingStates, Utterance, WebhookDeliveryAttempt, WebhookSubscription, WebhookTriggerTypes
 
 
 def _backdate(model, pk, when):
@@ -45,6 +46,20 @@ class CleanupFixturesMixin:
         _backdate(BotResourceSnapshot, s.pk, created_at)
         s.refresh_from_db()
         return s
+
+    def _make_webhook_delivery_attempt(self, created_at):
+        if not hasattr(self, "webhook_subscription"):
+            self.webhook_subscription = WebhookSubscription.objects.create(project=self.project, url="https://test.com/webhook", triggers=[WebhookTriggerTypes.BOT_STATE_CHANGE])
+        a = WebhookDeliveryAttempt.objects.create(webhook_subscription=self.webhook_subscription, webhook_trigger_type=WebhookTriggerTypes.BOT_STATE_CHANGE, idempotency_key=uuid.uuid4(), bot=self.bot, payload={})
+        _backdate(WebhookDeliveryAttempt, a.pk, created_at)
+        a.refresh_from_db()
+        return a
+
+    def _make_chat_message(self, created_at):
+        m = ChatMessage.objects.create(bot=self.bot, participant=self.participant, text="hi", to=ChatMessageToOptions.EVERYONE, timestamp=0)
+        _backdate(ChatMessage, m.pk, created_at)
+        m.refresh_from_db()
+        return m
 
 
 # -------------------------------------------------------------------------
@@ -168,6 +183,79 @@ class CleanupOldBotResourceSnapshotsTestCase(CleanupFixturesMixin, TestCase):
         self.assertEqual(BotResourceSnapshot.objects.count(), 2)
 
 
+class CleanupOldWebhookDeliveryAttemptsTestCase(CleanupFixturesMixin, TestCase):
+    def test_deletes_old_keeps_new(self):
+        old = self._make_webhook_delivery_attempt(self.now - timedelta(days=60))
+        new = self._make_webhook_delivery_attempt(self.now - timedelta(days=1))
+
+        deleted = cleanup_old_webhook_delivery_attempts(cutoff=self.cutoff, batch_size=10, dry_run=False)
+
+        self.assertEqual(deleted, 1)
+        self.assertFalse(WebhookDeliveryAttempt.objects.filter(pk=old.pk).exists())
+        self.assertTrue(WebhookDeliveryAttempt.objects.filter(pk=new.pk).exists())
+        self.assertTrue(WebhookSubscription.objects.filter(pk=self.webhook_subscription.pk).exists())
+
+    def test_dry_run_reports_count_but_does_not_delete(self):
+        old = self._make_webhook_delivery_attempt(self.now - timedelta(days=60))
+
+        reported = cleanup_old_webhook_delivery_attempts(cutoff=self.cutoff, batch_size=10, dry_run=True)
+
+        self.assertEqual(reported, 1)
+        self.assertTrue(WebhookDeliveryAttempt.objects.filter(pk=old.pk).exists())
+
+    def test_keyset_loops_until_drained(self):
+        for _ in range(7):
+            self._make_webhook_delivery_attempt(self.now - timedelta(days=60))
+        for _ in range(2):
+            self._make_webhook_delivery_attempt(self.now - timedelta(days=1))
+
+        deleted = cleanup_old_webhook_delivery_attempts(cutoff=self.cutoff, batch_size=3, dry_run=False)
+
+        self.assertEqual(deleted, 7)
+        self.assertEqual(WebhookDeliveryAttempt.objects.count(), 2)
+
+
+class CleanupOldChatMessagesTestCase(CleanupFixturesMixin, TestCase):
+    def test_deletes_old_keeps_new(self):
+        old = self._make_chat_message(self.now - timedelta(days=60))
+        new = self._make_chat_message(self.now - timedelta(days=1))
+
+        deleted = cleanup_old_chat_messages(cutoff=self.cutoff, batch_size=10, dry_run=False)
+
+        self.assertEqual(deleted, 1)
+        self.assertFalse(ChatMessage.objects.filter(pk=old.pk).exists())
+        self.assertTrue(ChatMessage.objects.filter(pk=new.pk).exists())
+
+    def test_cascaded_reaction_requests_are_deleted_but_not_counted(self):
+        old = self._make_chat_message(self.now - timedelta(days=60))
+        BotChatMessageReactionRequest.objects.create(bot=self.bot, chat_message=old, emoji="👍")
+        BotChatMessageReactionRequest.objects.create(bot=self.bot, chat_message=old, emoji="🎉")
+
+        deleted = cleanup_old_chat_messages(cutoff=self.cutoff, batch_size=10, dry_run=False)
+
+        self.assertEqual(deleted, 1)
+        self.assertEqual(BotChatMessageReactionRequest.objects.count(), 0)
+
+    def test_dry_run_reports_count_but_does_not_delete(self):
+        old = self._make_chat_message(self.now - timedelta(days=60))
+
+        reported = cleanup_old_chat_messages(cutoff=self.cutoff, batch_size=10, dry_run=True)
+
+        self.assertEqual(reported, 1)
+        self.assertTrue(ChatMessage.objects.filter(pk=old.pk).exists())
+
+    def test_keyset_loops_until_drained(self):
+        for _ in range(7):
+            self._make_chat_message(self.now - timedelta(days=60))
+        for _ in range(2):
+            self._make_chat_message(self.now - timedelta(days=1))
+
+        deleted = cleanup_old_chat_messages(cutoff=self.cutoff, batch_size=3, dry_run=False)
+
+        self.assertEqual(deleted, 7)
+        self.assertEqual(ChatMessage.objects.count(), 2)
+
+
 # -------------------------------------------------------------------------
 # Management commands
 # -------------------------------------------------------------------------
@@ -185,16 +273,29 @@ class CleanupOldDataCommandTestCase(CleanupFixturesMixin, TestCase):
         self.assertTrue(AudioChunk.objects.filter(pk=old_chunk.pk).exists())
         self.assertTrue(BotResourceSnapshot.objects.filter(pk=old_snapshot.pk).exists())
 
-    def test_default_runs_all_three_tables(self):
+    def test_default_runs_original_three_tables_only(self):
         old_utterance = self._make_utterance(self.now - timedelta(days=60))
         old_chunk = self._make_audio_chunk(self.now - timedelta(days=60))
         old_snapshot = self._make_snapshot(self.now - timedelta(days=60))
+        old_attempt = self._make_webhook_delivery_attempt(self.now - timedelta(days=60))
+        old_message = self._make_chat_message(self.now - timedelta(days=60))
 
         call_command("cleanup_old_data", "--days=30", "--batch-size=10")
 
         self.assertFalse(Utterance.objects.filter(pk=old_utterance.pk).exists())
         self.assertFalse(AudioChunk.objects.filter(pk=old_chunk.pk).exists())
         self.assertFalse(BotResourceSnapshot.objects.filter(pk=old_snapshot.pk).exists())
+        self.assertTrue(WebhookDeliveryAttempt.objects.filter(pk=old_attempt.pk).exists())
+        self.assertTrue(ChatMessage.objects.filter(pk=old_message.pk).exists())
+
+    def test_new_tables_are_cleaned_when_requested_explicitly(self):
+        old_attempt = self._make_webhook_delivery_attempt(self.now - timedelta(days=60))
+        old_message = self._make_chat_message(self.now - timedelta(days=60))
+
+        call_command("cleanup_old_data", "--days=30", "--batch-size=10", "--tables=webhook_delivery_attempts,chat_messages")
+
+        self.assertFalse(WebhookDeliveryAttempt.objects.filter(pk=old_attempt.pk).exists())
+        self.assertFalse(ChatMessage.objects.filter(pk=old_message.pk).exists())
 
     def test_unknown_table_raises_command_error(self):
         with self.assertRaises(CommandError):
