@@ -2327,6 +2327,7 @@ class ParticipantSerializer(serializers.Serializer):
     uuid = serializers.CharField()
     user_uuid = serializers.CharField(allow_null=True)
     is_host = serializers.BooleanField()
+    is_the_bot = serializers.BooleanField()
 
 
 class ParticipantEventSerializer(serializers.Serializer):
