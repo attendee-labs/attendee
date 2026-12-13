@@ -372,6 +372,104 @@ class MeetingChatListWatcher {
 const meetingChatListWatcher = new MeetingChatListWatcher();
 window.meetingChatListWatcher = meetingChatListWatcher;
 
+// Detects when someone else in the meeting (the host or a co-host, alone or with Mute All) mutes
+// the bot. When the server mutes a participant, it clears the lowest bit of their caps and sets it
+// again about 100 ms later; the Zoom client shows "The host muted you" when the bit comes back on
+// while the participant is muted. Muting itself only changes meeting.currentUser.muted. The bit is
+// also off while the bot joins and comes on when it joins the audio muted, so it only counts when
+// the bit went from on to off while the bot was in the audio. While muted by someone else, the bot
+// doesn't unmute itself (turnOnMic in zoom_web_chromedriver_payload.js checks mutedByOtherParticipant).
+// A false positive would keep the bot from talking, so this only runs when the bot mutes itself
+// between voice agent turns (ENABLE_VOICE_AGENT_AUTOMUTE).
+class BotMicrophoneWatcher {
+    static MUTED_BY_OTHER_PARTICIPANT_CAPS_BIT = 1;
+    static UNMUTE_DIALOG_BUTTON_ATTEMPTS = 20;
+    static UNMUTE_DIALOG_BUTTON_RETRY_MS = 100;
+
+    constructor() {
+      this.lastCurrentUser = null;
+      // Whether the caps bit was set in the last state seen, or null before the first one
+      this.capsBitSet = null;
+      // Whether the caps bit went from on to off while the bot was in the audio
+      this.capsBitClearedInAudio = false;
+      this.mutedByOtherParticipant = false;
+      this.unmuteByHostDialogVisible = false;
+    }
+
+    processCurrentUserChange(currentUser, isHost) {
+      if (!window.initialData?.muteBotBetweenVoiceAgentTurns) return;
+      if (!currentUser || currentUser === this.lastCurrentUser) return;
+      this.lastCurrentUser = currentUser;
+
+      const capsBitWasSet = this.capsBitSet;
+      const caps = currentUser.caps;
+      this.capsBitSet = typeof caps === 'number' ? (caps & BotMicrophoneWatcher.MUTED_BY_OTHER_PARTICIPANT_CAPS_BIT) !== 0 : null;
+
+      if (capsBitWasSet === true && this.capsBitSet === false) {
+        this.capsBitClearedInAudio = !!currentUser.audio;
+      }
+
+      if (capsBitWasSet === false && this.capsBitSet === true) {
+        const capsBitWasClearedInAudio = this.capsBitClearedInAudio;
+        this.capsBitClearedInAudio = false;
+        // Like the Zoom client, only count it when the bot is in the audio and isn't the host
+        if (capsBitWasClearedInAudio && currentUser.muted === true && currentUser.audio && !isHost && !this.mutedByOtherParticipant) {
+          this.mutedByOtherParticipant = true;
+          window.ws?.sendJson({
+            type: 'BotMediaDeviceStateChangedByOtherParticipant',
+            // The store doesn't say who muted the bot
+            other_participant_id: null,
+            change_type: 'mute_microphone'
+          });
+          return;
+        }
+      }
+
+      // The bot doesn't unmute itself while muted by someone else, so this unmute wasn't the bot's
+      if (currentUser.muted === false && this.mutedByOtherParticipant) {
+        this.mutedByOtherParticipant = false;
+        window.ws?.sendJson({ type: 'BotMicrophoneUnmutedByOtherParticipant' });
+      }
+    }
+
+    // The host's "Ask to Unmute" opens a dialog that waits for the participant to accept, and no
+    // one is there to accept it for the bot, so the bot accepts it itself. That unmutes the bot,
+    // even when participants can't unmute themselves, and processCurrentUserChange then clears
+    // mutedByOtherParticipant, so the bot's next audio is heard.
+    processUnmuteByHostDialogChange(unmuteByHost) {
+      const visible = !!unmuteByHost?.visible;
+      const wasVisible = this.unmuteByHostDialogVisible;
+      this.unmuteByHostDialogVisible = visible;
+      if (!visible || wasVisible) return;
+
+      // Click outside the store update that opened the dialog, once the dialog has rendered
+      setTimeout(() => this.acceptUnmuteRequest(0), 0);
+    }
+
+    acceptUnmuteRequest(attempt) {
+      if (!this.unmuteByHostDialogVisible) return;
+
+      const dialog = document.querySelector('.dialog-unmute-container');
+      const unmuteButton = dialog && Array.from(dialog.querySelectorAll('button')).find(button => button.innerText.trim() === 'Unmute');
+      if (unmuteButton) {
+        // Clicking unmutes the bot right away, which clears mutedByOtherParticipant
+        const mutedByOtherParticipant = this.mutedByOtherParticipant;
+        unmuteButton.click();
+        window.ws?.sendJson({ type: 'BotAcceptedUnmuteRequest', mutedByOtherParticipant });
+        return;
+      }
+
+      if (attempt + 1 < BotMicrophoneWatcher.UNMUTE_DIALOG_BUTTON_ATTEMPTS) {
+        setTimeout(() => this.acceptUnmuteRequest(attempt + 1), BotMicrophoneWatcher.UNMUTE_DIALOG_BUTTON_RETRY_MS);
+        return;
+      }
+      window.ws?.sendJson({ type: 'Error', message: 'Unmute button not found in the unmute request dialog' });
+    }
+}
+
+const botMicrophoneWatcher = new BotMicrophoneWatcher();
+window.botMicrophoneWatcher = botMicrophoneWatcher;
+
 function onReduxStoreFound() {
     const store = window.__reduxStore;
     if (!store) return;
@@ -388,6 +486,8 @@ function onReduxStoreFound() {
       const next = store.getState();
       window.liveTranscriptListWatcher.processLiveTranscriptChange(next.newLiveTranscription?.newLTMessage || {});
       window.meetingChatListWatcher.processMeetingChatChange(next.newChat?.meetingChat);
+      window.botMicrophoneWatcher.processCurrentUserChange(next.meeting?.currentUser, next.meeting?.isHost);
+      window.botMicrophoneWatcher.processUnmuteByHostDialogChange(next.dialog?.unmuteByHost);
     });
   }
   

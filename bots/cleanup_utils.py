@@ -18,7 +18,7 @@ some of a meeting's utterances) when the boundary falls mid-recording;
 the next run picks up the rest. As long as the cutoff has a reasonable
 buffer this is harmless.
 
-The implementation pattern is the same across all three: keyset-paginate
+The implementation pattern is the same across all of them: keyset-paginate
 the target table by id, load exactly batch_size ids per iteration,
 DELETE by id__in=<those ids>. Both memory footprint and per-transaction
 DELETE size stay constant regardless of the candidate population.
@@ -33,7 +33,7 @@ they are called from:
 
 import logging
 
-from bots.models import AudioChunk, BotResourceSnapshot, Utterance
+from bots.models import AudioChunk, BotResourceSnapshot, ChatMessage, Utterance, WebhookDeliveryAttempt
 
 logger = logging.getLogger(__name__)
 
@@ -126,4 +126,65 @@ def cleanup_old_bot_resource_snapshots(*, cutoff, batch_size, dry_run):
         logger.info(f"[snapshots] Deleted {total_deleted} snapshots so far.")
 
     logger.info(f"[snapshots] Done. Deleted {total_deleted} snapshots.")
+    return total_deleted
+
+
+def cleanup_old_webhook_delivery_attempts(*, cutoff, batch_size, dry_run):
+    """
+    Delete WebhookDeliveryAttempt rows whose own created_at is before `cutoff`.
+
+    Returns the number of delivery attempts deleted (or, for dry_run=True, the
+    number that would be deleted).
+    """
+    logger.info(f"[webhook_delivery_attempts] Finding webhook delivery attempts created before {cutoff.isoformat()}...")
+
+    if dry_run:
+        total = WebhookDeliveryAttempt.objects.filter(created_at__lt=cutoff).count()
+        logger.info(f"[webhook_delivery_attempts] [DRY RUN] Would delete {total} webhook delivery attempts.")
+        return total
+
+    last_id = 0
+    total_deleted = 0
+    while True:
+        ids = list(WebhookDeliveryAttempt.objects.filter(created_at__lt=cutoff, id__gt=last_id).order_by("id").values_list("id", flat=True)[:batch_size])
+        if not ids:
+            break
+
+        deleted, _ = WebhookDeliveryAttempt.objects.filter(id__in=ids).delete()
+        total_deleted += deleted
+        last_id = ids[-1]
+        logger.info(f"[webhook_delivery_attempts] Deleted {total_deleted} webhook delivery attempts so far.")
+
+    logger.info(f"[webhook_delivery_attempts] Done. Deleted {total_deleted} webhook delivery attempts.")
+    return total_deleted
+
+
+def cleanup_old_chat_messages(*, cutoff, batch_size, dry_run):
+    """
+    Delete ChatMessage rows whose own created_at is before `cutoff`.
+    Their BotChatMessageReactionRequest rows are cascade-deleted along with them.
+
+    Returns the number of chat messages deleted (or, for dry_run=True, the
+    number that would be deleted). Cascaded reaction requests are not counted.
+    """
+    logger.info(f"[chat_messages] Finding chat messages created before {cutoff.isoformat()}...")
+
+    if dry_run:
+        total = ChatMessage.objects.filter(created_at__lt=cutoff).count()
+        logger.info(f"[chat_messages] [DRY RUN] Would delete {total} chat messages.")
+        return total
+
+    last_id = 0
+    total_deleted = 0
+    while True:
+        ids = list(ChatMessage.objects.filter(created_at__lt=cutoff, id__gt=last_id).order_by("id").values_list("id", flat=True)[:batch_size])
+        if not ids:
+            break
+
+        _, deleted_per_model = ChatMessage.objects.filter(id__in=ids).delete()
+        total_deleted += deleted_per_model.get(ChatMessage._meta.label, 0)
+        last_id = ids[-1]
+        logger.info(f"[chat_messages] Deleted {total_deleted} chat messages so far.")
+
+    logger.info(f"[chat_messages] Done. Deleted {total_deleted} chat messages.")
     return total_deleted

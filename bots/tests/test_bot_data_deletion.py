@@ -351,3 +351,88 @@ class TestBotDataDeletion(TransactionTestCase):
         # Verify bot2's utterances are NOT deleted
         self.assertEqual(Utterance.objects.filter(recording=self.recording2).count(), 1)
         self.assertEqual(Utterance.objects.filter(recording=self.recording2).first().transcription, {"transcript": "Hello from bot 2"})
+
+    def _set_default_recordings(self):
+        self.recording1.is_default_recording = True
+        self.recording1.save()
+        self.recording2.is_default_recording = True
+        self.recording2.save()
+
+    def _delete_audio_chunks(self, bot, api_key_plain):
+        return Client().delete(
+            f"/api/v1/bots/{bot.object_id}/audio_chunks",
+            HTTP_AUTHORIZATION=f"Token {api_key_plain}",
+        )
+
+    def test_delete_audio_chunks_deletes_specific_bot_audio_chunks_only(self):
+        """Test that DELETE /audio_chunks only deletes audio chunks for the specified bot"""
+        _, api_key_plain = ApiKey.create(project=self.project, name="Test API Key")
+        self._set_default_recordings()
+
+        response = self._delete_audio_chunks(self.bot1, api_key_plain)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        # Bot1's audio chunks are deleted, and its utterances are kept with the audio chunk link nulled out
+        self.assertEqual(AudioChunk.objects.filter(recording=self.recording1).count(), 0)
+        self.assertEqual(Utterance.objects.filter(recording=self.recording1).count(), 1)
+        self.utterance1.refresh_from_db()
+        self.assertIsNone(self.utterance1.audio_chunk_id)
+
+        # Bot2's audio chunks are untouched
+        self.assertEqual(AudioChunk.objects.filter(recording=self.recording2).count(), 1)
+        self.utterance2.refresh_from_db()
+        self.assertEqual(self.utterance2.audio_chunk_id, self.audio_chunk2.id)
+
+        self.bot1.refresh_from_db()
+        self.assertEqual(self.bot1.state, BotStates.ENDED)
+
+    def test_delete_audio_chunks_does_not_delete_remote_files(self):
+        """Test that DELETE /audio_chunks deletes remotely stored chunk rows without deleting the files, like delete_data does"""
+        _, api_key_plain = ApiKey.create(project=self.project, name="Test API Key")
+        self._set_default_recordings()
+
+        AudioChunk.objects.create(recording=self.recording1, participant=self.participant1, audio_blob=b"", is_blob_stored_remotely=True, audio_blob_remote_file="audio_chunks/bot1_chunk.pcm", timestamp_ms=2000, duration_ms=500, sample_rate=16000)
+
+        response = self._delete_audio_chunks(self.bot1, api_key_plain)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(AudioChunk.objects.filter(recording=self.recording1).count(), 0)
+        self.assertEqual(self.deleted_file_names, [])
+
+    def test_delete_audio_chunks_does_not_load_audio_blobs(self):
+        """Test that DELETE /audio_chunks never selects the audio chunk audio_blob column"""
+        _, api_key_plain = ApiKey.create(project=self.project, name="Test API Key")
+        self._set_default_recordings()
+
+        for i in range(5):
+            AudioChunk.objects.create(recording=self.recording1, participant=self.participant1, audio_blob=b"test audio", timestamp_ms=2000 + i, duration_ms=500, sample_rate=16000)
+
+        with CaptureQueriesContext(connection) as captured_queries:
+            response = self._delete_audio_chunks(self.bot1, api_key_plain)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(AudioChunk.objects.filter(recording=self.recording1).count(), 0)
+        self.assertEqual(AudioChunk.objects.filter(recording=self.recording2).count(), 1)
+        for query in captured_queries.captured_queries:
+            self.assertNotIn('"bots_audiochunk"."audio_blob"', query["sql"])
+
+    def test_delete_audio_chunks_without_default_recording_returns_404(self):
+        """Test that DELETE /audio_chunks returns 404 if the bot has no default recording"""
+        _, api_key_plain = ApiKey.create(project=self.project, name="Test API Key")
+
+        response = self._delete_audio_chunks(self.bot1, api_key_plain)
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(AudioChunk.objects.filter(recording=self.recording1).count(), 1)
+
+    def test_delete_audio_chunks_for_other_project_bot_returns_404(self):
+        """Test that DELETE /audio_chunks returns 404 for a bot in another project"""
+        other_project = Project.objects.create(organization=self.organization, name="Other Project")
+        _, other_api_key_plain = ApiKey.create(project=other_project, name="Other API Key")
+        self._set_default_recordings()
+
+        response = self._delete_audio_chunks(self.bot1, other_api_key_plain)
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(AudioChunk.objects.filter(recording=self.recording1).count(), 1)

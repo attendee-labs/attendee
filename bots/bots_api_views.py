@@ -944,6 +944,51 @@ class TranscriptView(APIView):
             return Response({"error": "Async Transcription not found"}, status=status.HTTP_404_NOT_FOUND)
 
 
+class AudioChunksView(APIView):
+    authentication_classes = [ApiKeyAuthentication]
+
+    @extend_schema(
+        operation_id="Delete Bot Audio Chunks",
+        summary="Delete the per-participant audio chunks for a bot",
+        description="Deletes the audio data stored for the bot's audio chunks. After this, async transcriptions can no longer be created for the bot.",
+        responses={
+            200: OpenApiResponse(
+                description="Audio chunks deleted successfully",
+            ),
+            404: OpenApiResponse(description="Bot or recording not found"),
+        },
+        parameters=[
+            *TokenHeaderParameter,
+            OpenApiParameter(
+                name="object_id",
+                type=str,
+                location=OpenApiParameter.PATH,
+                description="Bot ID",
+                examples=[OpenApiExample("Bot ID Example", value="bot_xxxxxxxxxxx")],
+            ),
+        ],
+        tags=["Bots"],
+    )
+    def delete(self, request, object_id):
+        try:
+            bot = Bot.objects.get(object_id=object_id, project=request.auth.project)
+
+            recording = Recording.objects.filter(bot=bot, is_default_recording=True).first()
+            if not recording:
+                return Response(
+                    {"error": "No recording found for bot"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            # Only load the id, so the audio blobs aren't pulled into memory
+            recording.audio_chunks.only("id").delete()
+
+            return Response(status=status.HTTP_200_OK)
+
+        except Bot.DoesNotExist:
+            return Response({"error": "Bot not found"}, status=status.HTTP_404_NOT_FOUND)
+
+
 class BotDetailView(APIView):
     authentication_classes = [ApiKeyAuthentication]
 

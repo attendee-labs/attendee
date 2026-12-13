@@ -20,6 +20,11 @@ urlpatterns = [
         name="bot-transcript",
     ),
     path(
+        "bots/<str:object_id>/audio_chunks",
+        bots_api_views.AudioChunksView.as_view(),
+        name="bot-audio-chunks",
+    ),
+    path(
         "bots/<str:object_id>/recording",
         bots_api_views.RecordingView.as_view(),
         name="bot-recording",
