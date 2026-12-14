@@ -15,7 +15,6 @@ import os
 import sys
 from pathlib import Path
 
-from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 from attendee.sentry import init_sentry
@@ -214,7 +213,8 @@ CELERY_TASK_ROUTES = {
 SUPPORTED_LAUNCH_BOT_METHODS = ("celery", "kubernetes", "docker-compose-multi-host")
 LAUNCH_BOT_METHOD = os.getenv("LAUNCH_BOT_METHOD", "celery")
 if LAUNCH_BOT_METHOD not in SUPPORTED_LAUNCH_BOT_METHODS:
-    raise ImproperlyConfigured(f"LAUNCH_BOT_METHOD must be one of {SUPPORTED_LAUNCH_BOT_METHODS}, got {LAUNCH_BOT_METHOD!r}")
+    # Unsupported values have always meant celery
+    LAUNCH_BOT_METHOD = "celery"
 
 if LAUNCH_BOT_METHOD == "celery":
     # This setting means that each celery worker process will be recreated after each task.
