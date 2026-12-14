@@ -46,6 +46,10 @@ class GetLauncherTest(BotLauncherTestCase):
         self.assertEqual(primary_launcher().method, "ecs")
         self.assertEqual([launcher.method for launcher in enabled_launchers()], ["ecs", "kubernetes"])
 
+    @override_settings(LAUNCH_BOT_METHOD="ecs", ALTERNATE_LAUNCH_BOT_METHOD="ecs")
+    def test_alternate_equal_to_primary_is_ignored(self):
+        self.assertEqual([launcher.method for launcher in enabled_launchers()], ["ecs"])
+
     @override_settings(LAUNCH_BOT_METHOD="ecs", ALTERNATE_LAUNCH_BOT_METHOD="kubernetes", LAUNCH_BOT_METHOD_FOR_THIS_BOT="kubernetes")
     def test_bot_launched_by_alternate_uses_alternate_launcher(self):
         launcher = launcher_for_this_bot()

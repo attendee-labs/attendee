@@ -33,7 +33,7 @@ def primary_launcher() -> BotLauncher:
 def enabled_launchers() -> list[BotLauncher]:
     """Every launcher a bot's infrastructure may be running under: the primary, then the alternate if one is configured."""
     launchers = [primary_launcher()]
-    if settings.ALTERNATE_LAUNCH_BOT_METHOD:
+    if settings.ALTERNATE_LAUNCH_BOT_METHOD and settings.ALTERNATE_LAUNCH_BOT_METHOD != settings.LAUNCH_BOT_METHOD:
         launchers.append(get_launcher(settings.ALTERNATE_LAUNCH_BOT_METHOD))
     return launchers
 
