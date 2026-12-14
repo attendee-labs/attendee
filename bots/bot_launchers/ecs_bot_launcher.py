@@ -35,7 +35,7 @@ class EcsBotLauncher(BotLauncher):
     """
 
     method = "ecs"
-    process_exits_with_bot = True
+    bot_has_dedicated_process = True
 
     def launch(self, bot, *, allow_bot_runner_pool: bool = True) -> LaunchResult:
         # There is no runner pool on ECS, so allow_bot_runner_pool has no effect
@@ -67,8 +67,6 @@ class EcsBotLauncher(BotLauncher):
                             "name": os.getenv("ECS_BOT_CONTAINER_NAME", "bot"),
                             "command": bot.k8s_pod_cmd(),
                             "environment": [
-                                # The task runs a single bot, like a bot pod
-                                {"name": "IS_A_BOT_POD", "value": "true"},
                                 # So that the bot knows how it was launched. See bots.bot_launchers.launcher_for_this_bot
                                 {"name": "LAUNCH_BOT_METHOD_FOR_THIS_BOT", "value": self.method},
                             ],

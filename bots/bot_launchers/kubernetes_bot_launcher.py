@@ -26,7 +26,7 @@ class KubernetesBotLauncher(BotLauncher):
     method = "kubernetes"
     supports_additional_storage = True
     supports_relaunch = True
-    process_exits_with_bot = True
+    bot_has_dedicated_process = True
 
     def launch(self, bot, *, allow_bot_runner_pool: bool = True) -> LaunchResult:
         if allow_bot_runner_pool and bot.should_launch_bot_pod_with_runner_pool():

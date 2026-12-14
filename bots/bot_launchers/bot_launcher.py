@@ -51,9 +51,10 @@ class BotLauncher(ABC):
     # still running and terminate reliably stops it, so a second copy will not run alongside the first.
     supports_relaunch = False
 
-    # Whether the bot's process dies with its infrastructure. When False, the process may
-    # outlive the bot (e.g. a Celery worker), so the bot must clean up after itself.
-    process_exits_with_bot = False
+    # Whether the process was launched to run just this one bot and exits with it (e.g. a Kubernetes pod or an ECS task).
+    # If so, process-wide resources such as the log file and Redis connections belong to the bot. If not, the process may
+    # outlive the bot (e.g. a Celery worker), so the bot must clean up after itself. Read at settings time, via BOT_HAS_DEDICATED_PROCESS.
+    bot_has_dedicated_process = False
 
     @abstractmethod
     def launch(self, bot, *, allow_bot_runner_pool: bool = True) -> LaunchResult:

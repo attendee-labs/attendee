@@ -55,7 +55,7 @@ def start_zoom_web_static_server() -> int:
     # With celery, it will keep running after the task finishes.
     # The static file server is only used for to load the page, so we could probably also
     # shut it down even if we were using kubernetes, but erroring on the side of caution.
-    if not launcher_for_this_bot().process_exits_with_bot:
+    if not launcher_for_this_bot().bot_has_dedicated_process:
         timeout_seconds = 60 * 60  # 1 hour
         shutdown_timer = threading.Timer(timeout_seconds, _shutdown)
         shutdown_timer.daemon = True

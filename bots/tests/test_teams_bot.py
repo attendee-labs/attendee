@@ -2773,7 +2773,7 @@ class TestTeamsBot(TransactionTestCase):
         controller = BotController(self.bot.id)
 
         with (
-            patch("bots.bot_controller.bot_controller.settings.IS_A_BOT_POD", True),
+            patch("bots.bot_controller.bot_controller.settings.BOT_HAS_DEDICATED_PROCESS", True),
             patch("bots.bot_controller.bot_controller.settings.SAVE_BOT_LOGS_TO_DASHBOARD", True),
             patch("bots.bot_controller.bot_controller.settings.BOT_POD_LOG_FILE_PATH", log_file_path),
             # Keep the debug file in memory so the test doesn't upload to the real storage backend

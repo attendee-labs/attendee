@@ -233,7 +233,15 @@ IS_A_BOT_POD = os.getenv("IS_A_BOT_POD", "false") == "true"
 # launches, and operators never set it. Use bots.bot_launchers.launcher_for_this_bot() rather than reading it.
 LAUNCH_BOT_METHOD_FOR_THIS_BOT = os.getenv("LAUNCH_BOT_METHOD_FOR_THIS_BOT")
 
-if IS_A_BOT_POD and os.getenv("CONSERVE_BOT_POD_REDIS_CONNECTIONS", "false") == "true":
+# Whether this process was launched to run a single bot, e.g. a Kubernetes pod or an ECS task.
+# Comes from the launcher that launched it: see BotLauncher.bot_has_dedicated_process.
+BOT_HAS_DEDICATED_PROCESS = False
+if LAUNCH_BOT_METHOD_FOR_THIS_BOT:
+    from bots.bot_launchers import get_launcher_class
+
+    BOT_HAS_DEDICATED_PROCESS = get_launcher_class(LAUNCH_BOT_METHOD_FOR_THIS_BOT).bot_has_dedicated_process
+
+if BOT_HAS_DEDICATED_PROCESS and os.getenv("CONSERVE_BOT_POD_REDIS_CONNECTIONS", "false") == "true":
     # Setting this to 1 means that bot pods keep one celery broker pool connection alive for the duration of the bot.
     # Note: this results in 2 underlying Redis connections (one for commands, one for pub/sub).
     # Setting this to 0 means that no dedicated redis connection is created.
@@ -295,7 +303,7 @@ LOG_HANDLERS = {
     },
 }
 
-if IS_A_BOT_POD and SAVE_BOT_LOGS_TO_DASHBOARD:
+if BOT_HAS_DEDICATED_PROCESS and SAVE_BOT_LOGS_TO_DASHBOARD:
     LOG_HANDLERS["bot_pod_log_file"] = {
         "class": "logging.handlers.RotatingFileHandler",
         "filename": BOT_POD_LOG_FILE_PATH,

@@ -137,7 +137,7 @@ This document lists all supported environment variables for the Attendee applica
 | `ECS_SECURITY_GROUPS` | String | (None) | Comma-separated security group IDs for bot tasks. |
 | `ECS_ASSIGN_PUBLIC_IP` | Boolean | `false` | Give bot tasks a public IP. |
 | `IS_A_BOT_POD` | Boolean | `false` | Set to `true` when running as a bot pod worker. |
-| `CONSERVE_BOT_POD_REDIS_CONNECTIONS` | Boolean | `false` | When `true` and `IS_A_BOT_POD` is `true`, reuse Redis connections to reduce connection count. |
+| `CONSERVE_BOT_POD_REDIS_CONNECTIONS` | Boolean | `false` | When `true`, bots running in their own process (a Kubernetes pod or an ECS task) reuse Redis connections to reduce connection count. |
 | `BOT_POD_CELERY_BROKER_POOL_LIMIT` | Integer | `1` | Celery broker pool limit for bot pods. Set to `0` to create/close connections per task. |
 
 ---
@@ -193,7 +193,7 @@ This document lists all supported environment variables for the Attendee applica
 |----------|------|---------|-------------|
 | `ATTENDEE_LOG_LEVEL` | String | `INFO` | Application log level: `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`. |
 | `ATTENDEE_LOG_FORMAT` | String | (None) | Log format type: use `json` for JSON structured logs or leave empty for plain text. When `None`, default formatter is used. |
-| `SAVE_BOT_LOGS_TO_DASHBOARD` | Boolean | `false` | When `true` and `IS_A_BOT_POD` is `true`, the bot pod writes its application logs to a file and attaches them to the bot's last event as a debug file, viewable in the dashboard. |
+| `SAVE_BOT_LOGS_TO_DASHBOARD` | Boolean | `false` | When `true`, bots running in their own process (a Kubernetes pod or an ECS task) write their application logs to a file and attach them to the bot's last event as a debug file, viewable in the dashboard. |
 | `BOT_POD_LOG_FILE_PATH` | String | `/tmp/bot_pod_logs.log` | Path the bot pod writes its application logs to when `SAVE_BOT_LOGS_TO_DASHBOARD` is enabled. |
 | `BOT_POD_LOG_FILE_MAX_BYTES` | Integer | `26214400` | Maximum size of the saved bot pod log file. Once reached, the oldest logs are dropped. |
 

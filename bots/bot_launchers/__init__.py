@@ -18,11 +18,15 @@ _LAUNCHER_CLASS_PATHS = {
 }
 
 
-def get_launcher(method: str) -> BotLauncher:
+def get_launcher_class(method: str) -> type[BotLauncher]:
     class_path = _LAUNCHER_CLASS_PATHS.get(method)
     if class_path is None:
         raise ImproperlyConfigured(f"Unknown launch bot method {method!r}. Expected one of {sorted(_LAUNCHER_CLASS_PATHS)}.")
-    return import_string(class_path)()
+    return import_string(class_path)
+
+
+def get_launcher(method: str) -> BotLauncher:
+    return get_launcher_class(method)()
 
 
 def primary_launcher() -> BotLauncher:
@@ -41,16 +45,22 @@ def enabled_launchers() -> list[BotLauncher]:
 def launcher_for_this_bot() -> BotLauncher:
     """The launcher that launched the bot running in this process. Only meaningful inside a bot process.
 
-    Launchers set the LAUNCH_BOT_METHOD_FOR_THIS_BOT env var on the processes they launch. The Celery launcher
-    sets nothing, because its bots run inside the worker process, so we fall back to LAUNCH_BOT_METHOD.
-    This is the only place that reads the LAUNCH_BOT_METHOD_FOR_THIS_BOT setting.
+    Launchers set the LAUNCH_BOT_METHOD_FOR_THIS_BOT env var on the processes they launch. Apart from the settings
+    module, which derives BOT_HAS_DEDICATED_PROCESS from it, this is the only place that reads it.
+
+    The Celery launcher sets nothing, because its bots run inside the worker process. So when it is unset, the bot was
+    launched by Celery if Celery is enabled, and otherwise we fall back to LAUNCH_BOT_METHOD.
     """
-    return get_launcher(settings.LAUNCH_BOT_METHOD_FOR_THIS_BOT or settings.LAUNCH_BOT_METHOD)
+    method = settings.LAUNCH_BOT_METHOD_FOR_THIS_BOT
+    if not method:
+        method = "celery" if "celery" in (settings.LAUNCH_BOT_METHOD, settings.ALTERNATE_LAUNCH_BOT_METHOD) else settings.LAUNCH_BOT_METHOD
+    return get_launcher(method)
 
 
 __all__ = [
     "BotLauncher",
     "LaunchResult",
+    "get_launcher_class",
     "get_launcher",
     "primary_launcher",
     "enabled_launchers",

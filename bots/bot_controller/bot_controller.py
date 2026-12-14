@@ -1990,7 +1990,7 @@ class BotController:
             logger.exception("Error saving bot pod logs")
 
     def save_bot_pod_logs_with_no_error_handling(self):
-        if not settings.IS_A_BOT_POD:
+        if not settings.BOT_HAS_DEDICATED_PROCESS:
             return
 
         if not settings.SAVE_BOT_LOGS_TO_DASHBOARD:

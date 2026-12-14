@@ -66,7 +66,6 @@ class EcsBotLauncherTest(TestCase):
                             "name": "bot",
                             "command": self.bot.k8s_pod_cmd(),
                             "environment": [
-                                {"name": "IS_A_BOT_POD", "value": "true"},
                                 {"name": "LAUNCH_BOT_METHOD_FOR_THIS_BOT", "value": "ecs"},
                             ],
                         }
@@ -217,6 +216,6 @@ class EcsBotLauncherTest(TestCase):
         launcher = launcher_for_this_bot()
 
         self.assertIsInstance(launcher, EcsBotLauncher)
-        self.assertTrue(launcher.process_exits_with_bot)
+        self.assertTrue(launcher.bot_has_dedicated_process)
         self.assertFalse(launcher.supports_relaunch)
         self.assertFalse(launcher.supports_additional_storage)
