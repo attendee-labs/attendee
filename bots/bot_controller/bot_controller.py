@@ -871,7 +871,6 @@ class BotController:
 
     def __init__(self, bot_id):
         self.bot_in_db = Bot.objects.get(id=bot_id)
-        # The launcher that launched this bot, which can differ from the one new bots are launched with
         self.bot_launcher = launcher_for_this_bot()
         self.cleanup_called = False
         self.run_called = False
