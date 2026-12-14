@@ -18,10 +18,6 @@ class DockerBotLauncher(BotLauncher):
 
     method = "docker-compose-multi-host"
 
-    # The container does run just this bot and exit with it, but this stays False so these bots keep the behaviour
-    # they had before launchers existed (e.g. the static file servers' one-hour shutdown timer, no log file upload).
-    bot_has_dedicated_process = False
-
     def launch(self, bot, *, allow_bot_runner_pool: bool = True) -> LaunchResult:
         from bots.tasks.run_bot_in_ephemeral_container_task import run_bot_in_ephemeral_container
 

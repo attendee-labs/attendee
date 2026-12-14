@@ -51,10 +51,16 @@ class BotLauncher(ABC):
     # still running and terminate reliably stops it, so a second copy will not run alongside the first.
     supports_relaunch = False
 
-    # Whether the process was launched to run just this one bot and exits with it (e.g. a Kubernetes pod or an ECS task).
-    # If so, process-wide resources such as the log file and Redis connections belong to the bot. If not, the process may
-    # outlive the bot (e.g. a Celery worker), so the bot must clean up after itself. Read at settings time, via BOT_HAS_DEDICATED_PROCESS.
-    bot_has_dedicated_process = False
+    # Whether bots launched this way can save their logs to the dashboard (see SAVE_BOT_LOGS_TO_DASHBOARD).
+    # Read when settings load, to set up the log file.
+    supports_saving_bot_logs_to_dashboard = False
+
+    # Whether bots launched this way can conserve Redis connections (see CONSERVE_BOT_POD_REDIS_CONNECTIONS).
+    # Read when settings load, to configure the Celery broker pool.
+    supports_conserving_redis_connections = False
+
+    # Whether the bot shuts down its static file servers after an hour, because its process may outlive it.
+    shuts_down_static_file_servers_after_an_hour = True
 
     @abstractmethod
     def launch(self, bot, *, allow_bot_runner_pool: bool = True) -> LaunchResult:

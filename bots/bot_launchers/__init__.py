@@ -45,16 +45,10 @@ def enabled_launchers() -> list[BotLauncher]:
 def launcher_for_this_bot() -> BotLauncher:
     """The launcher that launched the bot running in this process. Only meaningful inside a bot process.
 
-    Launchers set the LAUNCH_BOT_METHOD_FOR_THIS_BOT env var on the processes they launch. Apart from the settings
-    module, which derives BOT_HAS_DEDICATED_PROCESS from it, this is the only place that reads it.
-
-    The Celery launcher sets nothing, because its bots run inside the worker process. So when it is unset, the bot was
-    launched by Celery if Celery is enabled, and otherwise we fall back to LAUNCH_BOT_METHOD.
+    Launchers set the LAUNCH_BOT_METHOD_FOR_THIS_BOT env var on the processes they launch. The Celery launcher sets
+    nothing, because its bots run inside the worker process, so the setting defaults to "celery".
     """
-    method = settings.LAUNCH_BOT_METHOD_FOR_THIS_BOT
-    if not method:
-        method = "celery" if "celery" in (settings.LAUNCH_BOT_METHOD, settings.ALTERNATE_LAUNCH_BOT_METHOD) else settings.LAUNCH_BOT_METHOD
-    return get_launcher(method)
+    return get_launcher(settings.LAUNCH_BOT_METHOD_FOR_THIS_BOT)
 
 
 __all__ = [

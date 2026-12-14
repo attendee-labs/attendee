@@ -227,21 +227,16 @@ if "celery" in (LAUNCH_BOT_METHOD, ALTERNATE_LAUNCH_BOT_METHOD):
     # Needed because latest Zoom SDK has segfault issue unless we recreate the process after each bot.
     CELERY_WORKER_MAX_TASKS_PER_CHILD = 1
 
-IS_A_BOT_POD = os.getenv("IS_A_BOT_POD", "false") == "true"
-
-# How the bot running in this process was launched. Internal: each launcher sets it on the processes it
+# How the bot running in this process was launched. Internal: each launcher except Celery sets it on the processes it
 # launches, and operators never set it. Use bots.bot_launchers.launcher_for_this_bot() rather than reading it.
-LAUNCH_BOT_METHOD_FOR_THIS_BOT = os.getenv("LAUNCH_BOT_METHOD_FOR_THIS_BOT")
+LAUNCH_BOT_METHOD_FOR_THIS_BOT = os.getenv("LAUNCH_BOT_METHOD_FOR_THIS_BOT", "celery")
 
-# Whether this process was launched to run a single bot, e.g. a Kubernetes pod or an ECS task.
-# Comes from the launcher that launched it: see BotLauncher.bot_has_dedicated_process.
-BOT_HAS_DEDICATED_PROCESS = False
-if LAUNCH_BOT_METHOD_FOR_THIS_BOT:
-    from bots.bot_launchers import get_launcher_class
+# Settings load before launchers can be called, so read what we need here from the launcher class.
+from bots.bot_launchers import get_launcher_class  # noqa: E402
 
-    BOT_HAS_DEDICATED_PROCESS = get_launcher_class(LAUNCH_BOT_METHOD_FOR_THIS_BOT).bot_has_dedicated_process
+_launcher_class_for_this_bot = get_launcher_class(LAUNCH_BOT_METHOD_FOR_THIS_BOT)
 
-if BOT_HAS_DEDICATED_PROCESS and os.getenv("CONSERVE_BOT_POD_REDIS_CONNECTIONS", "false") == "true":
+if _launcher_class_for_this_bot.supports_conserving_redis_connections and os.getenv("CONSERVE_BOT_POD_REDIS_CONNECTIONS", "false") == "true":
     # Setting this to 1 means that bot pods keep one celery broker pool connection alive for the duration of the bot.
     # Note: this results in 2 underlying Redis connections (one for commands, one for pub/sub).
     # Setting this to 0 means that no dedicated redis connection is created.
@@ -303,7 +298,7 @@ LOG_HANDLERS = {
     },
 }
 
-if BOT_HAS_DEDICATED_PROCESS and SAVE_BOT_LOGS_TO_DASHBOARD:
+if _launcher_class_for_this_bot.supports_saving_bot_logs_to_dashboard and SAVE_BOT_LOGS_TO_DASHBOARD:
     LOG_HANDLERS["bot_pod_log_file"] = {
         "class": "logging.handlers.RotatingFileHandler",
         "filename": BOT_POD_LOG_FILE_PATH,

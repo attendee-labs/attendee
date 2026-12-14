@@ -35,7 +35,9 @@ class EcsBotLauncher(BotLauncher):
     """
 
     method = "ecs"
-    bot_has_dedicated_process = True
+    supports_saving_bot_logs_to_dashboard = True
+    supports_conserving_redis_connections = True
+    shuts_down_static_file_servers_after_an_hour = False
 
     def launch(self, bot, *, allow_bot_runner_pool: bool = True) -> LaunchResult:
         # There is no runner pool on ECS, so allow_bot_runner_pool has no effect

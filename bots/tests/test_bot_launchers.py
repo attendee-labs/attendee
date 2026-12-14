@@ -56,14 +56,11 @@ class GetLauncherTest(BotLauncherTestCase):
         self.assertIsInstance(launcher, KubernetesBotLauncher)
         self.assertEqual(launcher.webpage_streamer_hostname(self.bot), self.bot.k8s_webpage_streamer_service_hostname())
 
-    @override_settings(LAUNCH_BOT_METHOD="kubernetes", ALTERNATE_LAUNCH_BOT_METHOD="celery", LAUNCH_BOT_METHOD_FOR_THIS_BOT=None)
-    def test_bot_with_no_launch_method_set_was_launched_by_celery_when_celery_is_alternate(self):
-        # The Celery launcher is the only one that doesn't set LAUNCH_BOT_METHOD_FOR_THIS_BOT
-        self.assertIsInstance(launcher_for_this_bot(), CeleryBotLauncher)
-
-    @override_settings(LAUNCH_BOT_METHOD="kubernetes", LAUNCH_BOT_METHOD_FOR_THIS_BOT=None)
-    def test_launcher_for_this_bot_falls_back_to_launch_bot_method(self):
-        self.assertIsInstance(launcher_for_this_bot(), KubernetesBotLauncher)
+    def test_launch_method_for_this_bot_defaults_to_celery(self):
+        # The Celery launcher is the only one that doesn't set LAUNCH_BOT_METHOD_FOR_THIS_BOT, and tests run with it unset
+        self.assertEqual(settings.LAUNCH_BOT_METHOD_FOR_THIS_BOT, "celery")
+        with override_settings(LAUNCH_BOT_METHOD="kubernetes"):
+            self.assertIsInstance(launcher_for_this_bot(), CeleryBotLauncher)
 
     @override_settings(LAUNCH_BOT_METHOD="celery", LAUNCH_BOT_METHOD_FOR_THIS_BOT="docker-compose-multi-host")
     def test_launcher_for_this_bot_prefers_method_set_by_launcher(self):
@@ -72,9 +69,11 @@ class GetLauncherTest(BotLauncherTestCase):
     def test_capabilities(self):
         kubernetes, docker_launcher, celery = KubernetesBotLauncher(), DockerBotLauncher(), CeleryBotLauncher()
         # The ECS launcher's capabilities are tested in test_ecs_bot_launcher
-        self.assertTrue(kubernetes.supports_additional_storage and kubernetes.supports_relaunch and kubernetes.bot_has_dedicated_process)
+        self.assertTrue(kubernetes.supports_additional_storage and kubernetes.supports_relaunch and kubernetes.supports_saving_bot_logs_to_dashboard and kubernetes.supports_conserving_redis_connections)
+        self.assertFalse(kubernetes.shuts_down_static_file_servers_after_an_hour)
         for launcher in (docker_launcher, celery):
-            self.assertFalse(launcher.supports_additional_storage or launcher.supports_relaunch or launcher.bot_has_dedicated_process)
+            self.assertFalse(launcher.supports_additional_storage or launcher.supports_relaunch or launcher.supports_saving_bot_logs_to_dashboard or launcher.supports_conserving_redis_connections)
+            self.assertTrue(launcher.shuts_down_static_file_servers_after_an_hour)
 
     def test_webpage_streamer_hostname(self):
         self.assertEqual(KubernetesBotLauncher().webpage_streamer_hostname(self.bot), self.bot.k8s_webpage_streamer_service_hostname())

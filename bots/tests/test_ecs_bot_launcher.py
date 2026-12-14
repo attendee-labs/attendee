@@ -216,6 +216,8 @@ class EcsBotLauncherTest(TestCase):
         launcher = launcher_for_this_bot()
 
         self.assertIsInstance(launcher, EcsBotLauncher)
-        self.assertTrue(launcher.bot_has_dedicated_process)
+        self.assertTrue(launcher.supports_saving_bot_logs_to_dashboard)
+        self.assertTrue(launcher.supports_conserving_redis_connections)
+        self.assertFalse(launcher.shuts_down_static_file_servers_after_an_hour)
         self.assertFalse(launcher.supports_relaunch)
         self.assertFalse(launcher.supports_additional_storage)
