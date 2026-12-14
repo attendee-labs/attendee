@@ -4,16 +4,11 @@ Launcher classes are resolved lazily: launchers import bots.models, which import
 bots.bot_pod_creator, so importing them eagerly here would create an import cycle.
 """
 
-import os
-
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.utils.module_loading import import_string
 
 from .bot_launcher import BotLauncher, LaunchResult
-
-# Set by each launcher on the process it launches; see launcher_for_this_bot(). Internal: operators never set it.
-LAUNCH_BOT_METHOD_FOR_THIS_BOT_ENV_VAR = "LAUNCH_BOT_METHOD_FOR_THIS_BOT"
 
 _LAUNCHER_CLASS_PATHS = {
     "celery": "bots.bot_launchers.celery_bot_launcher.CeleryBotLauncher",
@@ -42,17 +37,16 @@ def enabled_launchers() -> list[BotLauncher]:
 def launcher_for_this_bot() -> BotLauncher:
     """The launcher that launched the bot running in this process. Only meaningful inside a bot process.
 
-    Launchers set LAUNCH_BOT_METHOD_FOR_THIS_BOT on the processes they launch. The Celery launcher
+    Launchers set the LAUNCH_BOT_METHOD_FOR_THIS_BOT env var on the processes they launch. The Celery launcher
     sets nothing, because its bots run inside the worker process, so we fall back to LAUNCH_BOT_METHOD.
-    This is the only place that reads LAUNCH_BOT_METHOD_FOR_THIS_BOT.
+    This is the only place that reads the LAUNCH_BOT_METHOD_FOR_THIS_BOT setting.
     """
-    return get_launcher(os.getenv(LAUNCH_BOT_METHOD_FOR_THIS_BOT_ENV_VAR) or settings.LAUNCH_BOT_METHOD)
+    return get_launcher(settings.LAUNCH_BOT_METHOD_FOR_THIS_BOT or settings.LAUNCH_BOT_METHOD)
 
 
 __all__ = [
     "BotLauncher",
     "LaunchResult",
-    "LAUNCH_BOT_METHOD_FOR_THIS_BOT_ENV_VAR",
     "get_launcher",
     "primary_launcher",
     "enabled_launchers",

@@ -41,16 +41,13 @@ class GetLauncherTest(BotLauncherTestCase):
         self.assertIsInstance(primary_launcher(), KubernetesBotLauncher)
         self.assertEqual([launcher.method for launcher in enabled_launchers()], ["kubernetes"])
 
-    @override_settings(LAUNCH_BOT_METHOD="kubernetes")
+    @override_settings(LAUNCH_BOT_METHOD="kubernetes", LAUNCH_BOT_METHOD_FOR_THIS_BOT=None)
     def test_launcher_for_this_bot_falls_back_to_launch_bot_method(self):
-        with patch.dict(os.environ):
-            os.environ.pop("LAUNCH_BOT_METHOD_FOR_THIS_BOT", None)
-            self.assertIsInstance(launcher_for_this_bot(), KubernetesBotLauncher)
+        self.assertIsInstance(launcher_for_this_bot(), KubernetesBotLauncher)
 
-    @override_settings(LAUNCH_BOT_METHOD="celery")
-    def test_launcher_for_this_bot_prefers_env_var_set_by_launcher(self):
-        with patch.dict(os.environ, {"LAUNCH_BOT_METHOD_FOR_THIS_BOT": "docker-compose-multi-host"}):
-            self.assertIsInstance(launcher_for_this_bot(), DockerBotLauncher)
+    @override_settings(LAUNCH_BOT_METHOD="celery", LAUNCH_BOT_METHOD_FOR_THIS_BOT="docker-compose-multi-host")
+    def test_launcher_for_this_bot_prefers_method_set_by_launcher(self):
+        self.assertIsInstance(launcher_for_this_bot(), DockerBotLauncher)
 
     def test_capabilities(self):
         kubernetes, docker_launcher, celery = KubernetesBotLauncher(), DockerBotLauncher(), CeleryBotLauncher()

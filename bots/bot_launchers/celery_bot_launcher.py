@@ -21,6 +21,8 @@ class CeleryBotLauncher(BotLauncher):
         return LaunchResult.launched()
 
     def is_running(self, bot) -> bool:
+        # Always False because we can't tell: the bot is a task inside a shared worker process, with no
+        # container or pod of its own to look up. This is why the Celery launcher doesn't support relaunch.
         return False
 
     def terminate(self, bot, *, graceful: bool = False) -> None:

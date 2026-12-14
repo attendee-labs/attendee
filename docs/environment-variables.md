@@ -128,7 +128,6 @@ This document lists all supported environment variables for the Attendee applica
 | `LAUNCH_SCHEDULED_BOT_CELERY_QUEUE` | String | `celery` | Celery queue name for launching scheduled bots. |
 | `DELIVER_WEBHOOK_CELERY_QUEUE` | String | `celery` | Celery queue name for webhook delivery. |
 | `LAUNCH_BOT_METHOD` | String | `celery` | Method to launch new bots: `celery`, `kubernetes` or `docker-compose-multi-host`. Any other value is a startup error. |
-| `LAUNCH_BOT_METHOD_FOR_THIS_BOT` | String | (None) | **Internal, do not set.** Each launcher sets this on the bot process it launches, so the bot knows how it was launched. |
 | `IS_A_BOT_POD` | Boolean | `false` | Set to `true` when running as a bot pod worker. |
 | `CONSERVE_BOT_POD_REDIS_CONNECTIONS` | Boolean | `false` | When `true` and `IS_A_BOT_POD` is `true`, reuse Redis connections to reduce connection count. |
 | `BOT_POD_CELERY_BROKER_POOL_LIMIT` | Integer | `1` | Celery broker pool limit for bot pods. Set to `0` to create/close connections per task. |

@@ -871,6 +871,8 @@ class BotController:
 
     def __init__(self, bot_id):
         self.bot_in_db = Bot.objects.get(id=bot_id)
+        # The launcher that launched this bot, which can differ from the one new bots are launched with
+        self.bot_launcher = launcher_for_this_bot()
         self.cleanup_called = False
         self.run_called = False
 
@@ -1107,7 +1109,7 @@ class BotController:
                 play_bot_output_media_stream_callback=self.adapter.webpage_streamer_play_bot_output_media_stream,
                 stop_bot_output_media_stream_callback=self.adapter.webpage_streamer_stop_bot_output_media_stream,
                 on_message_that_webpage_streamer_connection_can_start_callback=self.on_message_that_webpage_streamer_connection_can_start,
-                webpage_streamer_service_hostname=launcher_for_this_bot().webpage_streamer_hostname(self.bot_in_db),
+                webpage_streamer_service_hostname=self.bot_launcher.webpage_streamer_hostname(self.bot_in_db),
             )
             self.webpage_streamer_manager.init()
 
@@ -1406,7 +1408,7 @@ class BotController:
 
     def bot_was_restarted_instead_of_terminated(self):
         # Only relevant for bots whose launcher can relaunch them
-        if not launcher_for_this_bot().supports_relaunch:
+        if not self.bot_launcher.supports_relaunch:
             return False
 
         if os.getenv("RESTART_PREJOIN_TERMINATED_BOTS", "false") != "true":
@@ -2225,15 +2227,14 @@ class BotController:
                 self.cleanup()
                 return
 
-            launcher = launcher_for_this_bot()
-            if not launcher.supports_relaunch:
+            if not self.bot_launcher.supports_relaunch:
                 BotEventManager.create_event(
                     bot=self.bot_in_db,
                     event_type=BotEventTypes.FATAL_ERROR,
                     event_sub_type=BotEventSubTypes.FATAL_ERROR_UI_ELEMENT_NOT_FOUND,
                     event_metadata={
                         "blocked_by_platform_repeatedly": True,
-                        "launch_bot_method": launcher.method,
+                        "launch_bot_method": self.bot_launcher.method,
                     },
                 )
                 self.cleanup()
