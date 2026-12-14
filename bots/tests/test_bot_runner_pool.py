@@ -7,7 +7,7 @@ import tempfile
 from collections import deque
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import jsonpatch
 import redis
@@ -17,13 +17,15 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from kubernetes import client
 
+from bots.bot_launchers.kubernetes_bot_launcher import KubernetesBotLauncher
 from bots.bot_pod_creator import BotRunnerPodAssigner
 from bots.bot_pod_creator.bot_pod_creator import POD_LABELS_VOLUME_MOUNT_PATH
 from bots.bot_pod_creator.bot_runner_pod_assigner import BOT_RUNNER_POOL_LAUNCH_COUNTS_REDIS_KEY, get_bot_runner_pool_launch_counts
-from bots.k8s_utils import find_bot_pod
 from bots.launch_bot_utils import launch_bot
 from bots.management.commands.create_bot_runner_pods import Command as CreateBotRunnerPodsCommand
-from bots.models import Bot, Organization, Project
+from bots.management.commands.run_correct_failed_bot_launches import Command as CorrectFailedBotLaunchesCommand
+from bots.models import Bot, BotEventManager, BotEventTypes, Organization, Project
+from bots.tasks.restart_bot_pod_task import restart_bot_pod
 
 NAMESPACE = "attendee-test"
 WEBPAGE_STREAMER_NAMESPACE = "attendee-webpage-streamer-test"
@@ -334,7 +336,7 @@ class BotRunnerPoolEndToEndTest(TestCase):
         self._run_bot_runner(assigned_pod_name)
         self.mock_run_bot.run.assert_called_once_with(self.bot.id)
 
-        found_pod = find_bot_pod(self.fake_v1, NAMESPACE, self.bot)
+        (found_pod,) = KubernetesBotLauncher()._find_pods(self.fake_v1, self.bot)
         self.assertEqual(found_pod.metadata.name, assigned_pod_name)
 
         # The assigned runner no longer counts towards the pool, so the manager replaces it
@@ -396,8 +398,67 @@ class BotRunnerPoolEndToEndTest(TestCase):
         self.assertNotIn("is-bot-runner", labels)
         container = self.fake_v1.raw_pod(self.bot.k8s_pod_name())["spec"]["containers"][0]
         self.assertEqual(container["args"], self.bot.k8s_pod_cmd())
+        self.assertIn({"name": "LAUNCH_BOT_METHOD_FOR_THIS_BOT", "value": "kubernetes"}, container["env"])
 
-        self.assertEqual(find_bot_pod(self.fake_v1, NAMESPACE, self.bot).metadata.name, self.bot.k8s_pod_name())
+        self.assertEqual([pod.metadata.name for pod in KubernetesBotLauncher()._find_pods(self.fake_v1, self.bot)], [self.bot.k8s_pod_name()])
+
+    def _bot_on_finished_runner_pod(self):
+        """A bot that was assigned to a runner pod whose container has since exited."""
+        self._add_runner_pod("bot-runner-a")
+        launch_bot(self.bot)
+        self.assertEqual(self._pods_assigned_to(self.bot.object_id), ["bot-runner-a"])
+        self.fake_v1.set_pod_phase("bot-runner-a", "Failed")
+
+    def test_is_running_counts_assigned_runner_pod_until_it_finishes(self):
+        launcher = KubernetesBotLauncher()
+        self.assertFalse(launcher.is_running(self.bot))
+
+        self._add_runner_pod("bot-runner-a")
+        launch_bot(self.bot)
+        self.assertTrue(launcher.is_running(self.bot))
+
+        self.fake_v1.set_pod_phase("bot-runner-a", "Succeeded")
+        self.assertFalse(launcher.is_running(self.bot))
+
+        # A pod that is still being deleted counts, because its name is taken until it is gone
+        self.fake_v1.mark_pod_terminating("bot-runner-a")
+        self.assertTrue(launcher.is_running(self.bot))
+
+    def test_restart_bot_pod_replaces_runner_pod_with_dedicated_pod(self):
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+        self._bot_on_finished_runner_pod()
+        # A healthy runner is available, but restarts always get a dedicated pod
+        self._add_runner_pod("bot-runner-b")
+
+        with patch.object(self.fake_v1, "delete_namespaced_pod", wraps=self.fake_v1.delete_namespaced_pod) as mock_delete:
+            restart_bot_pod(self.bot.id)
+
+        self.assertIn(call(name="bot-runner-a", namespace=NAMESPACE, grace_period_seconds=60), mock_delete.call_args_list)
+        self.assertEqual(self._pods_assigned_to(self.bot.object_id), [self.bot.k8s_pod_name()])
+        self.assertEqual(self.fake_v1.labels("bot-runner-b")["assigned-bot-id"], "none")
+
+    def test_correct_failed_bot_launches_deletes_finished_runner_pod_and_relaunches(self):
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+        Bot.objects.filter(id=self.bot.id).update(created_at=timezone.now() - timedelta(minutes=3))
+        self._bot_on_finished_runner_pod()
+        self._add_runner_pod("bot-runner-b")
+
+        CorrectFailedBotLaunchesCommand()._correct_failed_bot_launches()
+
+        self.assertNotIn("bot-runner-a", self.fake_v1.pod_names())
+        self.assertEqual(self._pods_assigned_to(self.bot.object_id), ["bot-runner-b"])
+
+    def test_correct_failed_bot_launches_skips_bot_that_is_running(self):
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+        Bot.objects.filter(id=self.bot.id).update(created_at=timezone.now() - timedelta(minutes=3))
+        self._add_runner_pod("bot-runner-a")
+        launch_bot(self.bot)
+        self._add_runner_pod("bot-runner-b")
+
+        CorrectFailedBotLaunchesCommand()._correct_failed_bot_launches()
+
+        self.assertEqual(self._pods_assigned_to(self.bot.object_id), ["bot-runner-a"])
+        self.assertEqual(self.fake_v1.labels("bot-runner-b")["assigned-bot-id"], "none")
 
     def test_falls_back_to_dedicated_pod_when_runners_are_still_pending(self):
         self._maintain_pool(desired_count=2)

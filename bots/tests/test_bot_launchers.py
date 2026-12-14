@@ -1,0 +1,248 @@
+import json
+import os
+from types import SimpleNamespace
+from unittest.mock import MagicMock, call, patch
+
+import docker
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
+from django.test import TestCase, override_settings
+from kubernetes import client
+
+from bots.bot_launchers import _LAUNCHER_CLASS_PATHS, LaunchResult, enabled_launchers, get_launcher, launcher_for_this_bot, primary_launcher
+from bots.bot_launchers.celery_bot_launcher import CeleryBotLauncher
+from bots.bot_launchers.docker_bot_launcher import DockerBotLauncher
+from bots.bot_launchers.kubernetes_bot_launcher import KubernetesBotLauncher
+from bots.launch_bot_utils import launch_bot
+from bots.management.commands.run_correct_failed_bot_launches import Command as CorrectFailedBotLaunchesCommand
+from bots.models import Bot, BotEventManager, BotEventSubTypes, BotEventTypes, BotStates, Organization, Project
+from bots.tasks.restart_bot_pod_task import WAIT_FOR_TERMINATION_ATTEMPTS, restart_bot_pod
+
+
+class BotLauncherTestCase(TestCase):
+    def setUp(self):
+        organization = Organization.objects.create(name="Test Org")
+        project = Project.objects.create(name="Test Project", organization=organization)
+        self.bot = Bot.objects.create(project=project, meeting_url="https://meet.google.com/abc-defg-hij")
+
+
+class GetLauncherTest(BotLauncherTestCase):
+    def test_every_supported_method_has_a_launcher(self):
+        self.assertEqual(set(_LAUNCHER_CLASS_PATHS), set(settings.SUPPORTED_LAUNCH_BOT_METHODS))
+        for method in settings.SUPPORTED_LAUNCH_BOT_METHODS:
+            self.assertEqual(get_launcher(method).method, method)
+
+    def test_unknown_method_is_an_error(self):
+        with self.assertRaises(ImproperlyConfigured):
+            get_launcher("docker")
+
+    @override_settings(LAUNCH_BOT_METHOD="kubernetes")
+    def test_primary_and_enabled_launchers_follow_setting(self):
+        self.assertIsInstance(primary_launcher(), KubernetesBotLauncher)
+        self.assertEqual([launcher.method for launcher in enabled_launchers()], ["kubernetes"])
+
+    @override_settings(LAUNCH_BOT_METHOD="kubernetes")
+    def test_launcher_for_this_bot_falls_back_to_launch_bot_method(self):
+        with patch.dict(os.environ):
+            os.environ.pop("LAUNCH_BOT_METHOD_FOR_THIS_BOT", None)
+            self.assertIsInstance(launcher_for_this_bot(), KubernetesBotLauncher)
+
+    @override_settings(LAUNCH_BOT_METHOD="celery")
+    def test_launcher_for_this_bot_prefers_env_var_set_by_launcher(self):
+        with patch.dict(os.environ, {"LAUNCH_BOT_METHOD_FOR_THIS_BOT": "docker-compose-multi-host"}):
+            self.assertIsInstance(launcher_for_this_bot(), DockerBotLauncher)
+
+    def test_capabilities(self):
+        kubernetes, docker_launcher, celery = KubernetesBotLauncher(), DockerBotLauncher(), CeleryBotLauncher()
+        self.assertTrue(kubernetes.supports_additional_storage and kubernetes.supports_relaunch and kubernetes.process_exits_with_bot)
+        for launcher in (docker_launcher, celery):
+            self.assertFalse(launcher.supports_additional_storage or launcher.supports_relaunch or launcher.process_exits_with_bot)
+
+    def test_webpage_streamer_hostname(self):
+        self.assertEqual(KubernetesBotLauncher().webpage_streamer_hostname(self.bot), self.bot.k8s_webpage_streamer_service_hostname())
+        self.assertEqual(DockerBotLauncher().webpage_streamer_hostname(self.bot), "attendee-webpage-streamer-local")
+        self.assertEqual(CeleryBotLauncher().webpage_streamer_hostname(self.bot), "attendee-webpage-streamer-local")
+
+
+@override_settings(BOT_POD_NAMESPACE="attendee")
+@patch("kubernetes.config.load_incluster_config")
+@patch("kubernetes.client.CoreV1Api")
+class KubernetesBotLauncherTest(BotLauncherTestCase):
+    def _pod(self, name, phase="Running", deletion_timestamp=None):
+        return SimpleNamespace(metadata=SimpleNamespace(name=name, deletion_timestamp=deletion_timestamp), status=SimpleNamespace(phase=phase))
+
+    def _mock_api(self, MockCoreV1Api, dedicated_pod=None, labelled_pods=()):
+        MockCoreV1Api.reset_mock(return_value=True, side_effect=True)
+        v1 = MockCoreV1Api.return_value
+        if dedicated_pod is None:
+            v1.read_namespaced_pod.side_effect = client.ApiException(status=404)
+        else:
+            v1.read_namespaced_pod.return_value = dedicated_pod
+        v1.list_namespaced_pod.return_value = SimpleNamespace(items=list(labelled_pods))
+        return v1
+
+    def test_terminate_deletes_dedicated_and_assigned_runner_pods_immediately(self, MockCoreV1Api, _):
+        v1 = self._mock_api(MockCoreV1Api, labelled_pods=[self._pod("bot-runner-a")])
+
+        KubernetesBotLauncher().terminate(self.bot)
+
+        self.assertEqual(
+            v1.delete_namespaced_pod.call_args_list,
+            [
+                call(name=self.bot.k8s_pod_name(), namespace="attendee", grace_period_seconds=0),
+                call(name="bot-runner-a", namespace="attendee", grace_period_seconds=0),
+            ],
+        )
+
+    def test_graceful_terminate_gives_pods_time_to_shut_down(self, MockCoreV1Api, _):
+        v1 = self._mock_api(MockCoreV1Api, dedicated_pod=self._pod(self.bot.k8s_pod_name()))
+
+        KubernetesBotLauncher().terminate(self.bot, graceful=True)
+
+        v1.delete_namespaced_pod.assert_called_once_with(name=self.bot.k8s_pod_name(), namespace="attendee", grace_period_seconds=60)
+
+    def test_terminate_when_nothing_is_running_is_fine(self, MockCoreV1Api, _):
+        v1 = self._mock_api(MockCoreV1Api)
+        v1.delete_namespaced_pod.side_effect = client.ApiException(status=404)
+
+        KubernetesBotLauncher().terminate(self.bot)
+
+    def test_is_running(self, MockCoreV1Api, _):
+        launcher = KubernetesBotLauncher()
+        cases = [
+            (None, [], False),
+            (self._pod("dedicated", "Pending"), [], True),
+            (self._pod("dedicated", "Succeeded"), [], False),
+            (self._pod("dedicated", "Failed", deletion_timestamp="2026-01-01T00:00:00Z"), [], True),
+            (None, [self._pod("bot-runner-a", "Running")], True),
+        ]
+        for dedicated_pod, labelled_pods, expected in cases:
+            with self.subTest(dedicated_pod=dedicated_pod, labelled_pods=labelled_pods):
+                v1 = self._mock_api(MockCoreV1Api, dedicated_pod, labelled_pods)
+                self.assertEqual(launcher.is_running(self.bot), expected)
+                v1.delete_namespaced_pod.assert_not_called()
+
+    def test_is_running_without_permission_to_list_pods_checks_dedicated_pod(self, MockCoreV1Api, _):
+        v1 = self._mock_api(MockCoreV1Api, dedicated_pod=self._pod(self.bot.k8s_pod_name()))
+        v1.list_namespaced_pod.side_effect = client.ApiException(status=403)
+
+        self.assertTrue(KubernetesBotLauncher().is_running(self.bot))
+
+    @patch("bots.bot_launchers.kubernetes_bot_launcher.BotRunnerPodAssigner")
+    @patch("bots.bot_launchers.kubernetes_bot_launcher.BotPodCreator")
+    def test_launch_without_runner_pool_creates_dedicated_pod(self, MockBotPodCreator, MockBotRunnerPodAssigner, MockCoreV1Api, _):
+        MockBotPodCreator.return_value.create_bot_pod.return_value = {"created": True}
+
+        with patch.dict(os.environ, {"USE_BOT_RUNNER_POOL": "true"}):
+            self.assertTrue(self.bot.should_launch_bot_pod_with_runner_pool())
+            result = KubernetesBotLauncher().launch(self.bot, allow_bot_runner_pool=False)
+
+        self.assertEqual(result.outcome, LaunchResult.LAUNCHED)
+        MockBotRunnerPodAssigner.assert_not_called()
+        self.assertEqual(MockBotPodCreator.return_value.create_bot_pod.call_args.kwargs["bot_pod_name"], self.bot.k8s_pod_name())
+
+    @override_settings(LAUNCH_BOT_METHOD="kubernetes", STORE_INFRASTRUCTURE_INFORMATION_IN_BOT_EVENT_METADATA=True)
+    @patch("bots.bot_launchers.kubernetes_bot_launcher.BotPodCreator")
+    def test_launch_bot_records_failed_launch(self, MockBotPodCreator, MockCoreV1Api, _):
+        create_pod_result = {"created": False, "error": "quota exceeded"}
+        MockBotPodCreator.return_value.create_bot_pod.return_value = create_pod_result
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+
+        result = launch_bot(self.bot)
+
+        self.assertTrue(result.is_failed)
+        self.bot.refresh_from_db()
+        self.assertEqual(self.bot.state, BotStates.FATAL_ERROR)
+        event = self.bot.bot_events.get(event_type=BotEventTypes.FATAL_ERROR)
+        self.assertEqual(event.event_sub_type, BotEventSubTypes.FATAL_ERROR_BOT_NOT_LAUNCHED)
+        self.assertEqual(json.loads(event.metadata["create_pod_result"]), create_pod_result)
+
+
+@patch("bots.bot_launchers.docker_bot_launcher.docker.from_env")
+class DockerBotLauncherTest(BotLauncherTestCase):
+    def test_terminate_removes_container(self, mock_from_env):
+        container = mock_from_env.return_value.containers.get.return_value
+
+        DockerBotLauncher().terminate(self.bot)
+
+        mock_from_env.return_value.containers.get.assert_called_once_with(self.bot.ephemeral_container_name())
+        container.stop.assert_not_called()
+        container.remove.assert_called_once_with(force=True)
+
+    def test_graceful_terminate_stops_container_first(self, mock_from_env):
+        container = mock_from_env.return_value.containers.get.return_value
+
+        DockerBotLauncher().terminate(self.bot, graceful=True)
+
+        container.stop.assert_called_once_with(timeout=60)
+
+    def test_terminate_when_container_is_gone_is_fine(self, mock_from_env):
+        mock_from_env.return_value.containers.get.side_effect = docker.errors.NotFound("gone")
+
+        DockerBotLauncher().terminate(self.bot)
+
+    def test_is_running(self, mock_from_env):
+        launcher = DockerBotLauncher()
+        mock_from_env.return_value.containers.get.return_value = SimpleNamespace(status="running")
+        self.assertTrue(launcher.is_running(self.bot))
+        mock_from_env.return_value.containers.get.return_value = SimpleNamespace(status="exited")
+        self.assertFalse(launcher.is_running(self.bot))
+        mock_from_env.return_value.containers.get.side_effect = docker.errors.NotFound("gone")
+        self.assertFalse(launcher.is_running(self.bot))
+
+    @override_settings(LAUNCH_BOT_METHOD="docker-compose-multi-host")
+    @patch("bots.tasks.run_bot_in_ephemeral_container_task.run_bot_in_ephemeral_container.apply_async")
+    def test_launch_queues_task_for_bot_launcher_vm(self, mock_apply_async, mock_from_env):
+        result = launch_bot(self.bot)
+
+        self.assertEqual(result.outcome, LaunchResult.LAUNCHED)
+        mock_apply_async.assert_called_once_with(args=[self.bot.id], queue="bot_launcher_vm")
+
+
+@patch("bots.tasks.restart_bot_pod_task.time.sleep")
+class RestartBotPodTest(BotLauncherTestCase):
+    def setUp(self):
+        super().setUp()
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+        self.bot.first_heartbeat_timestamp = self.bot.last_heartbeat_timestamp = 1
+        self.bot.save()
+        self.launcher = MagicMock(method="kubernetes")
+        for patcher in (
+            patch("bots.tasks.restart_bot_pod_task.enabled_launchers", return_value=[self.launcher]),
+            patch("bots.tasks.restart_bot_pod_task.primary_launcher", return_value=self.launcher),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_terminates_waits_and_relaunches_without_runner_pool(self, mock_sleep):
+        self.launcher.is_running.side_effect = [True, True, False]
+
+        restart_bot_pod(self.bot.id)
+
+        self.launcher.terminate.assert_called_once_with(self.bot, graceful=True)
+        self.assertEqual(mock_sleep.call_count, 2)
+        self.launcher.launch.assert_called_once_with(self.bot, allow_bot_runner_pool=False)
+        self.bot.refresh_from_db()
+        self.assertIsNone(self.bot.first_heartbeat_timestamp)
+        self.assertIsNone(self.bot.last_heartbeat_timestamp)
+        self.assertEqual(len(self.bot.last_bot_event().metadata["pod_recreations"]), 1)
+
+    def test_gives_up_if_bot_keeps_running(self, mock_sleep):
+        self.launcher.is_running.return_value = True
+
+        with self.assertRaises(Exception):
+            restart_bot_pod(self.bot.id)
+
+        self.assertEqual(self.launcher.is_running.call_count, WAIT_FOR_TERMINATION_ATTEMPTS)
+        self.launcher.launch.assert_not_called()
+        self.bot.refresh_from_db()
+        self.assertEqual(self.bot.first_heartbeat_timestamp, 1)
+
+
+class CorrectFailedBotLaunchesTest(BotLauncherTestCase):
+    @override_settings(LAUNCH_BOT_METHOD="celery")
+    @patch("bots.management.commands.run_correct_failed_bot_launches.Command._correct_failed_bot_launches")
+    def test_does_nothing_when_primary_launcher_cannot_relaunch(self, mock_correct_failed_bot_launches):
+        CorrectFailedBotLaunchesCommand().handle(interval=60)
+
+        mock_correct_failed_bot_launches.assert_not_called()

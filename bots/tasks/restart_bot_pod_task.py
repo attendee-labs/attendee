@@ -2,28 +2,42 @@ import logging
 import time
 
 from celery import shared_task
-from kubernetes import client, config
 
-from bots.k8s_utils import find_bot_pod_name
+from bots.bot_launchers import enabled_launchers, primary_launcher
 from bots.models import Bot, BotEventTypes, BotStates
 
 logger = logging.getLogger(__name__)
-from django.conf import settings
 
-from bots.bot_pod_creator import BotPodCreator
+# How long to wait for the bot's old infrastructure to go away before launching it again
+WAIT_FOR_TERMINATION_ATTEMPTS = 20
+WAIT_FOR_TERMINATION_INTERVAL_SECONDS = 5
 
 
 def bot_was_asked_to_leave_before_joining(last_bot_event):
     return last_bot_event.event_type == BotEventTypes.LEAVE_REQUESTED and last_bot_event.old_state in (BotStates.STAGED, BotStates.JOINING)
 
 
+def _bot_is_running_anywhere(bot, launchers):
+    for launcher in launchers:
+        try:
+            if launcher.is_running(bot):
+                return True
+        except Exception as e:
+            # Can't tell, so assume it may still be running
+            logger.error(f"Error checking whether bot {bot.object_id} is running via {launcher.method}: {str(e)}")
+            return True
+    return False
+
+
+# The task name is derived from this module path and function name, and CELERY_TASK_ROUTES refers to it.
+# Keep both, even though the task now relaunches bots via whichever launcher is configured.
 @shared_task(bind=True, soft_time_limit=3600)
 def restart_bot_pod(self, bot_id):
     """
-    Restart a bot pod.
+    Stop the bot's infrastructure and launch the bot again.
     """
 
-    logger.info(f"Restarting bot pod for bot {bot_id}")
+    logger.info(f"Restarting bot {bot_id}")
 
     bot = Bot.objects.get(id=bot_id)
 
@@ -31,52 +45,20 @@ def restart_bot_pod(self, bot_id):
 
     # If the bot was asked to leave while its pod was down, the restarted pod will start in the LEAVING state and leave
     if last_bot_event.event_type not in (BotEventTypes.JOIN_REQUESTED, BotEventTypes.STAGED) and not bot_was_asked_to_leave_before_joining(last_bot_event):
-        logger.info(f"Bot {bot_id} is not in JOINING or STAGED state and was not asked to leave before joining, so not restarting pod")
+        logger.info(f"Bot {bot_id} is not in JOINING or STAGED state and was not asked to leave before joining, so not restarting it")
         return
 
-    # Initialize kubernetes client
-    try:
-        config.load_incluster_config()
-    except config.ConfigException:
-        config.load_kube_config()
-    v1 = client.CoreV1Api()
-    namespace = settings.BOT_POD_NAMESPACE
+    launchers = enabled_launchers()
+    for launcher in launchers:
+        launcher.terminate(bot, graceful=True)
 
-    # Check if a pod already exists for this bot
-    pod_name = bot.k8s_pod_name()
-    try:
-        pod_name = find_bot_pod_name(v1, namespace, bot)
-
-        # Directly read the specific pod by name instead of listing all pods
-        v1.read_namespaced_pod(name=pod_name, namespace=namespace)
-
-        # Delete the pod if it exists (we'll only get here if the pod exists)
-        logger.info(f"Found existing pod {pod_name} for bot {bot_id}, deleting it before creating a new one")
-        v1.delete_namespaced_pod(name=pod_name, namespace=namespace, grace_period_seconds=60)
-
-        # Sleep until the pod is no longer found
-        num_retries = 20
-        for i in range(num_retries):
-            try:
-                v1.read_namespaced_pod(name=pod_name, namespace=namespace)
-            except client.ApiException as e:
-                if e.status == 404:
-                    logger.info(f"Pod {pod_name} deleted successfully")
-                    break
-                else:
-                    logger.error(f"Error checking for existing pod: {str(e)}")
-            if i == num_retries - 1:
-                logger.error(f"Pod {pod_name} did not delete after {num_retries} retries")
-                raise Exception(f"Pod {pod_name} did not delete after {num_retries} retries")
-            time.sleep(5)
-
-    except client.ApiException as e:
-        if e.status == 404:
-            # Pod doesn't exist - this is fine, just continue
-            logger.info(f"Pod {pod_name} not found, no need to delete")
-        else:
-            # Some other API error occurred
-            logger.error(f"Error checking for existing pod: {str(e)}")
+    # Wait until the old infrastructure is gone
+    for attempt in range(WAIT_FOR_TERMINATION_ATTEMPTS):
+        if not _bot_is_running_anywhere(bot, launchers):
+            break
+        if attempt == WAIT_FOR_TERMINATION_ATTEMPTS - 1:
+            raise Exception(f"Bot {bot_id} was still running after {WAIT_FOR_TERMINATION_ATTEMPTS} checks")
+        time.sleep(WAIT_FOR_TERMINATION_INTERVAL_SECONDS)
 
     last_bot_event.requested_bot_action_taken_at = None
     if "pod_recreations" not in last_bot_event.metadata:
@@ -88,15 +70,6 @@ def restart_bot_pod(self, bot_id):
     bot.last_heartbeat_timestamp = None
     bot.save()
 
-    bot_pod_creator = BotPodCreator()
-    bot_pod_create_result = bot_pod_creator.create_bot_pod(
-        bot_pod_cmd=bot.k8s_pod_cmd(),
-        bot_pod_name=bot.k8s_pod_name(),
-        bot_pod_cpu_request=bot.cpu_request(),
-        add_webpage_streamer=bot.should_launch_webpage_streamer(),
-        add_persistent_storage=bot.reserve_additional_storage(),
-        bot_pod_spec_type=bot.bot_pod_spec_type,
-        assigned_bot_object_id=bot.object_id,
-    )
+    launch_result = primary_launcher().launch(bot, allow_bot_runner_pool=False)
 
-    logger.info(f"Bot pod create result: {bot_pod_create_result}")
+    logger.info(f"Bot {bot_id} relaunch result: {launch_result}")

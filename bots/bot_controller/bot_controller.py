@@ -18,6 +18,7 @@ from bots.automatic_leave_configuration import AutomaticLeaveConfiguration
 from bots.bot_adapter import BotAdapter
 from bots.bot_controller.bot_websocket_client_manager import BotWebsocketClientManager
 from bots.bot_controller.main_thread_executor import MainThreadExecutor
+from bots.bot_launchers import launcher_for_this_bot
 from bots.bot_sso_utils import create_google_meet_sign_in_session
 from bots.bots_api_utils import BotCreationSource
 from bots.external_callback_utils import get_zoom_tokens
@@ -1106,7 +1107,7 @@ class BotController:
                 play_bot_output_media_stream_callback=self.adapter.webpage_streamer_play_bot_output_media_stream,
                 stop_bot_output_media_stream_callback=self.adapter.webpage_streamer_stop_bot_output_media_stream,
                 on_message_that_webpage_streamer_connection_can_start_callback=self.on_message_that_webpage_streamer_connection_can_start,
-                webpage_streamer_service_hostname=self.bot_in_db.k8s_webpage_streamer_service_hostname(),
+                webpage_streamer_service_hostname=launcher_for_this_bot().webpage_streamer_hostname(self.bot_in_db),
             )
             self.webpage_streamer_manager.init()
 
@@ -1404,8 +1405,8 @@ class BotController:
         return False
 
     def bot_was_restarted_instead_of_terminated(self):
-        # Only relevant for Kubernetes-launched bots
-        if settings.LAUNCH_BOT_METHOD != "kubernetes":
+        # Only relevant for bots whose launcher can relaunch them
+        if not launcher_for_this_bot().supports_relaunch:
             return False
 
         if os.getenv("RESTART_PREJOIN_TERMINATED_BOTS", "false") != "true":
@@ -2224,15 +2225,15 @@ class BotController:
                 self.cleanup()
                 return
 
-            launch_bot_method = settings.LAUNCH_BOT_METHOD
-            if launch_bot_method != "kubernetes":
+            launcher = launcher_for_this_bot()
+            if not launcher.supports_relaunch:
                 BotEventManager.create_event(
                     bot=self.bot_in_db,
                     event_type=BotEventTypes.FATAL_ERROR,
                     event_sub_type=BotEventSubTypes.FATAL_ERROR_UI_ELEMENT_NOT_FOUND,
                     event_metadata={
                         "blocked_by_platform_repeatedly": True,
-                        "launch_bot_method": launch_bot_method,
+                        "launch_bot_method": launcher.method,
                     },
                 )
                 self.cleanup()

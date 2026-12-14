@@ -15,6 +15,7 @@ import os
 import sys
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 from attendee.sentry import init_sentry
@@ -209,10 +210,13 @@ CELERY_TASK_ROUTES = {
     },
 }
 
-# One of "celery", "kubernetes" or "docker-compose-multi-host"
+# Where new bots are launched. Each method has a launcher in bots/bot_launchers.
+SUPPORTED_LAUNCH_BOT_METHODS = ("celery", "kubernetes", "docker-compose-multi-host")
 LAUNCH_BOT_METHOD = os.getenv("LAUNCH_BOT_METHOD", "celery")
+if LAUNCH_BOT_METHOD not in SUPPORTED_LAUNCH_BOT_METHODS:
+    raise ImproperlyConfigured(f"LAUNCH_BOT_METHOD must be one of {SUPPORTED_LAUNCH_BOT_METHODS}, got {LAUNCH_BOT_METHOD!r}")
 
-if LAUNCH_BOT_METHOD != "kubernetes" and LAUNCH_BOT_METHOD != "docker-compose-multi-host":
+if LAUNCH_BOT_METHOD == "celery":
     # This setting means that each celery worker process will be recreated after each task.
     # Needed because latest Zoom SDK has segfault issue unless we recreate the process after each bot.
     CELERY_WORKER_MAX_TASKS_PER_CHILD = 1
