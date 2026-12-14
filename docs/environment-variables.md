@@ -127,8 +127,8 @@ This document lists all supported environment variables for the Attendee applica
 | `SYNC_CALENDAR_CELERY_QUEUE` | String | `celery` | Celery queue name for calendar synchronization. |
 | `LAUNCH_SCHEDULED_BOT_CELERY_QUEUE` | String | `celery` | Celery queue name for launching scheduled bots. |
 | `DELIVER_WEBHOOK_CELERY_QUEUE` | String | `celery` | Celery queue name for webhook delivery. |
-| `LAUNCH_BOT_METHOD` | String | `celery` | Method to launch new bots: `celery`, `kubernetes`, `docker-compose-multi-host` or `ecs`. Any other value is a startup error. |
-| `ALTERNATE_LAUNCH_BOT_METHOD` | String | (None) | A second launch method, for migrating between methods. New bots are only launched with `LAUNCH_BOT_METHOD`, but bots still running under this method are found, cleaned up and terminated too. Ignored if it equals `LAUNCH_BOT_METHOD`. |
+| `LAUNCH_BOT_METHOD` | String | `celery` | Method to launch new bots: `celery`, `kubernetes`, `docker-compose-multi-host` or `ecs`. Any other value means `celery`. |
+| `ALTERNATE_LAUNCH_BOT_METHOD` | String | (None) | A second launch method, for migrating between methods. New bots are only launched with `LAUNCH_BOT_METHOD`, but bots still running under this method are found, cleaned up and terminated too. Ignored if it isn't one of the supported methods or equals `LAUNCH_BOT_METHOD`. |
 | `ECS_CLUSTER` | String | (None) | ECS cluster to run bot tasks in. Required for the `ecs` launch method. |
 | `ECS_TASK_DEFINITION` | String | (None) | Task definition (family, family:revision or ARN) for bot tasks. Required for the `ecs` launch method. The bot container must be essential. |
 | `ECS_WEBPAGE_STREAMER_TASK_DEFINITION` | String | (None) | Task definition for bots that reserve voice agent resources: the bot container plus the webpage streamer as a sidecar container, which the bot reaches at `localhost`. Without it, those bots fail to launch via ECS. |

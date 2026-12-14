@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
@@ -31,6 +33,17 @@ class GetLauncherTest(BotLauncherTestCase):
         self.assertEqual(set(_LAUNCHER_CLASS_PATHS), set(settings.SUPPORTED_LAUNCH_BOT_METHODS))
         for method in settings.SUPPORTED_LAUNCH_BOT_METHODS:
             self.assertEqual(get_launcher(method).method, method)
+
+    def test_unsupported_launch_bot_methods_mean_celery_and_no_alternate(self):
+        # Settings are only read once, so load them in a fresh process
+        result = subprocess.run(
+            [sys.executable, "-c", "import attendee.settings.base as settings; print(settings.LAUNCH_BOT_METHOD, settings.ALTERNATE_LAUNCH_BOT_METHOD)"],
+            env={**os.environ, "LAUNCH_BOT_METHOD": "kubernetess", "ALTERNATE_LAUNCH_BOT_METHOD": "ecss"},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "celery None")
 
     def test_unknown_method_is_an_error(self):
         with self.assertRaises(ImproperlyConfigured):
