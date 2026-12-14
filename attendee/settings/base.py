@@ -19,6 +19,7 @@ from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 from attendee.sentry import init_sentry
+from bots.bot_launchers import get_launcher_class
 
 load_dotenv()
 
@@ -232,8 +233,6 @@ if "celery" in (LAUNCH_BOT_METHOD, ALTERNATE_LAUNCH_BOT_METHOD):
 LAUNCH_BOT_METHOD_FOR_THIS_BOT = os.getenv("LAUNCH_BOT_METHOD_FOR_THIS_BOT", "celery")
 
 # Settings load before launchers can be called, so read what we need here from the launcher class.
-from bots.bot_launchers import get_launcher_class  # noqa: E402
-
 _launcher_class_for_this_bot = get_launcher_class(LAUNCH_BOT_METHOD_FOR_THIS_BOT)
 
 if _launcher_class_for_this_bot.supports_conserving_redis_connections and os.getenv("CONSERVE_BOT_POD_REDIS_CONNECTIONS", "false") == "true":
