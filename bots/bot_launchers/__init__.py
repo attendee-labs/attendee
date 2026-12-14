@@ -14,6 +14,7 @@ _LAUNCHER_CLASS_PATHS = {
     "celery": "bots.bot_launchers.celery_bot_launcher.CeleryBotLauncher",
     "kubernetes": "bots.bot_launchers.kubernetes_bot_launcher.KubernetesBotLauncher",
     "docker-compose-multi-host": "bots.bot_launchers.docker_bot_launcher.DockerBotLauncher",
+    "ecs": "bots.bot_launchers.ecs_bot_launcher.EcsBotLauncher",
 }
 
 
@@ -30,8 +31,11 @@ def primary_launcher() -> BotLauncher:
 
 
 def enabled_launchers() -> list[BotLauncher]:
-    """Every launcher a bot's infrastructure may be running under."""
-    return [primary_launcher()]
+    """Every launcher a bot's infrastructure may be running under: the primary, then the alternate if one is configured."""
+    launchers = [primary_launcher()]
+    if settings.ALTERNATE_LAUNCH_BOT_METHOD:
+        launchers.append(get_launcher(settings.ALTERNATE_LAUNCH_BOT_METHOD))
+    return launchers
 
 
 def launcher_for_this_bot() -> BotLauncher:

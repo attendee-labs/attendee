@@ -127,7 +127,15 @@ This document lists all supported environment variables for the Attendee applica
 | `SYNC_CALENDAR_CELERY_QUEUE` | String | `celery` | Celery queue name for calendar synchronization. |
 | `LAUNCH_SCHEDULED_BOT_CELERY_QUEUE` | String | `celery` | Celery queue name for launching scheduled bots. |
 | `DELIVER_WEBHOOK_CELERY_QUEUE` | String | `celery` | Celery queue name for webhook delivery. |
-| `LAUNCH_BOT_METHOD` | String | `celery` | Method to launch new bots: `celery`, `kubernetes` or `docker-compose-multi-host`. Any other value is a startup error. |
+| `LAUNCH_BOT_METHOD` | String | `celery` | Method to launch new bots: `celery`, `kubernetes`, `docker-compose-multi-host` or `ecs`. Any other value is a startup error. |
+| `ALTERNATE_LAUNCH_BOT_METHOD` | String | (None) | A second launch method, for migrating between methods. New bots are only launched with `LAUNCH_BOT_METHOD`, but bots still running under this method are found, cleaned up and terminated too. Must differ from `LAUNCH_BOT_METHOD`. |
+| `ECS_CLUSTER` | String | (None) | ECS cluster to run bot tasks in. Required for the `ecs` launch method. |
+| `ECS_TASK_DEFINITION` | String | (None) | Task definition (family, family:revision or ARN) for bot tasks. Required for the `ecs` launch method. The bot container must be essential. |
+| `ECS_WEBPAGE_STREAMER_TASK_DEFINITION` | String | (None) | Task definition for bots that reserve voice agent resources: the bot container plus the webpage streamer as a sidecar container, which the bot reaches at `localhost`. Without it, those bots fail to launch via ECS. |
+| `ECS_BOT_CONTAINER_NAME` | String | `bot` | Name of the bot container in the ECS task definitions. |
+| `ECS_SUBNETS` | String | (None) | Comma-separated subnet IDs for bot tasks. |
+| `ECS_SECURITY_GROUPS` | String | (None) | Comma-separated security group IDs for bot tasks. |
+| `ECS_ASSIGN_PUBLIC_IP` | Boolean | `false` | Give bot tasks a public IP. |
 | `IS_A_BOT_POD` | Boolean | `false` | Set to `true` when running as a bot pod worker. |
 | `CONSERVE_BOT_POD_REDIS_CONNECTIONS` | Boolean | `false` | When `true` and `IS_A_BOT_POD` is `true`, reuse Redis connections to reduce connection count. |
 | `BOT_POD_CELERY_BROKER_POOL_LIMIT` | Integer | `1` | Celery broker pool limit for bot pods. Set to `0` to create/close connections per task. |

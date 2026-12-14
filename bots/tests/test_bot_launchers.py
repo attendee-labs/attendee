@@ -41,6 +41,17 @@ class GetLauncherTest(BotLauncherTestCase):
         self.assertIsInstance(primary_launcher(), KubernetesBotLauncher)
         self.assertEqual([launcher.method for launcher in enabled_launchers()], ["kubernetes"])
 
+    @override_settings(LAUNCH_BOT_METHOD="ecs", ALTERNATE_LAUNCH_BOT_METHOD="kubernetes")
+    def test_enabled_launchers_include_alternate(self):
+        self.assertEqual(primary_launcher().method, "ecs")
+        self.assertEqual([launcher.method for launcher in enabled_launchers()], ["ecs", "kubernetes"])
+
+    @override_settings(LAUNCH_BOT_METHOD="ecs", ALTERNATE_LAUNCH_BOT_METHOD="kubernetes", LAUNCH_BOT_METHOD_FOR_THIS_BOT="kubernetes")
+    def test_bot_launched_by_alternate_uses_alternate_launcher(self):
+        launcher = launcher_for_this_bot()
+        self.assertIsInstance(launcher, KubernetesBotLauncher)
+        self.assertEqual(launcher.webpage_streamer_hostname(self.bot), self.bot.k8s_webpage_streamer_service_hostname())
+
     @override_settings(LAUNCH_BOT_METHOD="kubernetes", LAUNCH_BOT_METHOD_FOR_THIS_BOT=None)
     def test_launcher_for_this_bot_falls_back_to_launch_bot_method(self):
         self.assertIsInstance(launcher_for_this_bot(), KubernetesBotLauncher)
@@ -51,6 +62,7 @@ class GetLauncherTest(BotLauncherTestCase):
 
     def test_capabilities(self):
         kubernetes, docker_launcher, celery = KubernetesBotLauncher(), DockerBotLauncher(), CeleryBotLauncher()
+        # The ECS launcher's capabilities are tested in test_ecs_bot_launcher
         self.assertTrue(kubernetes.supports_additional_storage and kubernetes.supports_relaunch and kubernetes.process_exits_with_bot)
         for launcher in (docker_launcher, celery):
             self.assertFalse(launcher.supports_additional_storage or launcher.supports_relaunch or launcher.process_exits_with_bot)
@@ -243,3 +255,68 @@ class CorrectFailedBotLaunchesTest(BotLauncherTestCase):
         CorrectFailedBotLaunchesCommand().handle(interval=60)
 
         mock_correct_failed_bot_launches.assert_not_called()
+
+
+class AlternateLaunchBotMethodTest(BotLauncherTestCase):
+    """While migrating, a bot may be running under either method, so both are asked about it."""
+
+    def setUp(self):
+        super().setUp()
+        self.primary = MagicMock(method="ecs", supports_relaunch=True)
+        self.alternate = MagicMock(method="kubernetes", supports_relaunch=True)
+        self.primary.is_running.return_value = False
+        self.alternate.is_running.return_value = False
+        self.primary.diagnostics.return_value = {"tasks": []}
+        self.alternate.diagnostics.return_value = {"pod_found": True}
+
+    def _patch_launchers(self, module, *, primary=True):
+        patchers = [patch(f"{module}.enabled_launchers", return_value=[self.primary, self.alternate])]
+        if primary:
+            patchers.append(patch(f"{module}.primary_launcher", return_value=self.primary))
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_cleanup_terminates_under_both_methods_and_records_both_diagnostics(self):
+        from bots.management.commands.clean_up_bots_with_heartbeat_timeout_or_that_never_launched import Command
+
+        self._patch_launchers("bots.management.commands.clean_up_bots_with_heartbeat_timeout_or_that_never_launched", primary=False)
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+
+        with override_settings(STORE_INFRASTRUCTURE_INFORMATION_IN_BOT_EVENT_METADATA=True):
+            Command().terminate_bot(self.bot, BotEventSubTypes.FATAL_ERROR_HEARTBEAT_TIMEOUT)
+
+        self.primary.terminate.assert_called_once_with(self.bot)
+        self.alternate.terminate.assert_called_once_with(self.bot)
+        event = self.bot.bot_events.get(event_type=BotEventTypes.FATAL_ERROR)
+        self.assertEqual(json.loads(event.metadata["infrastructure_information"]), {"ecs": {"tasks": []}, "kubernetes": {"pod_found": True}})
+
+    @patch("bots.tasks.restart_bot_pod_task.time.sleep")
+    def test_restart_waits_for_both_methods_and_launches_with_primary(self, mock_sleep):
+        self._patch_launchers("bots.tasks.restart_bot_pod_task")
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+        self.alternate.is_running.side_effect = [True, False]
+
+        restart_bot_pod(self.bot.id)
+
+        self.primary.terminate.assert_called_once_with(self.bot, graceful=True)
+        self.alternate.terminate.assert_called_once_with(self.bot, graceful=True)
+        self.assertEqual(mock_sleep.call_count, 1)
+        self.primary.launch.assert_called_once_with(self.bot, allow_bot_runner_pool=False)
+        self.alternate.launch.assert_not_called()
+
+    def test_correct_failed_bot_launches_skips_bot_running_under_alternate(self):
+        self._patch_launchers("bots.management.commands.run_correct_failed_bot_launches")
+        self.alternate.is_running.return_value = True
+
+        self.assertTrue(CorrectFailedBotLaunchesCommand().bot_is_running(self.bot))
+
+    def test_correct_failed_bot_launches_clears_both_methods_before_relaunching(self):
+        self._patch_launchers("bots.management.commands.run_correct_failed_bot_launches")
+
+        with patch("bots.management.commands.run_correct_failed_bot_launches.launch_bot") as mock_launch_bot:
+            CorrectFailedBotLaunchesCommand().relaunch_bot(self.bot)
+
+        self.primary.terminate.assert_called_once_with(self.bot)
+        self.alternate.terminate.assert_called_once_with(self.bot)
+        mock_launch_bot.assert_called_once_with(self.bot)

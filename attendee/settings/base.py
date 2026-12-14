@@ -211,12 +211,20 @@ CELERY_TASK_ROUTES = {
 }
 
 # Where new bots are launched. Each method has a launcher in bots/bot_launchers.
-SUPPORTED_LAUNCH_BOT_METHODS = ("celery", "kubernetes", "docker-compose-multi-host")
+SUPPORTED_LAUNCH_BOT_METHODS = ("celery", "kubernetes", "docker-compose-multi-host", "ecs")
 LAUNCH_BOT_METHOD = os.getenv("LAUNCH_BOT_METHOD", "celery")
 if LAUNCH_BOT_METHOD not in SUPPORTED_LAUNCH_BOT_METHODS:
     raise ImproperlyConfigured(f"LAUNCH_BOT_METHOD must be one of {SUPPORTED_LAUNCH_BOT_METHODS}, got {LAUNCH_BOT_METHOD!r}")
 
-if LAUNCH_BOT_METHOD == "celery":
+# Optional second method, for migrating between methods. New bots are only launched with LAUNCH_BOT_METHOD,
+# but bots that may still be running under this method are found, inspected and terminated here too.
+ALTERNATE_LAUNCH_BOT_METHOD = os.getenv("ALTERNATE_LAUNCH_BOT_METHOD") or None
+if ALTERNATE_LAUNCH_BOT_METHOD is not None and ALTERNATE_LAUNCH_BOT_METHOD not in SUPPORTED_LAUNCH_BOT_METHODS:
+    raise ImproperlyConfigured(f"ALTERNATE_LAUNCH_BOT_METHOD must be one of {SUPPORTED_LAUNCH_BOT_METHODS}, got {ALTERNATE_LAUNCH_BOT_METHOD!r}")
+if ALTERNATE_LAUNCH_BOT_METHOD == LAUNCH_BOT_METHOD:
+    raise ImproperlyConfigured("ALTERNATE_LAUNCH_BOT_METHOD must differ from LAUNCH_BOT_METHOD")
+
+if "celery" in (LAUNCH_BOT_METHOD, ALTERNATE_LAUNCH_BOT_METHOD):
     # This setting means that each celery worker process will be recreated after each task.
     # Needed because latest Zoom SDK has segfault issue unless we recreate the process after each bot.
     CELERY_WORKER_MAX_TASKS_PER_CHILD = 1

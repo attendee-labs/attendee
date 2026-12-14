@@ -17,11 +17,11 @@ class Command(BaseCommand):
     help = "Terminates bots that have not sent a heartbeat in the last ten minutes or that never launched"
 
     def retrieve_bot_infrastructure_information(self, bot) -> dict | None:
-        for launcher in enabled_launchers():
-            infrastructure_information = launcher.diagnostics(bot)
-            if infrastructure_information is not None:
-                return infrastructure_information
-        return None
+        launchers = enabled_launchers()
+        if len(launchers) == 1:
+            return launchers[0].diagnostics(bot)
+        # While migrating between launch methods we don't know which one the bot ran under, so ask each of them
+        return {launcher.method: launcher.diagnostics(bot) for launcher in launchers}
 
     def terminate_bot(self, bot, event_sub_type):
         try:

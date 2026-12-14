@@ -1,0 +1,222 @@
+import datetime
+import json
+import os
+from unittest.mock import patch
+
+import boto3
+from botocore.exceptions import NoCredentialsError, ReadTimeoutError
+from botocore.stub import ANY, Stubber
+from django.core.exceptions import ImproperlyConfigured
+from django.test import TestCase, override_settings
+
+from bots.bot_launchers import launcher_for_this_bot
+from bots.bot_launchers.ecs_bot_launcher import EcsBotLauncher
+from bots.launch_bot_utils import launch_bot
+from bots.models import Bot, BotEventManager, BotEventSubTypes, BotEventTypes, BotStates, Organization, Project
+
+CLUSTER = "attendee-bots"
+TASK_ARN = "arn:aws:ecs:us-east-1:123456789012:task/attendee-bots/0123456789abcdef"
+OTHER_TASK_ARN = "arn:aws:ecs:us-east-1:123456789012:task/attendee-bots/fedcba9876543210"
+
+ECS_ENV = {
+    "ECS_CLUSTER": CLUSTER,
+    "ECS_TASK_DEFINITION": "attendee-bot:7",
+    "ECS_WEBPAGE_STREAMER_TASK_DEFINITION": "attendee-bot-with-streamer:3",
+    "ECS_SUBNETS": "subnet-a, subnet-b",
+    "ECS_SECURITY_GROUPS": "sg-a",
+    "ECS_ASSIGN_PUBLIC_IP": "true",
+}
+
+
+class EcsBotLauncherTest(TestCase):
+    def setUp(self):
+        organization = Organization.objects.create(name="Test Org")
+        project = Project.objects.create(name="Test Project", organization=organization)
+        self.bot = Bot.objects.create(project=project, meeting_url="https://meet.google.com/abc-defg-hij")
+
+        env_patcher = patch.dict(os.environ, ECS_ENV)
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+
+        # A real client, stubbed, so that every request is checked against the ECS API's shapes
+        self.ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+        self.stubber = Stubber(self.ecs)
+        self.stubber.activate()
+        self.addCleanup(self.stubber.deactivate)
+        client_patcher = patch.object(EcsBotLauncher, "_client", return_value=self.ecs)
+        client_patcher.start()
+        self.addCleanup(client_patcher.stop)
+
+        self.launcher = EcsBotLauncher()
+
+    def _expect_run_task(self, task_definition="attendee-bot:7", response=None):
+        self.stubber.add_response(
+            "run_task",
+            response if response is not None else {"tasks": [{"taskArn": TASK_ARN}], "failures": []},
+            {
+                "cluster": CLUSTER,
+                "taskDefinition": task_definition,
+                "launchType": "FARGATE",
+                "count": 1,
+                "startedBy": self.bot.object_id,
+                "networkConfiguration": {"awsvpcConfiguration": {"subnets": ["subnet-a", "subnet-b"], "securityGroups": ["sg-a"], "assignPublicIp": "ENABLED"}},
+                "overrides": {
+                    "containerOverrides": [
+                        {
+                            "name": "bot",
+                            "command": self.bot.k8s_pod_cmd(),
+                            "environment": [
+                                {"name": "IS_A_BOT_POD", "value": "true"},
+                                {"name": "LAUNCH_BOT_METHOD_FOR_THIS_BOT", "value": "ecs"},
+                            ],
+                        }
+                    ]
+                },
+            },
+        )
+
+    def _expect_find_tasks(self, running_arns=(), stopped_arns=(), tasks=()):
+        for desired_status, arns in (("RUNNING", running_arns), ("STOPPED", stopped_arns)):
+            self.stubber.add_response("list_tasks", {"taskArns": list(arns)}, {"cluster": CLUSTER, "startedBy": self.bot.object_id, "desiredStatus": desired_status})
+        if tasks:
+            self.stubber.add_response("describe_tasks", {"tasks": list(tasks)}, {"cluster": CLUSTER, "tasks": [task["taskArn"] for task in tasks]})
+
+    def test_launch_runs_fargate_task_started_by_bot(self):
+        self._expect_run_task()
+
+        result = self.launcher.launch(self.bot)
+
+        self.stubber.assert_no_pending_responses()
+        self.assertEqual(result.outcome, result.LAUNCHED)
+        self.assertEqual(result.details, {"task_arns": [TASK_ARN]})
+
+    def test_bot_with_webpage_streamer_uses_sidecar_task_definition(self):
+        self.bot.settings = {"voice_agent_settings": {"url": "https://example.com/agent", "reserve_resources": True}}
+        self.bot.save()
+        self._expect_run_task(task_definition="attendee-bot-with-streamer:3")
+
+        self.assertEqual(self.launcher.launch(self.bot).outcome, "launched")
+        self.assertEqual(self.launcher.webpage_streamer_hostname(self.bot), "localhost")
+
+    def test_bot_with_webpage_streamer_fails_without_sidecar_task_definition(self):
+        self.bot.settings = {"voice_agent_settings": {"url": "https://example.com/agent", "reserve_resources": True}}
+        self.bot.save()
+
+        with patch.dict(os.environ, {"ECS_WEBPAGE_STREAMER_TASK_DEFINITION": ""}):
+            result = self.launcher.launch(self.bot)
+
+        self.assertTrue(result.is_failed)
+
+    def test_launch_without_cluster_is_a_configuration_error(self):
+        with patch.dict(os.environ, {"ECS_CLUSTER": ""}):
+            with self.assertRaises(ImproperlyConfigured):
+                self.launcher.launch(self.bot)
+
+    @override_settings(LAUNCH_BOT_METHOD="ecs", STORE_INFRASTRUCTURE_INFORMATION_IN_BOT_EVENT_METADATA=True)
+    def test_launch_bot_records_run_task_failures(self):
+        failures = [{"arn": "arn:aws:ecs:us-east-1:123456789012:container-instance/x", "reason": "RESOURCE:CPU"}]
+        self._expect_run_task(response={"tasks": [], "failures": failures})
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+
+        result = launch_bot(self.bot)
+
+        self.assertTrue(result.is_failed)
+        self.bot.refresh_from_db()
+        self.assertEqual(self.bot.state, BotStates.FATAL_ERROR)
+        event = self.bot.bot_events.get(event_type=BotEventTypes.FATAL_ERROR)
+        self.assertEqual(event.event_sub_type, BotEventSubTypes.FATAL_ERROR_BOT_NOT_LAUNCHED)
+        self.assertEqual(json.loads(event.metadata["run_task_failures"]), failures)
+
+    def test_launch_refused_by_ecs_fails(self):
+        self.stubber.add_client_error("run_task", service_error_code="InvalidParameterException", service_message="No Fargate configuration exists")
+
+        result = self.launcher.launch(self.bot)
+
+        self.assertTrue(result.is_failed)
+        self.assertIn("InvalidParameterException", result.details["run_task_error"])
+
+    def test_launch_without_credentials_fails(self):
+        with patch.object(self.ecs, "run_task", side_effect=NoCredentialsError()):
+            self.assertTrue(self.launcher.launch(self.bot).is_failed)
+
+    def test_launch_without_answer_from_ecs_has_unknown_outcome(self):
+        with patch.object(self.ecs, "run_task", side_effect=ReadTimeoutError(endpoint_url="https://ecs.us-east-1.amazonaws.com")):
+            result = self.launcher.launch(self.bot)
+
+        self.assertEqual(result.outcome, result.OUTCOME_UNKNOWN)
+
+    def test_is_running(self):
+        cases = [
+            ([], [], [], False),
+            ([TASK_ARN], [], [{"taskArn": TASK_ARN, "lastStatus": "PROVISIONING", "desiredStatus": "RUNNING"}], True),
+            # Being stopped: still counts until it has stopped
+            ([], [TASK_ARN], [{"taskArn": TASK_ARN, "lastStatus": "DEACTIVATING", "desiredStatus": "STOPPED"}], True),
+            ([], [TASK_ARN], [{"taskArn": TASK_ARN, "lastStatus": "STOPPED", "desiredStatus": "STOPPED"}], False),
+        ]
+        for running_arns, stopped_arns, tasks, expected in cases:
+            with self.subTest(tasks=tasks):
+                self._expect_find_tasks(running_arns, stopped_arns, tasks)
+                self.assertEqual(self.launcher.is_running(self.bot), expected)
+                self.stubber.assert_no_pending_responses()
+
+    def test_terminate_stops_tasks_that_have_not_stopped(self):
+        self._expect_find_tasks(
+            running_arns=[TASK_ARN],
+            stopped_arns=[OTHER_TASK_ARN],
+            tasks=[
+                {"taskArn": TASK_ARN, "lastStatus": "RUNNING", "desiredStatus": "RUNNING"},
+                {"taskArn": OTHER_TASK_ARN, "lastStatus": "STOPPED", "desiredStatus": "STOPPED"},
+            ],
+        )
+        self.stubber.add_response("stop_task", {"task": {"taskArn": TASK_ARN}}, {"cluster": CLUSTER, "task": TASK_ARN, "reason": ANY})
+
+        self.launcher.terminate(self.bot, graceful=True)
+
+        self.stubber.assert_no_pending_responses()
+
+    def test_terminate_when_nothing_is_running_is_fine(self):
+        self._expect_find_tasks()
+
+        self.launcher.terminate(self.bot)
+
+        self.stubber.assert_no_pending_responses()
+
+    def test_diagnostics_are_json_serializable(self):
+        stopped_at = datetime.datetime(2026, 12, 14, 12, 0, tzinfo=datetime.timezone.utc)
+        self._expect_find_tasks(
+            stopped_arns=[TASK_ARN],
+            tasks=[
+                {
+                    "taskArn": TASK_ARN,
+                    "lastStatus": "STOPPED",
+                    "desiredStatus": "STOPPED",
+                    "stopCode": "TaskFailedToStart",
+                    "stoppedReason": "CannotPullContainerError",
+                    "stoppedAt": stopped_at,
+                    "containers": [{"name": "bot", "lastStatus": "STOPPED", "reason": "CannotPullContainerError"}],
+                }
+            ],
+        )
+
+        diagnostics = self.launcher.diagnostics(self.bot)
+
+        self.assertEqual(json.loads(json.dumps(diagnostics)), diagnostics)
+        self.assertEqual(diagnostics["started_by"], self.bot.object_id)
+        (task,) = diagnostics["tasks"]
+        self.assertEqual(task["stop_code"], "TaskFailedToStart")
+        self.assertEqual(task["containers"][0]["reason"], "CannotPullContainerError")
+        self.assertEqual(task["stopped_at"], str(stopped_at))
+
+    def test_diagnostics_never_raise(self):
+        self.stubber.add_client_error("list_tasks", service_error_code="AccessDeniedException")
+
+        self.assertIsNone(self.launcher.diagnostics(self.bot))
+
+    @override_settings(LAUNCH_BOT_METHOD="kubernetes", LAUNCH_BOT_METHOD_FOR_THIS_BOT="ecs")
+    def test_bot_process_uses_ecs_launcher_when_launched_by_it(self):
+        launcher = launcher_for_this_bot()
+
+        self.assertIsInstance(launcher, EcsBotLauncher)
+        self.assertTrue(launcher.process_exits_with_bot)
+        self.assertFalse(launcher.supports_relaunch)
+        self.assertFalse(launcher.supports_additional_storage)
