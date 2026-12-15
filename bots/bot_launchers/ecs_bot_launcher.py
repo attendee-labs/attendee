@@ -4,7 +4,7 @@ import os
 
 from botocore.exceptions import ClientError, NoCredentialsError, ParamValidationError
 
-from .bot_launcher import BotLauncher, LaunchResult
+from .bot_launcher import BotLauncher, BotTerminationError, LaunchResult
 from .bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner, should_launch_with_bot_runner_ecs_task
 from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_task_definition, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag
 
@@ -101,17 +101,20 @@ class EcsBotLauncher(BotLauncher):
         try:
             tasks = self._find_tasks(client, bot)
         except Exception as e:
-            logger.warning(f"Error looking up ECS tasks for bot {bot.object_id}: {str(e)}")
-            return
+            raise BotTerminationError(f"Failed to terminate bot {bot.object_id}: looking up ECS tasks: {e}") from e
 
+        errors = []
         for task in tasks:
             if task.get("lastStatus") == "STOPPED":
                 continue
             try:
                 client.stop_task(cluster=ecs_cluster(), task=task["taskArn"], reason=f"Terminated by Attendee for bot {bot.object_id}")
                 logger.info(f"Stopped ECS task: {task['taskArn']}")
-            except ClientError as e:
-                logger.warning(f"Error stopping ECS task {task['taskArn']} for bot {bot.object_id}: {str(e)}")
+            except Exception as e:
+                errors.append(f"stopping ECS task {task['taskArn']}: {e}")
+
+        if errors:
+            raise BotTerminationError(f"Failed to terminate bot {bot.object_id}: {'; '.join(errors)}")
 
     def diagnostics(self, bot) -> dict | None:
         try:
