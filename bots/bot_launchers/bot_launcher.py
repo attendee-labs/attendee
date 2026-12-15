@@ -82,6 +82,14 @@ class BotLauncher(ABC):
         graceful=True gives the bot's process time to shut down; otherwise it is stopped immediately.
         """
 
+    def clean_up_finished(self, bot) -> None:
+        """Remove what is left of the bot's infrastructure that has finished, so that the bot can be launched again.
+        Never stops anything that is still running. Raises BotTerminationError if something couldn't be removed.
+
+        By default there is nothing to remove: only backends where finished infrastructure gets in the way of a new
+        launch need to override this.
+        """
+
     def diagnostics(self, bot) -> dict | None:
         """Best-effort, JSON-serializable snapshot of the bot's infrastructure. Never raises."""
         return None
