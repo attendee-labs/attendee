@@ -124,10 +124,8 @@ class EcsBotLauncherTest(TestCase):
         with patch.dict(os.environ, selector_env):
             self.assertEqual(self.launcher.launch(self.bot).outcome, "launched")
 
-            with patch.dict(os.environ, {"ECS_TASK_DEFINITION_AUDIO_ONLY": ""}):
-                result = self.launcher.launch(self.bot)
-            self.assertTrue(result.is_failed)
-            self.assertEqual(result.details, {"run_task_error": "ECS_TASK_DEFINITION_AUDIO_ONLY is not set"})
+            with patch.dict(os.environ, {"ECS_TASK_DEFINITION_AUDIO_ONLY": ""}), self.assertRaises(ImproperlyConfigured):
+                self.launcher.launch(self.bot)
 
         self.stubber.assert_no_pending_responses()
 

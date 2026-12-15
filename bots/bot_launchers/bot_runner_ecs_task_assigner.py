@@ -14,6 +14,7 @@ ECS has neither, so both go through Redis:
 
 There is a pool for each bot class (see bots.bot_launchers.bot_selectors), named after it. A class's runners start from
 the task definition its bots are launched with, so a bot only gets a runner with the resources it would get anyway.
+The default class's pool is for bots without a webpage streamer, whose runners start from ECS_TASK_DEFINITION.
 Runner tasks are tagged with their pool, and each pool has its own idle sets.
 
 The pools are kept at the right size by the create_bot_runner_ecs_tasks command.
@@ -27,7 +28,7 @@ from django.conf import settings
 
 from .bot_runner_pool_launch_counts import record_bot_runner_pool_launch
 from .bot_selectors import DEFAULT_BOT_CLASS, bot_selectors
-from .ecs_utils import BOT_ID_TAG_KEY, bot_class_task_definition, bot_class_task_definition_env_var, describe_tasks, ecs_cluster
+from .ecs_utils import BOT_ID_TAG_KEY, bot_class_task_definition, bot_task_definition, describe_tasks, ecs_cluster
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +83,17 @@ def bot_runner_ecs_task_pool(bot, bot_class: str) -> str | None:
         return None
     if bot.join_at is not None:
         return None
+    # The default pool's runners start from ECS_TASK_DEFINITION, which has no webpage streamer sidecar
+    if bot_class == DEFAULT_BOT_CLASS and bot.should_launch_webpage_streamer():
+        return None
     return bot_class
+
+
+def bot_runner_pool_task_definition(pool: str) -> str:
+    """The task definition the pool's runner tasks are started from."""
+    if pool == DEFAULT_BOT_CLASS:
+        return bot_task_definition()
+    return bot_class_task_definition(pool)
 
 
 def bot_runner_command(pool: str) -> list[str]:
@@ -155,11 +166,8 @@ class BotRunnerEcsTaskAssigner:
         return result
 
     def _attempt_to_assign_bot(self, bot_object_id: str, pool: str) -> dict:
-        task_definition_name = bot_class_task_definition(pool)
-        if task_definition_name is None:
-            return {"assigned": False, "error": f"{bot_class_task_definition_env_var(pool)} is not set"}
         try:
-            task_definition = resolve_task_definition(self.client, task_definition_name)
+            task_definition = resolve_task_definition(self.client, bot_runner_pool_task_definition(pool))
         except Exception as e:
             # Nothing was claimed yet, so the bot can safely go to a dedicated task
             logger.error("Failed to look up the bot task definition to assign bot %s: %s", bot_object_id, e)

@@ -21,10 +21,9 @@ class BotSelectorsTest(TestCase):
         env.update({f"BOT_SELECTOR_{name.upper()}": specification for name, specification in selectors.items()})
         return patch.dict(os.environ, env)
 
-    def test_without_declared_selectors_bots_are_default_or_webpage_streamer(self):
-        self.assertEqual([selector.name for selector in bot_selectors()], ["webpage_streamer"])
+    def test_bots_are_in_the_default_class_without_selectors(self):
+        self.assertEqual(bot_selectors(), [])
         self.assertEqual(bot_class(self._bot()), DEFAULT_BOT_CLASS)
-        self.assertEqual(bot_class(self._bot(voice_agent_settings={"url": "https://example.com/agent", "reserve_resources": True})), "webpage_streamer")
 
     def test_first_matching_selector_wins(self):
         with self._selectors(meet_audio='{"meeting_platform": "google_meet", "recording_format": ["mp3", "none"]}', audio_only='{"recording_type": "audio_only"}'):
@@ -34,11 +33,9 @@ class BotSelectorsTest(TestCase):
             # Without recording settings, a bot records mp4
             self.assertEqual(bot_class(self._bot()), DEFAULT_BOT_CLASS)
 
-    def test_declared_selectors_come_before_the_built_in_one(self):
-        with self._selectors(zoom_voice_agent='{"has_webpage_streamer": true, "meeting_platform": "zoom"}'):
-            voice_agent_settings = {"url": "https://example.com/agent", "reserve_resources": True}
-            self.assertEqual(bot_class(self._bot("https://zoom.us/j/123456789", voice_agent_settings=voice_agent_settings)), "zoom_voice_agent")
-            self.assertEqual(bot_class(self._bot(voice_agent_settings=voice_agent_settings)), "webpage_streamer")
+    def test_has_webpage_streamer(self):
+        with self._selectors(voice_agent='{"has_webpage_streamer": true}'):
+            self.assertEqual(bot_class(self._bot(voice_agent_settings={"url": "https://example.com/agent", "reserve_resources": True})), "voice_agent")
             self.assertEqual(bot_class(self._bot(voice_agent_settings={"url": "https://example.com/agent"})), DEFAULT_BOT_CLASS)
 
     def test_invalid_selectors_are_errors(self):
@@ -53,7 +50,6 @@ class BotSelectorsTest(TestCase):
             "no values": {"BOT_SELECTOR_NAMES": "audio_only", "BOT_SELECTOR_AUDIO_ONLY": '{"recording_format": []}'},
             "invalid name": {"BOT_SELECTOR_NAMES": "Audio-Only", "BOT_SELECTOR_AUDIO-ONLY": '{"recording_format": "mp3"}'},
             "reserved name": {"BOT_SELECTOR_NAMES": "default", "BOT_SELECTOR_DEFAULT": '{"recording_format": "mp3"}'},
-            "built-in name": {"BOT_SELECTOR_NAMES": "webpage_streamer", "BOT_SELECTOR_WEBPAGE_STREAMER": '{"recording_format": "mp3"}'},
             "duplicate name": {"BOT_SELECTOR_NAMES": "audio_only,audio_only", "BOT_SELECTOR_AUDIO_ONLY": '{"recording_format": "mp3"}'},
         }
         for case, env in cases.items():

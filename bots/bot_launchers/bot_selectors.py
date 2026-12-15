@@ -9,9 +9,8 @@ Selectors are declared with environment variables:
     BOT_SELECTOR_AUDIO_ONLY={"recording_type": ["audio_only", "no_recording"]}
 
 A selector maps traits of the bot to the value it must have, or a list of values it may have. A bot matches if every
-trait matches. Selectors are tried in the order BOT_SELECTOR_NAMES lists them, then the built-in webpage_streamer
-selector, which matches bots with a webpage streamer (they need different resources, e.g. a sidecar on ECS). A bot
-that matches none of them is in the default class.
+trait matches. Selectors are tried in the order BOT_SELECTOR_NAMES lists them, and a bot that matches none of them
+is in the default class.
 """
 
 import json
@@ -23,8 +22,6 @@ from django.core.exceptions import ImproperlyConfigured
 
 # The class of bots that no selector matches. Its bot runner pool is the default pool, so it has the same name.
 DEFAULT_BOT_CLASS = "default"
-# The class of bots with a webpage streamer that no declared selector matches
-WEBPAGE_STREAMER_BOT_CLASS = "webpage_streamer"
 
 _SELECTOR_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 
@@ -88,14 +85,14 @@ def _parse_bot_selector(name: str) -> BotSelector:
 
 
 def bot_selectors() -> list[BotSelector]:
-    """The selectors from BOT_SELECTOR_NAMES, in order, then the built-in ones. Raises ImproperlyConfigured if any of them is invalid."""
+    """The selectors from BOT_SELECTOR_NAMES, in order. Raises ImproperlyConfigured if any of them is invalid."""
     names = [name.strip() for name in os.getenv("BOT_SELECTOR_NAMES", "").split(",") if name.strip()]
     for name in names:
-        if not _SELECTOR_NAME_PATTERN.match(name) or name in (DEFAULT_BOT_CLASS, WEBPAGE_STREAMER_BOT_CLASS):
-            raise ImproperlyConfigured(f"Invalid bot selector name {name!r} in BOT_SELECTOR_NAMES: use lowercase letters, digits and underscores, and not {DEFAULT_BOT_CLASS!r} or {WEBPAGE_STREAMER_BOT_CLASS!r}")
+        if not _SELECTOR_NAME_PATTERN.match(name) or name == DEFAULT_BOT_CLASS:
+            raise ImproperlyConfigured(f"Invalid bot selector name {name!r} in BOT_SELECTOR_NAMES: use lowercase letters, digits and underscores, and not {DEFAULT_BOT_CLASS!r}")
     if len(set(names)) != len(names):
         raise ImproperlyConfigured("BOT_SELECTOR_NAMES lists a selector more than once")
-    return [_parse_bot_selector(name) for name in names] + [BotSelector(WEBPAGE_STREAMER_BOT_CLASS, {"has_webpage_streamer": (True,)})]
+    return [_parse_bot_selector(name) for name in names]
 
 
 def bot_class(bot) -> str:
