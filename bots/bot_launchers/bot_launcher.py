@@ -34,6 +34,10 @@ class LaunchResult:
         return self.outcome == self.FAILED
 
 
+class BotTerminationError(Exception):
+    """Something found for the bot couldn't be stopped, so it may still be running."""
+
+
 class BotLauncher(ABC):
     """Starts, inspects and stops the infrastructure that runs a bot.
 
@@ -67,6 +71,7 @@ class BotLauncher(ABC):
     def terminate(self, bot, *, graceful: bool = False) -> None:
         """Stop everything found for this bot. Finding nothing is fine.
 
+        Tries to stop everything before raising BotTerminationError if any of it failed, or if the lookup failed.
         graceful=True gives the bot's process time to shut down; otherwise it is stopped immediately.
         """
 

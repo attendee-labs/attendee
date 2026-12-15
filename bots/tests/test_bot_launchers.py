@@ -9,9 +9,11 @@ import docker
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from kubernetes import client
 
 from bots.bot_launchers import _LAUNCHER_CLASS_PATHS, LaunchResult, enabled_launchers, get_launcher, launcher_for_this_bot, primary_launcher
+from bots.bot_launchers.bot_launcher import BotTerminationError
 from bots.bot_launchers.celery_bot_launcher import CeleryBotLauncher
 from bots.bot_launchers.docker_bot_launcher import DockerBotLauncher
 from bots.bot_launchers.kubernetes_bot_launcher import KubernetesBotLauncher
@@ -117,6 +119,15 @@ class KubernetesBotLauncherTest(BotLauncherTestCase):
 
         KubernetesBotLauncher().terminate(self.bot)
 
+    def test_terminate_tries_every_pod_then_raises_if_any_failed(self, MockCoreV1Api, _):
+        v1 = self._mock_api(MockCoreV1Api, labelled_pods=[self._pod("bot-runner-a")])
+        v1.delete_namespaced_pod.side_effect = [client.ApiException(status=500), None]
+
+        with self.assertRaises(BotTerminationError):
+            KubernetesBotLauncher().terminate(self.bot)
+
+        self.assertEqual(v1.delete_namespaced_pod.call_count, 2)
+
     def test_is_running(self, MockCoreV1Api, _):
         launcher = KubernetesBotLauncher()
         cases = [
@@ -191,6 +202,12 @@ class DockerBotLauncherTest(BotLauncherTestCase):
 
         DockerBotLauncher().terminate(self.bot)
 
+    def test_terminate_raises_if_container_cannot_be_removed(self, mock_from_env):
+        mock_from_env.return_value.containers.get.return_value.remove.side_effect = docker.errors.APIError("boom")
+
+        with self.assertRaises(BotTerminationError):
+            DockerBotLauncher().terminate(self.bot)
+
     def test_is_running(self, mock_from_env):
         launcher = DockerBotLauncher()
         mock_from_env.return_value.containers.get.return_value = SimpleNamespace(status="running")
@@ -256,3 +273,21 @@ class CorrectFailedBotLaunchesTest(BotLauncherTestCase):
         CorrectFailedBotLaunchesCommand().handle(interval=60)
 
         mock_correct_failed_bot_launches.assert_not_called()
+
+    @override_settings(LAUNCH_BOT_METHOD="kubernetes")
+    @patch("bots.management.commands.run_correct_failed_bot_launches.launch_bot")
+    def test_relaunches_only_after_terminating_what_is_left(self, mock_launch_bot):
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+        Bot.objects.filter(id=self.bot.id).update(created_at=timezone.now() - timezone.timedelta(minutes=2))
+        launcher = MagicMock(method="kubernetes")
+        launcher.is_running.return_value = False
+
+        with patch("bots.management.commands.run_correct_failed_bot_launches.enabled_launchers", return_value=[launcher]):
+            # A transient failure leaves the bot for the next cycle, since launching now would conflict with what is left
+            launcher.terminate.side_effect = BotTerminationError("boom")
+            CorrectFailedBotLaunchesCommand()._correct_failed_bot_launches()
+            mock_launch_bot.assert_not_called()
+
+            launcher.terminate.side_effect = None
+            CorrectFailedBotLaunchesCommand()._correct_failed_bot_launches()
+            mock_launch_bot.assert_called_once()

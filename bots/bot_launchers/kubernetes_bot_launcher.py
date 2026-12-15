@@ -6,7 +6,7 @@ from kubernetes import client, config
 
 from bots.bot_pod_creator import BotPodCreator, BotRunnerPodAssigner
 
-from .bot_launcher import BotLauncher, LaunchResult
+from .bot_launcher import BotLauncher, BotTerminationError, LaunchResult
 
 logger = logging.getLogger(__name__)
 
@@ -44,10 +44,11 @@ class KubernetesBotLauncher(BotLauncher):
 
         # Always try the dedicated pod name, even if the lookup didn't find it, in case it is being created right now.
         pod_names = [bot.k8s_pod_name()]
+        errors = []
         try:
             pod_names += [pod.metadata.name for pod in self._find_pods(v1, bot) if pod.metadata.name not in pod_names]
         except client.ApiException as e:
-            logger.warning(f"Error looking up pods for bot {bot.object_id}: {str(e)}")
+            errors.append(f"looking up pods: {e}")
 
         for pod_name in pod_names:
             try:
@@ -56,7 +57,10 @@ class KubernetesBotLauncher(BotLauncher):
             except client.ApiException as e:
                 # 404 means pod doesn't exist, which is fine
                 if e.status != 404:
-                    logger.warning(f"Error deleting pod {pod_name} for bot {bot.object_id}: {str(e)}")
+                    errors.append(f"deleting pod {pod_name}: {e}")
+
+        if errors:
+            raise BotTerminationError(f"Failed to terminate bot {bot.object_id}: {'; '.join(errors)}")
 
     def diagnostics(self, bot) -> dict | None:
         try:
