@@ -64,6 +64,31 @@ class KubernetesBotLauncher(BotLauncher):
         if errors:
             raise BotTerminationError(f"Failed to terminate bot {bot.object_id}: {'; '.join(errors)}")
 
+    def clean_up_finished(self, bot) -> None:
+        # A finished dedicated pod still holds the bot's pod name, so a new one couldn't be created in its place
+        v1 = self._client()
+        try:
+            pods = self._find_pods(v1, bot)
+        except client.ApiException as e:
+            raise BotTerminationError(f"Failed to clean up finished pods for bot {bot.object_id}: looking up pods: {e}") from e
+
+        errors = []
+        for pod in pods:
+            if pod.status.phase not in FINISHED_POD_PHASES or pod.metadata.deletion_timestamp is not None:
+                continue
+            # Only delete the finished pod we looked at: if it was replaced or changed since, the delete fails
+            options = client.V1DeleteOptions(grace_period_seconds=0, preconditions=client.V1Preconditions(uid=pod.metadata.uid, resource_version=pod.metadata.resource_version))
+            try:
+                v1.delete_namespaced_pod(name=pod.metadata.name, namespace=self._namespace(), body=options)
+                logger.info(f"Deleted finished pod {pod.metadata.name} for bot {bot.object_id}")
+            except client.ApiException as e:
+                # 404 means it is already gone. 409 means it changed since we looked, so it may be running again.
+                if e.status != 404:
+                    errors.append(f"deleting finished pod {pod.metadata.name}: {e}")
+
+        if errors:
+            raise BotTerminationError(f"Failed to clean up finished pods for bot {bot.object_id}: {'; '.join(errors)}")
+
     def diagnostics(self, bot) -> dict | None:
         try:
             v1 = self._client()
