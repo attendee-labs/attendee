@@ -6,7 +6,7 @@ import boto3
 from botocore.exceptions import ClientError, NoCredentialsError, ParamValidationError
 from django.core.exceptions import ImproperlyConfigured
 
-from .bot_launcher import BotLauncher, LaunchResult
+from .bot_launcher import BotLauncher, BotTerminationError, LaunchResult
 
 logger = logging.getLogger(__name__)
 
@@ -105,17 +105,20 @@ class EcsBotLauncher(BotLauncher):
         try:
             tasks = self._find_tasks(client, bot)
         except Exception as e:
-            logger.warning(f"Error looking up ECS tasks for bot {bot.object_id}: {str(e)}")
-            return
+            raise BotTerminationError(f"Failed to terminate bot {bot.object_id}: looking up ECS tasks: {e}") from e
 
+        errors = []
         for task in tasks:
             if task.get("lastStatus") == "STOPPED":
                 continue
             try:
                 client.stop_task(cluster=self._cluster(), task=task["taskArn"], reason=f"Terminated by Attendee for bot {bot.object_id}")
                 logger.info(f"Stopped ECS task: {task['taskArn']}")
-            except ClientError as e:
-                logger.warning(f"Error stopping ECS task {task['taskArn']} for bot {bot.object_id}: {str(e)}")
+            except Exception as e:
+                errors.append(f"stopping ECS task {task['taskArn']}: {e}")
+
+        if errors:
+            raise BotTerminationError(f"Failed to terminate bot {bot.object_id}: {'; '.join(errors)}")
 
     def diagnostics(self, bot) -> dict | None:
         try:

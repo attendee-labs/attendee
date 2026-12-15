@@ -10,6 +10,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase, override_settings
 
 from bots.bot_launchers import launcher_for_this_bot
+from bots.bot_launchers.bot_launcher import BotTerminationError
 from bots.bot_launchers.ecs_bot_launcher import EcsBotLauncher
 from bots.launch_bot_utils import launch_bot
 from bots.models import Bot, BotEventManager, BotEventSubTypes, BotEventTypes, BotStates, Organization, Project
@@ -172,6 +173,28 @@ class EcsBotLauncherTest(TestCase):
         self.launcher.terminate(self.bot, graceful=True)
 
         self.stubber.assert_no_pending_responses()
+
+    def test_terminate_tries_every_task_then_raises_if_any_failed(self):
+        self._expect_find_tasks(
+            running_arns=[TASK_ARN, OTHER_TASK_ARN],
+            tasks=[
+                {"taskArn": TASK_ARN, "lastStatus": "RUNNING", "desiredStatus": "RUNNING"},
+                {"taskArn": OTHER_TASK_ARN, "lastStatus": "RUNNING", "desiredStatus": "RUNNING"},
+            ],
+        )
+        self.stubber.add_client_error("stop_task", service_error_code="ServerException", http_status_code=500)
+        self.stubber.add_response("stop_task", {"task": {"taskArn": OTHER_TASK_ARN}}, {"cluster": CLUSTER, "task": OTHER_TASK_ARN, "reason": ANY})
+
+        with self.assertRaises(BotTerminationError):
+            self.launcher.terminate(self.bot)
+
+        self.stubber.assert_no_pending_responses()
+
+    def test_terminate_raises_if_tasks_cannot_be_looked_up(self):
+        self.stubber.add_client_error("list_tasks", service_error_code="ServerException", http_status_code=500)
+
+        with self.assertRaises(BotTerminationError):
+            self.launcher.terminate(self.bot)
 
     def test_terminate_when_nothing_is_running_is_fine(self):
         self._expect_find_tasks()
