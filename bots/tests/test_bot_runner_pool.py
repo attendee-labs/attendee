@@ -865,7 +865,7 @@ class BotRunnerPoolEndToEndTest(TestCase):
         self._launch_bots(2)
         self.assertEqual(command._desired_pool_size(), 4)
 
-        with patch("bots.management.commands.create_bot_runner_pods.get_bot_runner_pool_launch_counts", side_effect=redis.ConnectionError("redis is down")):
+        with patch("bots.bot_launchers.bot_runner_pool_manager.get_bot_runner_pool_launch_counts", side_effect=redis.ConnectionError("redis is down")):
             self.assertEqual(command._desired_pool_size(), 10)
 
         # Once the counts can be read again, the pool goes back to being sized from the launches in the lookback
@@ -874,5 +874,5 @@ class BotRunnerPoolEndToEndTest(TestCase):
     def test_pool_size_is_max_when_launch_counts_have_never_been_read(self):
         command = self._pool_sizer(max_size=10)
 
-        with patch("bots.management.commands.create_bot_runner_pods.get_bot_runner_pool_launch_counts", side_effect=redis.ConnectionError("redis is down")):
+        with patch("bots.bot_launchers.bot_runner_pool_manager.get_bot_runner_pool_launch_counts", side_effect=redis.ConnectionError("redis is down")):
             self.assertEqual(command._desired_pool_size(), 10)
