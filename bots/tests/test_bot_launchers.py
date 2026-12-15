@@ -45,6 +45,16 @@ class GetLauncherTest(BotLauncherTestCase):
         )
         self.assertEqual(result.stdout.strip().splitlines()[-1], "celery None")
 
+    def test_bot_pod_from_before_launch_method_for_this_bot_is_kubernetes(self):
+        script = "import attendee.settings.base as settings; print(settings.LAUNCH_BOT_METHOD_FOR_THIS_BOT)"
+        env = {key: value for key, value in os.environ.items() if key != "LAUNCH_BOT_METHOD_FOR_THIS_BOT"}
+        result = subprocess.run([sys.executable, "-c", script], env={**env, "IS_A_BOT_POD": "true"}, capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "kubernetes")
+
+        # The method set by the launcher wins
+        result = subprocess.run([sys.executable, "-c", script], env={**env, "IS_A_BOT_POD": "true", "LAUNCH_BOT_METHOD_FOR_THIS_BOT": "ecs"}, capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "ecs")
+
     def test_unknown_method_is_an_error(self):
         with self.assertRaises(ImproperlyConfigured):
             get_launcher("docker")

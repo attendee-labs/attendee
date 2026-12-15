@@ -230,7 +230,9 @@ if "celery" in (LAUNCH_BOT_METHOD, ALTERNATE_LAUNCH_BOT_METHOD):
 
 # How the bot running in this process was launched. Internal: each launcher except Celery sets it on the processes it
 # launches, and operators never set it. Use bots.bot_launchers.launcher_for_this_bot() rather than reading it.
-LAUNCH_BOT_METHOD_FOR_THIS_BOT = os.getenv("LAUNCH_BOT_METHOD_FOR_THIS_BOT", "celery")
+# Bot pods created by versions before this setting existed only set IS_A_BOT_POD, so treat those as Kubernetes bots.
+_default_launch_bot_method_for_this_bot = "kubernetes" if os.getenv("IS_A_BOT_POD", "false") == "true" else "celery"
+LAUNCH_BOT_METHOD_FOR_THIS_BOT = os.getenv("LAUNCH_BOT_METHOD_FOR_THIS_BOT", _default_launch_bot_method_for_this_bot)
 
 # Settings load before launchers can be called, so read what we need here from the launcher class.
 _launcher_class_for_this_bot = get_launcher_class(LAUNCH_BOT_METHOD_FOR_THIS_BOT)
