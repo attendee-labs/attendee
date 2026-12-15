@@ -5,8 +5,8 @@ from botocore.exceptions import ClientError, NoCredentialsError, ParamValidation
 
 from .bot_launcher import BotLauncher, BotTerminationError, LaunchResult
 from .bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner, bot_runner_ecs_task_pool
-from .bot_selectors import DEFAULT_BOT_CLASS, bot_class
-from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_class_task_definition, bot_task_definition, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag, webpage_streamer_task_definition
+from .bot_selectors import bot_class
+from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_class_task_definition, bot_class_task_definition_env_var, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +26,8 @@ class EcsBotLauncher(BotLauncher):
         ECS_WEBPAGE_STREAMER_TASK_DEFINITION: task definition for bots with a webpage streamer sidecar.
             Only needed if bots use voice_agent_settings.reserve_resources.
         ECS_TASK_DEFINITION_<NAME>: task definition for bots that the bot selector NAME matches, instead of the two
-            above. Required for each selector in BOT_SELECTOR_NAMES: see bots.bot_launchers.bot_selectors. If the
-            selector matches bots with a webpage streamer, it must have the streamer sidecar.
+            above, which are for the built-in default and webpage_streamer classes. See bots.bot_launchers.bot_selectors.
+            If the selector matches bots with a webpage streamer, it must have the streamer sidecar.
         ECS_BOT_CONTAINER_NAME: name of the bot container in those task definitions (default "bot")
         ECS_SUBNETS: comma-separated subnet IDs for the task's network interface
         ECS_SECURITY_GROUPS: comma-separated security group IDs for the task's network interface
@@ -36,8 +36,8 @@ class EcsBotLauncher(BotLauncher):
     In the task definitions, the bot container must be essential, so the task (and its sidecar) stops when the bot exits.
 
     The bot runner pool also needs ecs:DescribeTaskDefinition and ecs:TagResource, and the create_bot_runner_ecs_tasks
-    command running to keep the pools filled. Each bot selector has its own pool, of runner tasks started from its task
-    definition. Bots that no selector matches use the default pool, unless they need a webpage streamer.
+    command running to keep the pools filled. Each bot class has its own pool, of runner tasks started from its task
+    definition.
     """
 
     method = "ecs"
@@ -69,10 +69,11 @@ class EcsBotLauncher(BotLauncher):
         return self._launch_dedicated_task(bot, bot_class_name)
 
     def _launch_dedicated_task(self, bot, bot_class_name: str) -> LaunchResult:
-        task_definition = self._task_definition(bot, bot_class_name)
+        task_definition = bot_class_task_definition(bot_class_name)
         if task_definition is None:
-            logger.error(f"Bot {bot.object_id} ({bot.id}) needs a webpage streamer, but ECS_WEBPAGE_STREAMER_TASK_DEFINITION is not set")
-            return LaunchResult.failed(run_task_error="ECS_WEBPAGE_STREAMER_TASK_DEFINITION is not set")
+            env_var = bot_class_task_definition_env_var(bot_class_name)
+            logger.error(f"Bot {bot.object_id} ({bot.id}) is in bot class {bot_class_name}, but {env_var} is not set")
+            return LaunchResult.failed(run_task_error=f"{env_var} is not set")
 
         # Resolve configuration first, so a configuration error isn't mistaken for a launch with an unknown outcome
         cluster = ecs_cluster()
@@ -139,13 +140,6 @@ class EcsBotLauncher(BotLauncher):
 
     def _client(self):
         return ecs_client()
-
-    def _task_definition(self, bot, bot_class_name: str):
-        if bot_class_name != DEFAULT_BOT_CLASS:
-            return bot_class_task_definition(bot_class_name)
-        if bot.should_launch_webpage_streamer():
-            return webpage_streamer_task_definition()
-        return bot_task_definition()
 
     def _started_by(self, bot):
         # startedBy allows up to 36 letters, numbers, hyphens and underscores. Object IDs fit and are unique.

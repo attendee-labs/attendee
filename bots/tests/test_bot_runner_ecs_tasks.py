@@ -137,7 +137,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         self.addCleanup(run_bot_patcher.stop)
 
     def _delete_redis_keys(self):
-        keys = list(self.redis_client.scan_iter("bot_runner_ecs_tasks:*")) + [bot_runner_pool_launch_counts_redis_key(pool) for pool in (DEFAULT_BOT_RUNNER_POOL, "voice_agent", "audio_only")]
+        keys = list(self.redis_client.scan_iter("bot_runner_ecs_tasks:*")) + [bot_runner_pool_launch_counts_redis_key(pool) for pool in (DEFAULT_BOT_RUNNER_POOL, "voice_agent", "audio_only", "webpage_streamer")]
         self.redis_client.delete(*keys)
 
     def _maintain_pool(self, desired_count, pool=DEFAULT_BOT_RUNNER_POOL):
@@ -273,14 +273,28 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         self.assertEqual(self.redis_client.zcard(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7)), 1)
         self.assertEqual(get_bot_runner_pool_launch_counts("audio_only"), {"not_assigned": 1})
 
-    def test_bots_with_a_webpage_streamer_and_no_selector_get_a_dedicated_task(self):
-        self._start_registered_runners(1)
+    def test_bots_with_a_webpage_streamer_have_a_built_in_pool(self):
+        (default_runner,) = self._start_registered_runners(1)
 
+        # The pool is off, so the bot gets a dedicated task with the sidecar, never a default runner
         result = launch_bot(self._streamer_bot())
-
         self.assertEqual(self.ecs.tasks[result.details["task_arns"][0]]["taskDefinitionArn"], f"{TASK_DEFINITION_ARN_PREFIX}{STREAMER_FAMILY}:3")
         self.assertEqual(self.redis_client.zcard(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7)), 1)
-        self.assertEqual(get_bot_runner_pool_launch_counts(), {})
+        self.assertEqual(get_bot_runner_pool_launch_counts("webpage_streamer"), {"not_assigned": 1})
+
+        self._maintain_pool(1, pool="webpage_streamer")
+        (streamer_runner,) = [task for task in self.ecs.runner_tasks() if task_tag(task, "attendee-bot-runner-pool") == "webpage_streamer"]
+        self.assertEqual(streamer_runner["taskDefinitionArn"], f"{TASK_DEFINITION_ARN_PREFIX}{STREAMER_FAMILY}:3")
+        register_idle_runner(self.redis_client, idle_runners_key("webpage_streamer", STREAMER_FAMILY, 3), streamer_runner["taskArn"])
+
+        result = launch_bot(self._streamer_bot())
+        self.assertEqual(result.details["assign_result"]["task_arn"], streamer_runner["taskArn"])
+
+    def test_pool_manager_skips_a_pool_without_a_task_definition(self):
+        with patch.dict(os.environ, {"ECS_WEBPAGE_STREAMER_TASK_DEFINITION": ""}):
+            self._maintain_pool(1, pool="webpage_streamer")
+
+        self.assertEqual(self.ecs.runner_tasks(), [])
 
     def test_pools_are_sized_separately(self):
         self._use_selectors()
@@ -298,7 +312,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         command = CreateBotRunnerEcsTasksCommand()
         opts = {"desired_count": None, "min_size": None, "max_size": None}
 
-        self.assertEqual(command._bot_runner_pools(), [DEFAULT_BOT_RUNNER_POOL, "voice_agent", "audio_only"])
+        self.assertEqual(command._bot_runner_pools(), [DEFAULT_BOT_RUNNER_POOL, "voice_agent", "audio_only", "webpage_streamer"])
         self.assertEqual(command._pool_size_limits(DEFAULT_BOT_RUNNER_POOL, opts), (1, 5))
         # Off until they are sized
         self.assertEqual(command._pool_size_limits("voice_agent", opts), (0, 0))

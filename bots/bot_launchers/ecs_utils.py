@@ -8,6 +8,8 @@ import os
 import boto3
 from django.core.exceptions import ImproperlyConfigured
 
+from .bot_selectors import DEFAULT_BOT_CLASS, WEBPAGE_STREAMER_BOT_CLASS
+
 # describe_tasks accepts at most this many task ARNs per call
 DESCRIBE_TASKS_BATCH_SIZE = 100
 
@@ -29,25 +31,18 @@ def ecs_cluster():
     return cluster
 
 
-def bot_task_definition():
-    task_definition = os.getenv("ECS_TASK_DEFINITION")
-    if not task_definition:
-        raise ImproperlyConfigured("ECS_TASK_DEFINITION must be set to launch bots via ECS")
-    return task_definition
+def bot_class_task_definition_env_var(bot_class: str) -> str:
+    """The environment variable with the task definition for bots of this class. See bots.bot_launchers.bot_selectors."""
+    if bot_class == DEFAULT_BOT_CLASS:
+        return "ECS_TASK_DEFINITION"
+    if bot_class == WEBPAGE_STREAMER_BOT_CLASS:
+        return "ECS_WEBPAGE_STREAMER_TASK_DEFINITION"
+    return f"ECS_TASK_DEFINITION_{bot_class.upper()}"
 
 
-def webpage_streamer_task_definition():
-    """The task definition for bots with a webpage streamer sidecar, or None if there isn't one."""
-    return os.getenv("ECS_WEBPAGE_STREAMER_TASK_DEFINITION") or None
-
-
-def bot_class_task_definition(bot_class: str):
-    """The task definition for bots that the bot selector named bot_class matches. See bots.bot_launchers.bot_selectors."""
-    env_var = f"ECS_TASK_DEFINITION_{bot_class.upper()}"
-    task_definition = os.getenv(env_var)
-    if not task_definition:
-        raise ImproperlyConfigured(f"{env_var} must be set to launch bots that bot selector {bot_class} matches via ECS")
-    return task_definition
+def bot_class_task_definition(bot_class: str) -> str | None:
+    """The task definition for bots of this class, or None if it isn't set."""
+    return os.getenv(bot_class_task_definition_env_var(bot_class)) or None
 
 
 def run_bot_tasks(client, cluster, *, task_definition, command, started_by, count=1, tags=None):

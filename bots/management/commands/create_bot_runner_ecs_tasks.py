@@ -5,14 +5,13 @@ from botocore.exceptions import ClientError
 from bots.bot_launchers.bot_runner_ecs_task_assigner import (
     bot_runner_command,
     bot_runner_ecs_task_pools,
-    bot_runner_pool_task_definition,
     get_redis_client,
     idle_runners_key,
     remove_idle_runner,
     resolve_task_definition,
 )
 from bots.bot_launchers.bot_runner_pool_manager import BotRunnerPoolManager
-from bots.bot_launchers.ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_POOL_TAG_KEY, BOT_RUNNER_STARTED_BY, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag
+from bots.bot_launchers.ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_POOL_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_class_task_definition, bot_class_task_definition_env_var, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +82,12 @@ class Command(BotRunnerPoolManager):
         Runner tasks from other task definition families belong to some other deployment sharing the cluster, so
         they are left alone.
         """
-        current = resolve_task_definition(self.client, bot_runner_pool_task_definition(pool))
+        task_definition = bot_class_task_definition(pool)
+        if task_definition is None:
+            if desired_count > 0:
+                logger.error("Bot runner pool %s should have %s runners, but %s is not set", pool, desired_count, bot_class_task_definition_env_var(pool))
+            return
+        current = resolve_task_definition(self.client, task_definition)
         family, current_revision = current["family"], str(current["revision"])
 
         unassigned_tasks = [task for task in self._get_unassigned_bot_runner_tasks() if task_tag(task, BOT_RUNNER_POOL_TAG_KEY) == pool and _task_definition_family_and_revision(task["taskDefinitionArn"])[0] == family]
