@@ -21,6 +21,11 @@ from bots.tasks import run_bot
 
 logger = logging.getLogger(__name__)
 
+# The webpage streamer exits after 15 minutes without a keepalive. Its bot sends them once it runs, so an idle
+# runner with a webpage streamer sidecar sends them while it waits.
+WEBPAGE_STREAMER_KEEPALIVE_URL = "http://localhost:8000/keepalive"
+WEBPAGE_STREAMER_KEEPALIVE_INTERVAL_SECONDS = 60
+
 
 def read_task_metadata() -> dict:
     """Returns this task's ARN, task definition family and revision, from the ECS task metadata endpoint."""
@@ -37,6 +42,11 @@ class Command(BaseCommand):
     help = "Waits in the pool of idle ECS bot runner tasks until a bot is assigned to this task, then runs the bot"
 
     _keep_running = True
+    keep_webpage_streamer_alive = False
+    _next_webpage_streamer_keepalive_at = 0.0
+
+    def add_arguments(self, parser):
+        parser.add_argument("--keep-webpage-streamer-alive", action="store_true", help="Send keepalives to the webpage streamer sidecar while waiting")
 
     def _graceful_exit(self, signum, frame):
         logger.info("Received signal %s, shutting down...", signum)
@@ -45,6 +55,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         signal.signal(signal.SIGINT, self._graceful_exit)
         signal.signal(signal.SIGTERM, self._graceful_exit)
+        self.keep_webpage_streamer_alive = options.get("keep_webpage_streamer_alive", False)
 
         task_metadata = read_task_metadata()
         task_arn = task_metadata["task_arn"]
@@ -77,6 +88,7 @@ class Command(BaseCommand):
         """
         removed_from_idle_set_at = None
         while self._keep_running:
+            self._send_webpage_streamer_keepalive_if_due()
             try:
                 if check_in_idle_runner(redis_client, idle_key, task_arn):
                     removed_from_idle_set_at = None
@@ -109,3 +121,13 @@ class Command(BaseCommand):
         except Exception as e:
             logger.warning("Bot runner task %s failed to leave the idle set: %s", task_arn, e)
         return None
+
+    def _send_webpage_streamer_keepalive_if_due(self):
+        if not self.keep_webpage_streamer_alive or time.monotonic() < self._next_webpage_streamer_keepalive_at:
+            return
+        self._next_webpage_streamer_keepalive_at = time.monotonic() + WEBPAGE_STREAMER_KEEPALIVE_INTERVAL_SECONDS
+        try:
+            requests.post(WEBPAGE_STREAMER_KEEPALIVE_URL, json={}, timeout=5).raise_for_status()
+        except Exception as e:
+            # Expected while the streamer starts up
+            logger.warning("Bot runner task failed to send a keepalive to its webpage streamer: %s", e)

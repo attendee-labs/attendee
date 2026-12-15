@@ -34,6 +34,11 @@ def bot_task_definition():
     return task_definition
 
 
+def webpage_streamer_task_definition():
+    """The task definition for bots with a webpage streamer sidecar, or None if there isn't one."""
+    return os.getenv("ECS_WEBPAGE_STREAMER_TASK_DEFINITION") or None
+
+
 def run_bot_tasks(client, cluster, *, task_definition, command, started_by, count=1):
     """Start bot containers on Fargate. Returns the run_task response."""
     return client.run_task(

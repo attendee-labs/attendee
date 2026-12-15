@@ -108,7 +108,7 @@ class Command(BotRunnerPoolManager):
             logger.error("Failed to delete pod %s: %s", pod_name, e)
             return False
 
-    def _maintain_bot_runner_pool(self, desired_count: int):
+    def _maintain_bot_runner_pool(self, pool: str, desired_count: int):
         """
         Ensure there are exactly `desired_count` unassigned bot runner pods.
         Creates new pods if the current count is below the desired count, and deletes

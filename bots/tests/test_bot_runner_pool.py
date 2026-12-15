@@ -4,7 +4,6 @@ import os
 import shutil
 import signal
 import tempfile
-from collections import deque
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import call, patch
@@ -17,7 +16,8 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from kubernetes import client
 
-from bots.bot_launchers.bot_runner_pool_launch_counts import BOT_RUNNER_POOL_LAUNCH_COUNTS_REDIS_KEY, get_bot_runner_pool_launch_counts
+from bots.bot_launchers.bot_runner_pool_launch_counts import BOT_RUNNER_POOL_LAUNCH_COUNTS_REDIS_KEY, DEFAULT_BOT_RUNNER_POOL, get_bot_runner_pool_launch_counts
+from bots.bot_launchers.bot_runner_pool_manager import BotRunnerPoolSizer
 from bots.bot_launchers.kubernetes_bot_launcher import KubernetesBotLauncher
 from bots.bot_pod_creator import BotRunnerPodAssigner
 from bots.bot_pod_creator.bot_pod_creator import POD_LABELS_VOLUME_MOUNT_PATH
@@ -254,7 +254,7 @@ class BotRunnerPoolEndToEndTest(TestCase):
             self.addCleanup(signal.signal, signum, signal.getsignal(signum))
 
     def _maintain_pool(self, desired_count):
-        CreateBotRunnerPodsCommand()._maintain_bot_runner_pool(desired_count)
+        CreateBotRunnerPodsCommand()._maintain_bot_runner_pool(DEFAULT_BOT_RUNNER_POOL, desired_count)
 
     def _add_runner_pod(self, name, phase="Running", version=APP_VERSION, assigned_bot_id="none"):
         self.fake_v1.create_namespaced_pod(
@@ -787,61 +787,61 @@ class BotRunnerPoolEndToEndTest(TestCase):
         self.assertEqual(self._pods_assigned_to(self.bot.object_id), ["bot-runner-a"])
 
     def _pool_sizer(self, min_size=1, max_size=10, peak_launch_multiplier=2, peak_launch_lookback_cycles=3, hold_max_size=False):
-        command = CreateBotRunnerPodsCommand()
-        command.min_size = min_size
-        command.max_size = max_size
-        command.peak_launch_multiplier = peak_launch_multiplier
-        command._launches_per_cycle = deque(maxlen=peak_launch_lookback_cycles)
-        command._prev_launch_counts = None
-        command._hold_max_size_until = float("inf") if hold_max_size else 0
-        return command
+        return BotRunnerPoolSizer(
+            DEFAULT_BOT_RUNNER_POOL,
+            min_size=min_size,
+            max_size=max_size,
+            peak_launch_multiplier=peak_launch_multiplier,
+            peak_launch_lookback_cycles=peak_launch_lookback_cycles,
+            hold_max_size_seconds=float("inf") if hold_max_size else 0,
+        )
 
     def _launch_bots(self, count):
         for _ in range(count):
             launch_bot(Bot.objects.create(project=self.project, meeting_url="https://meet.google.com/abc-defg-hij"))
 
     def test_pool_size_grows_with_recent_launches_and_shrinks_after_lookback(self):
-        command = self._pool_sizer(peak_launch_lookback_cycles=3)
+        sizer = self._pool_sizer(peak_launch_lookback_cycles=3)
 
-        self.assertEqual(command._desired_pool_size(), 1)
+        self.assertEqual(sizer.desired_pool_size(), 1)
 
         # Only one launch gets a runner. The other two fall back to dedicated pods, but still count as demand.
         self._add_runner_pod("bot-runner-a")
         self._launch_bots(3)
         self.assertEqual(get_bot_runner_pool_launch_counts(), {"assigned": 1, "not_assigned": 2})
-        self.assertEqual(command._desired_pool_size(), 3 * 2)
+        self.assertEqual(sizer.desired_pool_size(), 3 * 2)
 
         # The busy cycle holds the size until it is older than the lookback
-        self.assertEqual(command._desired_pool_size(), 6)
-        self.assertEqual(command._desired_pool_size(), 6)
-        self.assertEqual(command._desired_pool_size(), 1)
+        self.assertEqual(sizer.desired_pool_size(), 6)
+        self.assertEqual(sizer.desired_pool_size(), 6)
+        self.assertEqual(sizer.desired_pool_size(), 1)
 
     def test_pool_size_is_clamped_to_max(self):
-        command = self._pool_sizer(max_size=4)
-        command._desired_pool_size()
+        sizer = self._pool_sizer(max_size=4)
+        sizer.desired_pool_size()
 
         self._launch_bots(5)
 
-        self.assertEqual(command._desired_pool_size(), 4)
+        self.assertEqual(sizer.desired_pool_size(), 4)
 
     def test_pool_size_ignores_launches_from_before_the_manager_started(self):
         self._launch_bots(3)
-        command = self._pool_sizer()
+        sizer = self._pool_sizer()
 
-        self.assertEqual(command._desired_pool_size(), 1)
+        self.assertEqual(sizer.desired_pool_size(), 1)
 
         self._launch_bots(1)
-        self.assertEqual(command._desired_pool_size(), 2)
+        self.assertEqual(sizer.desired_pool_size(), 2)
 
     def test_pool_size_counts_launches_after_launch_counts_are_lost(self):
-        command = self._pool_sizer()
+        sizer = self._pool_sizer()
         self._launch_bots(3)
-        command._desired_pool_size()
+        sizer.desired_pool_size()
 
         self.redis_client.delete(BOT_RUNNER_POOL_LAUNCH_COUNTS_REDIS_KEY)
         self._launch_bots(2)
 
-        self.assertEqual(command._desired_pool_size(), 4)
+        self.assertEqual(sizer.desired_pool_size(), 4)
 
     def test_bot_is_still_launched_when_launch_cannot_be_recorded(self):
         self._add_runner_pod("bot-runner-a")
@@ -852,27 +852,27 @@ class BotRunnerPoolEndToEndTest(TestCase):
         self.assertEqual(self._pods_assigned_to(self.bot.object_id), ["bot-runner-a"])
 
     def test_pool_size_holds_max_size_after_startup(self):
-        command = self._pool_sizer(max_size=5, hold_max_size=True)
+        sizer = self._pool_sizer(max_size=5, hold_max_size=True)
 
-        self.assertEqual(command._desired_pool_size(), 5)
+        self.assertEqual(sizer.desired_pool_size(), 5)
 
-        command._hold_max_size_until = 0
-        self.assertEqual(command._desired_pool_size(), 1)
+        sizer._hold_max_size_until = 0
+        self.assertEqual(sizer.desired_pool_size(), 1)
 
     def test_pool_size_is_max_when_launch_counts_cannot_be_read(self):
-        command = self._pool_sizer(max_size=10)
-        command._desired_pool_size()
+        sizer = self._pool_sizer(max_size=10)
+        sizer.desired_pool_size()
         self._launch_bots(2)
-        self.assertEqual(command._desired_pool_size(), 4)
+        self.assertEqual(sizer.desired_pool_size(), 4)
 
         with patch("bots.bot_launchers.bot_runner_pool_manager.get_bot_runner_pool_launch_counts", side_effect=redis.ConnectionError("redis is down")):
-            self.assertEqual(command._desired_pool_size(), 10)
+            self.assertEqual(sizer.desired_pool_size(), 10)
 
         # Once the counts can be read again, the pool goes back to being sized from the launches in the lookback
-        self.assertEqual(command._desired_pool_size(), 4)
+        self.assertEqual(sizer.desired_pool_size(), 4)
 
     def test_pool_size_is_max_when_launch_counts_have_never_been_read(self):
-        command = self._pool_sizer(max_size=10)
+        sizer = self._pool_sizer(max_size=10)
 
         with patch("bots.bot_launchers.bot_runner_pool_manager.get_bot_runner_pool_launch_counts", side_effect=redis.ConnectionError("redis is down")):
-            self.assertEqual(command._desired_pool_size(), 10)
+            self.assertEqual(sizer.desired_pool_size(), 10)

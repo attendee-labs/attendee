@@ -1,12 +1,11 @@
 import json
 import logging
-import os
 
 from botocore.exceptions import ClientError, NoCredentialsError, ParamValidationError
 
 from .bot_launcher import BotLauncher, BotTerminationError, LaunchResult
-from .bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner, should_launch_with_bot_runner_ecs_task
-from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_task_definition, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag
+from .bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner, bot_runner_ecs_task_pool, should_launch_with_bot_runner_ecs_task
+from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_task_definition, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag, webpage_streamer_task_definition
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +32,8 @@ class EcsBotLauncher(BotLauncher):
     In the task definitions, the bot container must be essential, so the task (and its sidecar) stops when the bot exits.
 
     The bot runner pool also needs ecs:DescribeTaskDefinition and ecs:TagResource, and the create_bot_runner_ecs_tasks
-    command running to keep the pool filled.
+    command running to keep the pools filled. Bots with a webpage streamer have their own pool of runner tasks, started
+    from ECS_WEBPAGE_STREAMER_TASK_DEFINITION.
     """
 
     method = "ecs"
@@ -48,7 +48,7 @@ class EcsBotLauncher(BotLauncher):
 
     def _launch_with_runner_pool(self, bot) -> LaunchResult:
         """Assign the bot to an idle bot runner task from the pool, falling back to a dedicated task if none is available."""
-        assign_result = BotRunnerEcsTaskAssigner(self._client()).assign_bot(bot.object_id)
+        assign_result = BotRunnerEcsTaskAssigner(self._client()).assign_bot(bot.object_id, pool=bot_runner_ecs_task_pool(bot))
 
         if assign_result.get("assigned"):
             logger.info(f"Bot {bot.object_id} ({bot.id}) assigned to bot runner task {assign_result['task_arn']}")
@@ -135,7 +135,7 @@ class EcsBotLauncher(BotLauncher):
 
     def _task_definition(self, bot):
         if bot.should_launch_webpage_streamer():
-            return os.getenv("ECS_WEBPAGE_STREAMER_TASK_DEFINITION") or None
+            return webpage_streamer_task_definition()
         return bot_task_definition()
 
     def _started_by(self, bot):

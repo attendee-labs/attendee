@@ -2,9 +2,17 @@ import logging
 
 from botocore.exceptions import ClientError
 
-from bots.bot_launchers.bot_runner_ecs_task_assigner import get_redis_client, idle_runners_key, remove_idle_runner, resolve_task_definition
+from bots.bot_launchers.bot_runner_ecs_task_assigner import (
+    BOT_RUNNER_ECS_TASK_POOLS,
+    bot_runner_command,
+    bot_runner_pool_task_definition,
+    get_redis_client,
+    idle_runners_key,
+    remove_idle_runner,
+    resolve_task_definition,
+)
 from bots.bot_launchers.bot_runner_pool_manager import BotRunnerPoolManager
-from bots.bot_launchers.ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_task_definition, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag
+from bots.bot_launchers.ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag
 
 logger = logging.getLogger(__name__)
 
@@ -21,12 +29,16 @@ def _task_definition_family_and_revision(task_definition_arn: str) -> tuple[str,
 class Command(BotRunnerPoolManager):
     """The ECS version of create_bot_runner_pods. See bots.bot_launchers.bot_runner_ecs_task_assigner."""
 
-    help = "Maintains a pool of idle ECS bot runner tasks"
+    help = "Maintains pools of idle ECS bot runner tasks"
+
+    bot_runner_pools = BOT_RUNNER_ECS_TASK_POOLS
 
     def _connect(self):
         self.client = ecs_client()
         self.cluster = ecs_cluster()
         self.redis_client = get_redis_client()
+        # The task definition family of each pool, as of its last cycle. Runners are matched to pools by family.
+        self._pool_families = {}
         logger.info("Initialized ECS client for cluster %s", self.cluster)
 
     def _get_unassigned_bot_runner_tasks(self, family: str) -> list[dict]:
@@ -52,14 +64,25 @@ class Command(BotRunnerPoolManager):
             logger.error("Failed to stop bot runner task %s: %s", task_arn, e)
         return True
 
-    def _maintain_bot_runner_pool(self, desired_count: int):
+    def _maintain_bot_runner_pool(self, pool: str, desired_count: int):
         """
-        Ensure there are exactly `desired_count` unassigned bot runner tasks on the current task definition revision.
-        Starts tasks if there are too few, and stops idle ones if there are too many.
-        Also stops idle runner tasks on previous revisions.
+        Ensure there are exactly `desired_count` unassigned bot runner tasks in the pool, on the current revision of its
+        task definition. Starts tasks if there are too few, and stops idle ones if there are too many.
+        Also stops the pool's idle runner tasks on previous revisions.
         """
-        current = resolve_task_definition(self.client, bot_task_definition())
+        task_definition = bot_runner_pool_task_definition(pool)
+        if task_definition is None:
+            if desired_count > 0:
+                logger.error("Bot runner pool %s should have %s runners, but no task definition is configured for it", pool, desired_count)
+            return
+        current = resolve_task_definition(self.client, task_definition)
         family, current_revision = current["family"], str(current["revision"])
+
+        pools_with_same_family = [other_pool for other_pool, other_family in self._pool_families.items() if other_pool != pool and other_family == family]
+        if pools_with_same_family:
+            logger.error("Bot runner pools %s and %s both use task definition family %s, so not maintaining %s: they need different families", pool, pools_with_same_family[0], family, pool)
+            return
+        self._pool_families[pool] = family
 
         unassigned_tasks = self._get_unassigned_bot_runner_tasks(family)
         current_tasks = []
@@ -75,7 +98,7 @@ class Command(BotRunnerPoolManager):
             self._stop_idle_runner_task(task, family, revision)
 
         current_count = len(current_tasks)
-        logger.info("Bot runner pool status: %s unassigned tasks (current revision %s:%s), desired: %s", current_count, family, current_revision, desired_count)
+        logger.info("Bot runner pool %s status: %s unassigned tasks (current revision %s:%s), desired: %s", pool, current_count, family, current_revision, desired_count)
 
         if current_count > desired_count:
             surplus = current_count - desired_count
@@ -104,7 +127,7 @@ class Command(BotRunnerPoolManager):
                     self.client,
                     self.cluster,
                     task_definition=current["arn"],
-                    command=["python", "manage.py", "wait_for_bot_runner_ecs_task_assignment"],
+                    command=bot_runner_command(pool),
                     started_by=BOT_RUNNER_STARTED_BY,
                     count=count,
                 )

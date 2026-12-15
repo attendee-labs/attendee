@@ -12,7 +12,11 @@ ECS has neither, so both go through Redis:
   only that runner reads.
 - A runner that finds itself removed from the set and isn't sent a bot exits, so that it can't be claimed and then left idle.
 
-The pool is kept at the right size by the create_bot_runner_ecs_tasks command.
+There are two pools. Bots without a webpage streamer use runners started from ECS_TASK_DEFINITION, and bots with one
+(voice agents) use runners started from ECS_WEBPAGE_STREAMER_TASK_DEFINITION, so that no bot pays for a sidecar it
+doesn't use. The two task definitions must be different families.
+
+The pools are kept at the right size by the create_bot_runner_ecs_tasks command.
 """
 
 import logging
@@ -21,8 +25,8 @@ import os
 import redis
 from django.conf import settings
 
-from .bot_runner_pool_launch_counts import record_bot_runner_pool_launch
-from .ecs_utils import BOT_ID_TAG_KEY, bot_task_definition, describe_tasks, ecs_cluster
+from .bot_runner_pool_launch_counts import DEFAULT_BOT_RUNNER_POOL, record_bot_runner_pool_launch
+from .ecs_utils import BOT_ID_TAG_KEY, bot_task_definition, describe_tasks, ecs_cluster, webpage_streamer_task_definition
 
 logger = logging.getLogger(__name__)
 
@@ -66,15 +70,35 @@ return redis.call('ZADD', KEYS[1], 'NX', tonumber(redis.call('TIME')[1]), ARGV[1
 """
 
 
+# The pool for bots with a webpage streamer. Its runner tasks have the streamer as a sidecar.
+WEBPAGE_STREAMER_BOT_RUNNER_POOL = "webpage_streamer"
+BOT_RUNNER_ECS_TASK_POOLS = (DEFAULT_BOT_RUNNER_POOL, WEBPAGE_STREAMER_BOT_RUNNER_POOL)
+
+
 def should_launch_with_bot_runner_ecs_task(bot) -> bool:
     if os.getenv("USE_BOT_RUNNER_POOL", "false") != "true":
         return False
     if bot.join_at is not None:
         return False
-    # Runner tasks use ECS_TASK_DEFINITION, which has no webpage streamer sidecar
-    if bot.should_launch_webpage_streamer():
-        return False
     return True
+
+
+def bot_runner_ecs_task_pool(bot) -> str:
+    return WEBPAGE_STREAMER_BOT_RUNNER_POOL if bot.should_launch_webpage_streamer() else DEFAULT_BOT_RUNNER_POOL
+
+
+def bot_runner_pool_task_definition(pool: str) -> str | None:
+    """The task definition the pool's runner tasks are started from, or None if it isn't configured."""
+    if pool == WEBPAGE_STREAMER_BOT_RUNNER_POOL:
+        return webpage_streamer_task_definition()
+    return bot_task_definition()
+
+
+def bot_runner_command(pool: str) -> list[str]:
+    command = ["python", "manage.py", "wait_for_bot_runner_ecs_task_assignment"]
+    if pool == WEBPAGE_STREAMER_BOT_RUNNER_POOL:
+        command.append("--keep-webpage-streamer-alive")
+    return command
 
 
 def get_redis_client(socket_timeout=2):
@@ -121,9 +145,9 @@ class BotRunnerEcsTaskAssigner:
         self.cluster = ecs_cluster()
         self.redis_client = get_redis_client()
 
-    def assign_bot(self, bot_object_id: str) -> dict:
+    def assign_bot(self, bot_object_id: str, pool: str = DEFAULT_BOT_RUNNER_POOL) -> dict:
         """
-        Assign a bot to an idle bot runner task.
+        Assign a bot to an idle bot runner task from the pool.
 
         Returns a dict with:
             - assigned: True if a runner task was sent the bot
@@ -132,19 +156,22 @@ class BotRunnerEcsTaskAssigner:
             - outcome_unknown: True if a runner may have been sent the bot. The bot must not be launched
               anywhere else, or it could end up running twice.
         """
-        result = self._attempt_to_assign_bot(bot_object_id)
+        result = self._attempt_to_assign_bot(bot_object_id, pool)
 
         if result["assigned"]:
-            record_bot_runner_pool_launch("assigned")
+            record_bot_runner_pool_launch("assigned", pool)
         elif result.get("outcome_unknown"):
-            record_bot_runner_pool_launch("outcome_unknown")
+            record_bot_runner_pool_launch("outcome_unknown", pool)
         else:
-            record_bot_runner_pool_launch("not_assigned")
+            record_bot_runner_pool_launch("not_assigned", pool)
         return result
 
-    def _attempt_to_assign_bot(self, bot_object_id: str) -> dict:
+    def _attempt_to_assign_bot(self, bot_object_id: str, pool: str) -> dict:
         try:
-            task_definition = resolve_task_definition(self.client, bot_task_definition())
+            task_definition_name = bot_runner_pool_task_definition(pool)
+            if task_definition_name is None:
+                return {"assigned": False, "error": f"No task definition is configured for bot runner pool {pool}"}
+            task_definition = resolve_task_definition(self.client, task_definition_name)
         except Exception as e:
             # Nothing was claimed yet, so the bot can safely go to a dedicated task
             logger.error("Failed to look up the bot task definition to assign bot %s: %s", bot_object_id, e)
