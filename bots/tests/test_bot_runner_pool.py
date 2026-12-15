@@ -448,6 +448,27 @@ class BotRunnerPoolEndToEndTest(TestCase):
         self.assertNotIn("bot-runner-a", self.fake_v1.pod_names())
         self.assertEqual(self._pods_assigned_to(self.bot.object_id), ["bot-runner-b"])
 
+    def test_correct_failed_bot_launches_leaves_a_pod_that_replaced_the_finished_one(self):
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+        Bot.objects.filter(id=self.bot.id).update(created_at=timezone.now() - timedelta(minutes=3))
+        pod_name = self.bot.k8s_pod_name()
+        self.fake_v1.create_namespaced_pod(namespace=NAMESPACE, body={"metadata": {"name": pod_name}})
+        self.fake_v1.set_pod_phase(pod_name, "Failed")
+
+        # After recovery has seen the finished pod, another launch replaces it with a running one
+        def replace_pod(name):
+            del self.fake_v1.pods[(NAMESPACE, name)]
+            self.fake_v1.create_namespaced_pod(namespace=NAMESPACE, body={"metadata": {"name": name}})
+            self.fake_v1.set_pod_phase(name, "Running")
+
+        self.fake_v1.before_delete = replace_pod
+
+        with patch("bots.management.commands.run_correct_failed_bot_launches.launch_bot") as mock_launch_bot:
+            CorrectFailedBotLaunchesCommand()._correct_failed_bot_launches()
+
+        self.assertEqual(self.fake_v1.pods[(NAMESPACE, pod_name)]["status"]["phase"], "Running")
+        mock_launch_bot.assert_not_called()
+
     def test_correct_failed_bot_launches_skips_bot_that_is_running(self):
         BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
         Bot.objects.filter(id=self.bot.id).update(created_at=timezone.now() - timedelta(minutes=3))

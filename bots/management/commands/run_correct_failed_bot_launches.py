@@ -78,10 +78,11 @@ class Command(BaseCommand):
         return any(launcher.is_running(bot) for launcher in enabled_launchers())
 
     def relaunch_bot(self, bot):
-        # Clear away whatever is left of the failed launch (e.g. a pod that already exited) before launching again.
-        # If that fails, terminate raises and the bot is skipped until the next cycle, rather than launched into a conflict.
+        # Clear away what is left of the failed launch (e.g. a pod that already exited) before launching again. Only
+        # finished infrastructure is removed, so a copy of the bot that started since bot_is_running is left alone.
+        # If that fails, the bot is skipped until the next cycle, rather than launched into a conflict.
         for launcher in enabled_launchers():
-            launcher.terminate(bot)
+            launcher.clean_up_finished(bot)
         launch_bot(bot)
 
     def _correct_failed_bot_launches(self):

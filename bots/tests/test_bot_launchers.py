@@ -81,7 +81,7 @@ class GetLauncherTest(BotLauncherTestCase):
 @patch("kubernetes.client.CoreV1Api")
 class KubernetesBotLauncherTest(BotLauncherTestCase):
     def _pod(self, name, phase="Running", deletion_timestamp=None):
-        return SimpleNamespace(metadata=SimpleNamespace(name=name, deletion_timestamp=deletion_timestamp), status=SimpleNamespace(phase=phase))
+        return SimpleNamespace(metadata=SimpleNamespace(name=name, deletion_timestamp=deletion_timestamp, uid=f"uid-{name}", resource_version="7"), status=SimpleNamespace(phase=phase))
 
     def _mock_api(self, MockCoreV1Api, dedicated_pod=None, labelled_pods=()):
         MockCoreV1Api.reset_mock(return_value=True, side_effect=True)
@@ -127,6 +127,23 @@ class KubernetesBotLauncherTest(BotLauncherTestCase):
             KubernetesBotLauncher().terminate(self.bot)
 
         self.assertEqual(v1.delete_namespaced_pod.call_count, 2)
+
+    def test_clean_up_finished_only_deletes_finished_pods_that_are_unchanged(self, MockCoreV1Api, _):
+        labelled_pods = [self._pod("bot-runner-running"), self._pod("bot-runner-failed", "Failed"), self._pod("bot-runner-deleting", "Succeeded", deletion_timestamp="2026-01-01T00:00:00Z")]
+        v1 = self._mock_api(MockCoreV1Api, dedicated_pod=self._pod(self.bot.k8s_pod_name(), "Succeeded"), labelled_pods=labelled_pods)
+
+        KubernetesBotLauncher().clean_up_finished(self.bot)
+
+        self.assertEqual([c.kwargs["name"] for c in v1.delete_namespaced_pod.call_args_list], [self.bot.k8s_pod_name(), "bot-runner-failed"])
+        options = v1.delete_namespaced_pod.call_args_list[1].kwargs["body"]
+        self.assertEqual((options.grace_period_seconds, options.preconditions.uid, options.preconditions.resource_version), (0, "uid-bot-runner-failed", "7"))
+
+    def test_clean_up_finished_raises_if_a_pod_changed_since_it_was_looked_up(self, MockCoreV1Api, _):
+        v1 = self._mock_api(MockCoreV1Api, dedicated_pod=self._pod(self.bot.k8s_pod_name(), "Failed"))
+        v1.delete_namespaced_pod.side_effect = client.ApiException(status=409)
+
+        with self.assertRaises(BotTerminationError):
+            KubernetesBotLauncher().clean_up_finished(self.bot)
 
     def test_is_running(self, MockCoreV1Api, _):
         launcher = KubernetesBotLauncher()
@@ -276,7 +293,7 @@ class CorrectFailedBotLaunchesTest(BotLauncherTestCase):
 
     @override_settings(LAUNCH_BOT_METHOD="kubernetes")
     @patch("bots.management.commands.run_correct_failed_bot_launches.launch_bot")
-    def test_relaunches_only_after_terminating_what_is_left(self, mock_launch_bot):
+    def test_relaunches_only_after_cleaning_up_what_is_left(self, mock_launch_bot):
         BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
         Bot.objects.filter(id=self.bot.id).update(created_at=timezone.now() - timezone.timedelta(minutes=2))
         launcher = MagicMock(method="kubernetes")
@@ -284,10 +301,13 @@ class CorrectFailedBotLaunchesTest(BotLauncherTestCase):
 
         with patch("bots.management.commands.run_correct_failed_bot_launches.enabled_launchers", return_value=[launcher]):
             # A transient failure leaves the bot for the next cycle, since launching now would conflict with what is left
-            launcher.terminate.side_effect = BotTerminationError("boom")
+            launcher.clean_up_finished.side_effect = BotTerminationError("boom")
             CorrectFailedBotLaunchesCommand()._correct_failed_bot_launches()
             mock_launch_bot.assert_not_called()
 
-            launcher.terminate.side_effect = None
+            launcher.clean_up_finished.side_effect = None
             CorrectFailedBotLaunchesCommand()._correct_failed_bot_launches()
             mock_launch_bot.assert_called_once()
+
+        # Recovery never stops anything that is running
+        launcher.terminate.assert_not_called()
