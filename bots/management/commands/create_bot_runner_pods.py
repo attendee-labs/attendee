@@ -12,8 +12,8 @@ from django.core.management.base import BaseCommand
 from django.db import connection
 from kubernetes import client, config
 
+from bots.bot_launchers.bot_runner_pool_launch_counts import get_bot_runner_pool_launch_counts
 from bots.bot_pod_creator.bot_pod_creator import BotPodCreator
-from bots.bot_pod_creator.bot_runner_pod_assigner import get_bot_runner_pool_launch_counts
 
 logger = logging.getLogger(__name__)
 

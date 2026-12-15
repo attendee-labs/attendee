@@ -11,8 +11,8 @@ from django.conf import settings
 from django.test import TestCase, override_settings
 
 from bots.bot_launchers.bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner, assignment_key, idle_runners_key, register_idle_runner
+from bots.bot_launchers.bot_runner_pool_launch_counts import BOT_RUNNER_POOL_LAUNCH_COUNTS_REDIS_KEY, get_bot_runner_pool_launch_counts
 from bots.bot_launchers.ecs_bot_launcher import EcsBotLauncher
-from bots.bot_pod_creator.bot_runner_pod_assigner import BOT_RUNNER_POOL_LAUNCH_COUNTS_REDIS_KEY, get_bot_runner_pool_launch_counts
 from bots.launch_bot_utils import launch_bot
 from bots.management.commands.create_bot_runner_ecs_tasks import Command as CreateBotRunnerEcsTasksCommand
 from bots.management.commands.wait_for_bot_runner_ecs_task_assignment import Command as WaitForBotRunnerEcsTaskAssignmentCommand

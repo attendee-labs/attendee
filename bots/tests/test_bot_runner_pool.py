@@ -17,10 +17,10 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from kubernetes import client
 
+from bots.bot_launchers.bot_runner_pool_launch_counts import BOT_RUNNER_POOL_LAUNCH_COUNTS_REDIS_KEY, get_bot_runner_pool_launch_counts
 from bots.bot_launchers.kubernetes_bot_launcher import KubernetesBotLauncher
 from bots.bot_pod_creator import BotRunnerPodAssigner
 from bots.bot_pod_creator.bot_pod_creator import POD_LABELS_VOLUME_MOUNT_PATH
-from bots.bot_pod_creator.bot_runner_pod_assigner import BOT_RUNNER_POOL_LAUNCH_COUNTS_REDIS_KEY, get_bot_runner_pool_launch_counts
 from bots.launch_bot_utils import launch_bot
 from bots.management.commands.create_bot_runner_pods import Command as CreateBotRunnerPodsCommand
 from bots.management.commands.run_correct_failed_bot_launches import Command as CorrectFailedBotLaunchesCommand
@@ -846,7 +846,7 @@ class BotRunnerPoolEndToEndTest(TestCase):
     def test_bot_is_still_launched_when_launch_cannot_be_recorded(self):
         self._add_runner_pod("bot-runner-a")
 
-        with patch("bots.bot_pod_creator.bot_runner_pod_assigner._get_redis_client", side_effect=redis.ConnectionError("redis is down")):
+        with patch("bots.bot_launchers.bot_runner_pool_launch_counts._get_redis_client", side_effect=redis.ConnectionError("redis is down")):
             launch_bot(self.bot)
 
         self.assertEqual(self._pods_assigned_to(self.bot.object_id), ["bot-runner-a"])
