@@ -36,8 +36,8 @@ class EcsBotLauncher(BotLauncher):
     In the task definitions, the bot container must be essential, so the task (and its sidecar) stops when the bot exits.
 
     The bot runner pool also needs ecs:DescribeTaskDefinition and ecs:TagResource, and the create_bot_runner_ecs_tasks
-    command running to keep the pools filled. Each bot selector has its own pool, of runner tasks started from its task
-    definition. Bots that no selector matches use the default pool, unless they need a webpage streamer.
+    command running to keep the pools filled. Besides the default pool, a bot selector's bots can have a pool declared
+    in BOT_RUNNER_POOL_NAMES, of runner tasks started from the selector's task definition. See bot_runner_ecs_task_assigner.
     """
 
     method = "ecs"

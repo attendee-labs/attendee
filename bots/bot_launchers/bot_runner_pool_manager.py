@@ -91,11 +91,12 @@ class BotRunnerPoolManager(BaseCommand, ABC):
     Base for the commands that keep pools of idle bot runners: create_bot_runner_pods (Kubernetes) and
     create_bot_runner_ecs_tasks (ECS). This sizes each pool from recent bot launches and runs the polling loop.
     Subclasses connect to their backend in _connect, and start or stop runners in _maintain_bot_runner_pool.
-    Kubernetes has just the default pool. ECS has one for each bot class: see bots.bot_launchers.bot_selectors.
+    Kubernetes has just the default pool. ECS can have more, declared in BOT_RUNNER_POOL_NAMES: see
+    bots.bot_launchers.bot_runner_ecs_task_assigner.
 
     The default pool is sized by BOT_RUNNER_POOL_MIN_SIZE and BOT_RUNNER_POOL_MAX_SIZE (or the matching options).
-    Any other pool, e.g. "audio_only", by BOT_RUNNER_POOL_AUDIO_ONLY_MIN_SIZE and BOT_RUNNER_POOL_AUDIO_ONLY_MAX_SIZE,
-    which default to 0, so that the pool is off unless it is configured. The peak launch multiplier and lookback apply
+    Any other pool, e.g. "audio", by BOT_RUNNER_POOL_AUDIO_MIN_SIZE and BOT_RUNNER_POOL_AUDIO_MAX_SIZE, which default
+    to 0, so that the pool is off until it is sized. The peak launch multiplier and lookback apply
     to every pool.
     """
 

@@ -27,7 +27,8 @@ def _task_definition_family_and_revision(task_definition_arn: str) -> tuple[str,
 
 
 class Command(BotRunnerPoolManager):
-    """The ECS version of create_bot_runner_pods, with a pool for each bot class. See bots.bot_launchers.bot_runner_ecs_task_assigner."""
+    """The ECS version of create_bot_runner_pods, which also keeps the pools declared in BOT_RUNNER_POOL_NAMES.
+    See bots.bot_launchers.bot_runner_ecs_task_assigner."""
 
     help = "Maintains pools of idle ECS bot runner tasks"
 
@@ -65,7 +66,7 @@ class Command(BotRunnerPoolManager):
         return True
 
     def _clean_up_removed_bot_runner_pools(self, pools: list[str]):
-        """Stop the idle runners of pools that are gone, because their bot selector was removed from BOT_SELECTOR_NAMES."""
+        """Stop the idle runners of pools that are gone, because they were removed from BOT_RUNNER_POOL_NAMES."""
         for task in self._get_unassigned_bot_runner_tasks():
             if task_tag(task, BOT_RUNNER_POOL_TAG_KEY) in pools:
                 continue
