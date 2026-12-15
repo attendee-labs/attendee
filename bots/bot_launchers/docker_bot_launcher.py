@@ -2,7 +2,7 @@ import logging
 
 import docker
 
-from .bot_launcher import BotLauncher, LaunchResult
+from .bot_launcher import BotLauncher, BotTerminationError, LaunchResult
 
 logger = logging.getLogger(__name__)
 
@@ -31,15 +31,9 @@ class DockerBotLauncher(BotLauncher):
         return container is not None and container.status in ("created", "running", "restarting", "paused")
 
     def terminate(self, bot, *, graceful: bool = False) -> None:
-        try:
-            client = docker.from_env()
-        except Exception as e:
-            logger.warning(f"Cannot connect to Docker to terminate bot {bot.id}: {e}")
-            return
-
         container_name = bot.ephemeral_container_name()
         try:
-            container = self._find_container(client, bot)
+            container = self._find_container(docker.from_env(), bot)
             if container is None:
                 return
             if graceful:
@@ -50,7 +44,7 @@ class DockerBotLauncher(BotLauncher):
             # Container already gone (e.g. auto-removed after stopping), which is fine
             pass
         except Exception as e:
-            logger.warning(f"Error removing container {container_name}: {e}")
+            raise BotTerminationError(f"Failed to remove container {container_name} for bot {bot.object_id}: {e}") from e
 
     def _find_container(self, client, bot):
         try:
