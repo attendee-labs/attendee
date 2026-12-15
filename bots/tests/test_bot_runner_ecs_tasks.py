@@ -38,7 +38,7 @@ ECS_ENV = {
 # Voice agents and audio-only bots each get their own task definition and pool
 SELECTOR_ENV = {
     "BOT_SELECTOR_NAMES": "voice_agent,audio_only",
-    "BOT_SELECTOR_VOICE_AGENT": '{"reserve_resources": true}',
+    "BOT_SELECTOR_VOICE_AGENT": '{"has_webpage_streamer": true}',
     "ECS_TASK_DEFINITION_VOICE_AGENT": f"{STREAMER_FAMILY}:3",
     "BOT_SELECTOR_AUDIO_ONLY": '{"recording_type": ["audio_only", "no_recording"]}',
     "ECS_TASK_DEFINITION_AUDIO_ONLY": f"{SMALL_FAMILY}:2",

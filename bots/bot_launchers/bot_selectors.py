@@ -5,7 +5,7 @@ bot runner pool. Only the ECS launcher uses them so far.
 Selectors are declared with environment variables:
 
     BOT_SELECTOR_NAMES=meet_voice_agent,audio_only
-    BOT_SELECTOR_MEET_VOICE_AGENT={"meeting_platform": "google_meet", "reserve_resources": true}
+    BOT_SELECTOR_MEET_VOICE_AGENT={"meeting_platform": "google_meet", "has_webpage_streamer": true}
     BOT_SELECTOR_AUDIO_ONLY={"recording_type": ["audio_only", "no_recording"]}
 
 A selector maps traits of the bot to the value it must have, or a list of values it may have. A bot matches if every
@@ -46,7 +46,8 @@ BOT_TRAITS = {
     "recording_format": _Trait(lambda bot: bot.recording_format(), ("mp4", "webm", "mp3", "none")),
     # RecordingTypes, by name
     "recording_type": _Trait(lambda bot: bot.recording_type().name.lower(), ("audio_and_video", "audio_only", "no_recording")),
-    "reserve_resources": _Trait(lambda bot: bot.should_launch_webpage_streamer(), (True, False)),
+    # Whether the bot runs a webpage streamer, which voice_agent_settings.reserve_resources asks for
+    "has_webpage_streamer": _Trait(lambda bot: bot.should_launch_webpage_streamer(), (True, False)),
 }
 
 
@@ -94,7 +95,7 @@ def bot_selectors() -> list[BotSelector]:
             raise ImproperlyConfigured(f"Invalid bot selector name {name!r} in BOT_SELECTOR_NAMES: use lowercase letters, digits and underscores, and not {DEFAULT_BOT_CLASS!r} or {WEBPAGE_STREAMER_BOT_CLASS!r}")
     if len(set(names)) != len(names):
         raise ImproperlyConfigured("BOT_SELECTOR_NAMES lists a selector more than once")
-    return [_parse_bot_selector(name) for name in names] + [BotSelector(WEBPAGE_STREAMER_BOT_CLASS, {"reserve_resources": (True,)})]
+    return [_parse_bot_selector(name) for name in names] + [BotSelector(WEBPAGE_STREAMER_BOT_CLASS, {"has_webpage_streamer": (True,)})]
 
 
 def bot_class(bot) -> str:

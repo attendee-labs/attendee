@@ -35,7 +35,7 @@ class BotSelectorsTest(TestCase):
             self.assertEqual(bot_class(self._bot()), DEFAULT_BOT_CLASS)
 
     def test_declared_selectors_come_before_the_built_in_one(self):
-        with self._selectors(zoom_voice_agent='{"reserve_resources": true, "meeting_platform": "zoom"}'):
+        with self._selectors(zoom_voice_agent='{"has_webpage_streamer": true, "meeting_platform": "zoom"}'):
             voice_agent_settings = {"url": "https://example.com/agent", "reserve_resources": True}
             self.assertEqual(bot_class(self._bot("https://zoom.us/j/123456789", voice_agent_settings=voice_agent_settings)), "zoom_voice_agent")
             self.assertEqual(bot_class(self._bot(voice_agent_settings=voice_agent_settings)), "webpage_streamer")
@@ -49,7 +49,7 @@ class BotSelectorsTest(TestCase):
             "empty": {"BOT_SELECTOR_NAMES": "audio_only", "BOT_SELECTOR_AUDIO_ONLY": "{}"},
             "unknown trait": {"BOT_SELECTOR_NAMES": "audio_only", "BOT_SELECTOR_AUDIO_ONLY": '{"recording_settings.format": "mp3"}'},
             "invalid value": {"BOT_SELECTOR_NAMES": "audio_only", "BOT_SELECTOR_AUDIO_ONLY": '{"recording_format": "wav"}'},
-            "wrong type": {"BOT_SELECTOR_NAMES": "voice_agent", "BOT_SELECTOR_VOICE_AGENT": '{"reserve_resources": 1}'},
+            "wrong type": {"BOT_SELECTOR_NAMES": "voice_agent", "BOT_SELECTOR_VOICE_AGENT": '{"has_webpage_streamer": 1}'},
             "no values": {"BOT_SELECTOR_NAMES": "audio_only", "BOT_SELECTOR_AUDIO_ONLY": '{"recording_format": []}'},
             "invalid name": {"BOT_SELECTOR_NAMES": "Audio-Only", "BOT_SELECTOR_AUDIO-ONLY": '{"recording_format": "mp3"}'},
             "reserved name": {"BOT_SELECTOR_NAMES": "default", "BOT_SELECTOR_DEFAULT": '{"recording_format": "mp3"}'},
