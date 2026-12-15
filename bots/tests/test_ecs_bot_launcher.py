@@ -17,6 +17,8 @@ from bots.models import Bot, BotEventManager, BotEventSubTypes, BotEventTypes, B
 CLUSTER = "attendee-bots"
 TASK_ARN = "arn:aws:ecs:us-east-1:123456789012:task/attendee-bots/0123456789abcdef"
 OTHER_TASK_ARN = "arn:aws:ecs:us-east-1:123456789012:task/attendee-bots/fedcba9876543210"
+RUNNER_TASK_ARN = "arn:aws:ecs:us-east-1:123456789012:task/attendee-bots/1111111111111111"
+IDLE_RUNNER_TASK_ARN = "arn:aws:ecs:us-east-1:123456789012:task/attendee-bots/2222222222222222"
 
 ECS_ENV = {
     "ECS_CLUSTER": CLUSTER,
@@ -74,11 +76,17 @@ class EcsBotLauncherTest(TestCase):
             },
         )
 
-    def _expect_find_tasks(self, running_arns=(), stopped_arns=(), tasks=()):
+    def _expect_find_tasks(self, running_arns=(), stopped_arns=(), tasks=(), runner_tasks=()):
         for desired_status, arns in (("RUNNING", running_arns), ("STOPPED", stopped_arns)):
             self.stubber.add_response("list_tasks", {"taskArns": list(arns)}, {"cluster": CLUSTER, "startedBy": self.bot.object_id, "desiredStatus": desired_status})
         if tasks:
             self.stubber.add_response("describe_tasks", {"tasks": list(tasks)}, {"cluster": CLUSTER, "tasks": [task["taskArn"] for task in tasks]})
+        # Then bot runner tasks, to find any that were assigned to this bot
+        for desired_status in ("RUNNING", "STOPPED"):
+            arns = [task["taskArn"] for task in runner_tasks if task["desiredStatus"] == desired_status]
+            self.stubber.add_response("list_tasks", {"taskArns": arns}, {"cluster": CLUSTER, "startedBy": "attendee-bot-runner", "desiredStatus": desired_status})
+        if runner_tasks:
+            self.stubber.add_response("describe_tasks", {"tasks": list(runner_tasks)}, {"cluster": CLUSTER, "tasks": [task["taskArn"] for task in runner_tasks], "include": ["TAGS"]})
 
     def test_launch_runs_fargate_task_started_by_bot(self):
         self._expect_run_task()
@@ -170,6 +178,25 @@ class EcsBotLauncherTest(TestCase):
         self.stubber.add_response("stop_task", {"task": {"taskArn": TASK_ARN}}, {"cluster": CLUSTER, "task": TASK_ARN, "reason": ANY})
 
         self.launcher.terminate(self.bot, graceful=True)
+
+        self.stubber.assert_no_pending_responses()
+
+    def test_finds_the_bot_runner_task_assigned_to_the_bot(self):
+        runner_tasks = [
+            {"taskArn": RUNNER_TASK_ARN, "lastStatus": "RUNNING", "desiredStatus": "RUNNING", "tags": [{"key": "attendee-bot-id", "value": self.bot.object_id}]},
+            # Idle, and assigned to another bot
+            {"taskArn": IDLE_RUNNER_TASK_ARN, "lastStatus": "RUNNING", "desiredStatus": "RUNNING", "tags": []},
+            {"taskArn": OTHER_TASK_ARN, "lastStatus": "RUNNING", "desiredStatus": "RUNNING", "tags": [{"key": "attendee-bot-id", "value": "bot_someoneelse"}]},
+        ]
+        self._expect_find_tasks(runner_tasks=runner_tasks)
+        self.assertTrue(self.launcher.is_running(self.bot))
+
+        self._expect_find_tasks(runner_tasks=runner_tasks)
+        self.stubber.add_response("stop_task", {"task": {"taskArn": RUNNER_TASK_ARN}}, {"cluster": CLUSTER, "task": RUNNER_TASK_ARN, "reason": ANY})
+        self.launcher.terminate(self.bot)
+
+        self._expect_find_tasks(runner_tasks=runner_tasks)
+        self.assertEqual([task["task_arn"] for task in self.launcher.diagnostics(self.bot)["tasks"]], [RUNNER_TASK_ARN])
 
         self.stubber.assert_no_pending_responses()
 

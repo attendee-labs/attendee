@@ -26,7 +26,7 @@ def _get_redis_client():
     return _redis_client
 
 
-def _record_bot_runner_pool_launch(outcome: str):
+def record_bot_runner_pool_launch(outcome: str):
     # This is only used for sizing the pool, so a Redis problem must never fail the launch
     try:
         _get_redis_client().hincrby(BOT_RUNNER_POOL_LAUNCH_COUNTS_REDIS_KEY, outcome, 1)
@@ -169,11 +169,11 @@ class BotRunnerPodAssigner:
         # Every launch is recorded, not just the ones that got a runner: a launch that found the pool
         # empty is the clearest sign that the pool is too small.
         if result["assigned"]:
-            _record_bot_runner_pool_launch("assigned")
+            record_bot_runner_pool_launch("assigned")
         elif result.get("outcome_unknown"):
-            _record_bot_runner_pool_launch("outcome_unknown")
+            record_bot_runner_pool_launch("outcome_unknown")
         else:
-            _record_bot_runner_pool_launch("not_assigned")
+            record_bot_runner_pool_launch("not_assigned")
 
         return result
 

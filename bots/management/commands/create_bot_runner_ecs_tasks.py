@@ -1,0 +1,119 @@
+import logging
+
+from botocore.exceptions import ClientError
+
+from bots.bot_launchers.bot_runner_ecs_task_assigner import get_redis_client, idle_runners_key, remove_idle_runner, resolve_task_definition
+from bots.bot_launchers.ecs_bot_launcher import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_task_definition, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag
+
+from .create_bot_runner_pods import Command as CreateBotRunnerPodsCommand
+
+logger = logging.getLogger(__name__)
+
+# run_task starts at most this many tasks per call
+RUN_TASK_MAX_COUNT = 10
+
+
+def _task_definition_family_and_revision(task_definition_arn: str) -> tuple[str, str]:
+    # arn:aws:ecs:<region>:<account>:task-definition/<family>:<revision>
+    family, _, revision = task_definition_arn.rsplit("/", 1)[-1].rpartition(":")
+    return family, revision
+
+
+class Command(CreateBotRunnerPodsCommand):
+    """The ECS version of create_bot_runner_pods. The pool is sized the same way, from the same settings, and only
+    how runners are counted, started and stopped differs. See bots.bot_launchers.bot_runner_ecs_task_assigner."""
+
+    help = "Maintains a pool of idle ECS bot runner tasks"
+
+    def _connect(self):
+        self.client = ecs_client()
+        self.cluster = ecs_cluster()
+        self.redis_client = get_redis_client()
+        logger.info("Initialized ECS client for cluster %s", self.cluster)
+
+    def _get_unassigned_bot_runner_tasks(self, family: str) -> list[dict]:
+        """Runner tasks from this task definition family that aren't stopping and haven't been assigned a bot.
+        Runners from other families belong to some other deployment sharing the cluster, so they are left alone."""
+        task_arns = list_task_arns(self.client, self.cluster, started_by=BOT_RUNNER_STARTED_BY, desired_statuses=("RUNNING",))
+        tasks = describe_tasks(self.client, self.cluster, task_arns, include_tags=True)
+        return [task for task in tasks if task.get("desiredStatus") == "RUNNING" and task_tag(task, BOT_ID_TAG_KEY) is None and _task_definition_family_and_revision(task["taskDefinitionArn"])[0] == family]
+
+    def _stop_idle_runner_task(self, task: dict, family: str, revision: str) -> bool:
+        """Stop a runner task if it is waiting in the idle set. Removing it from the set first means no launch can
+        claim it while it stops. A runner that hasn't joined the set yet is left alone, because it could join and be
+        claimed before it stops."""
+        task_arn = task["taskArn"]
+        if not remove_idle_runner(self.redis_client, idle_runners_key(family, revision), task_arn):
+            logger.info("Skip stopping bot runner task %s: it isn't idle (it is starting up, or was just claimed)", task_arn)
+            return False
+        try:
+            self.client.stop_task(cluster=self.cluster, task=task_arn, reason="Bot runner pool shrinking or replacing an old revision")
+            logger.info("Stopped bot runner task %s", task_arn)
+        except ClientError as e:
+            # It is out of the idle set, so it exits by itself before long
+            logger.error("Failed to stop bot runner task %s: %s", task_arn, e)
+        return True
+
+    def _maintain_bot_runner_pool(self, desired_count: int):
+        """
+        Ensure there are exactly `desired_count` unassigned bot runner tasks on the current task definition revision.
+        Starts tasks if there are too few, and stops idle ones if there are too many.
+        Also stops idle runner tasks on previous revisions.
+        """
+        current = resolve_task_definition(self.client, bot_task_definition())
+        family, current_revision = current["family"], str(current["revision"])
+
+        unassigned_tasks = self._get_unassigned_bot_runner_tasks(family)
+        current_tasks = []
+        for task in unassigned_tasks:
+            revision = _task_definition_family_and_revision(task["taskDefinitionArn"])[1]
+            if revision == current_revision:
+                current_tasks.append(task)
+                continue
+            if not self._keep_running:
+                logger.info("Shutdown requested, stopping stale task cleanup")
+                return
+            logger.info("Stopping unassigned bot runner task %s on revision %s (current: %s)", task["taskArn"], revision, current_revision)
+            self._stop_idle_runner_task(task, family, revision)
+
+        current_count = len(current_tasks)
+        logger.info("Bot runner pool status: %s unassigned tasks (current revision %s:%s), desired: %s", current_count, family, current_revision, desired_count)
+
+        if current_count > desired_count:
+            surplus = current_count - desired_count
+            logger.info("Stopping %s idle bot runner tasks to shrink to desired pool size", surplus)
+            for task in current_tasks:
+                if surplus == 0:
+                    break
+                if not self._keep_running:
+                    logger.info("Shutdown requested, stopping pool shrink")
+                    break
+                if self._stop_idle_runner_task(task, family, current_revision):
+                    surplus -= 1
+            return
+
+        if current_count == desired_count:
+            logger.debug("Pool size is sufficient, no new tasks needed")
+            return
+
+        tasks_to_start = desired_count - current_count
+        logger.info("Starting %s new bot runner tasks to reach desired pool size", tasks_to_start)
+        while tasks_to_start > 0 and self._keep_running:
+            count = min(tasks_to_start, RUN_TASK_MAX_COUNT)
+            tasks_to_start -= count
+            try:
+                response = run_bot_tasks(
+                    self.client,
+                    self.cluster,
+                    task_definition=current["arn"],
+                    command=["python", "manage.py", "wait_for_bot_runner_ecs_task_assignment"],
+                    started_by=BOT_RUNNER_STARTED_BY,
+                    count=count,
+                )
+            except Exception:
+                logger.exception("Exception starting bot runner tasks")
+                return
+            for task in response.get("tasks", []):
+                logger.info("Started bot runner task %s", task["taskArn"])
+            if response.get("failures"):
+                logger.error("Failed to start some bot runner tasks: %s", response["failures"])

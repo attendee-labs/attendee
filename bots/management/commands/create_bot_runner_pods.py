@@ -23,6 +23,9 @@ class Command(BaseCommand):
 
     def __init__(self):
         super().__init__()
+        self._connect()
+
+    def _connect(self):
         # Initialize kubernetes client
         try:
             config.load_incluster_config()
