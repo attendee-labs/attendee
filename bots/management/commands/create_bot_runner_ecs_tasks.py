@@ -4,7 +4,7 @@ from botocore.exceptions import ClientError
 
 from bots.bot_launchers.bot_runner_ecs_task_assigner import get_redis_client, idle_runners_key, remove_idle_runner, resolve_task_definition
 from bots.bot_launchers.bot_runner_pool_manager import BotRunnerPoolManager
-from bots.bot_launchers.ecs_bot_launcher import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_task_definition, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag
+from bots.bot_launchers.ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_task_definition, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag
 
 logger = logging.getLogger(__name__)
 

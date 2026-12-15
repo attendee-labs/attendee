@@ -22,7 +22,7 @@ import redis
 from django.conf import settings
 
 from .bot_runner_pool_launch_counts import record_bot_runner_pool_launch
-from .ecs_bot_launcher import BOT_ID_TAG_KEY, bot_task_definition, describe_tasks, ecs_cluster
+from .ecs_utils import BOT_ID_TAG_KEY, bot_task_definition, describe_tasks, ecs_cluster
 
 logger = logging.getLogger(__name__)
 

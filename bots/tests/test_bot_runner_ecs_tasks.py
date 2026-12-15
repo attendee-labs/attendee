@@ -110,7 +110,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         self.addCleanup(env_patcher.stop)
 
         self.ecs = FakeEcsClient()
-        client_patcher = patch("bots.bot_launchers.ecs_bot_launcher.boto3.client", return_value=self.ecs)
+        client_patcher = patch("bots.bot_launchers.ecs_utils.boto3.client", return_value=self.ecs)
         client_patcher.start()
         self.addCleanup(client_patcher.stop)
 
@@ -389,7 +389,7 @@ class BotRunnerEcsTaskRequestShapesTest(TestCase):
             },
         )
 
-        with patch("bots.bot_launchers.ecs_bot_launcher.boto3.client", return_value=self.ecs):
+        with patch("bots.bot_launchers.ecs_utils.boto3.client", return_value=self.ecs):
             CreateBotRunnerEcsTasksCommand()._maintain_bot_runner_pool(2)
 
         self.stubber.assert_no_pending_responses()
