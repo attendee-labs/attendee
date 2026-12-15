@@ -5,8 +5,8 @@ from botocore.exceptions import ClientError, NoCredentialsError, ParamValidation
 
 from .bot_launcher import BotLauncher, BotTerminationError, LaunchResult
 from .bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner, bot_runner_ecs_task_pool
-from .bot_selectors import DEFAULT_BOT_CLASS, bot_class
-from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_class_task_definition, bot_task_definition, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag, webpage_streamer_task_definition
+from .bot_selectors import matching_bot_selector
+from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_selector_task_definition, bot_task_definition, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag, webpage_streamer_task_definition
 
 logger = logging.getLogger(__name__)
 
@@ -46,14 +46,14 @@ class EcsBotLauncher(BotLauncher):
     shuts_down_static_file_servers_after_an_hour = False
 
     def launch(self, bot, *, allow_bot_runner_pool: bool = True) -> LaunchResult:
-        # Which resources the bot gets, and which bot runner pool it can use, depend on its class
-        bot_class_name = bot_class(bot)
-        pool = bot_runner_ecs_task_pool(bot, bot_class_name) if allow_bot_runner_pool else None
+        # Which resources the bot gets, and which bot runner pool it can use, depend on the bot selector it matches
+        selector = matching_bot_selector(bot)
+        pool = bot_runner_ecs_task_pool(bot, selector) if allow_bot_runner_pool else None
         if pool is not None:
-            return self._launch_with_runner_pool(bot, bot_class_name, pool)
-        return self._launch_dedicated_task(bot, bot_class_name)
+            return self._launch_with_runner_pool(bot, selector, pool)
+        return self._launch_dedicated_task(bot, selector)
 
-    def _launch_with_runner_pool(self, bot, bot_class_name: str, pool: str) -> LaunchResult:
+    def _launch_with_runner_pool(self, bot, selector: str | None, pool: str) -> LaunchResult:
         """Assign the bot to an idle bot runner task from the pool, falling back to a dedicated task if none is available."""
         assign_result = BotRunnerEcsTaskAssigner(self._client()).assign_bot(bot.object_id, pool)
 
@@ -66,10 +66,10 @@ class EcsBotLauncher(BotLauncher):
             return LaunchResult.outcome_unknown(assign_result=assign_result)
 
         logger.warning(f"Bot {bot.object_id} ({bot.id}) could not be assigned to a bot runner task: {assign_result.get('error')}. Falling back to a dedicated task.")
-        return self._launch_dedicated_task(bot, bot_class_name)
+        return self._launch_dedicated_task(bot, selector)
 
-    def _launch_dedicated_task(self, bot, bot_class_name: str) -> LaunchResult:
-        task_definition = self._task_definition(bot, bot_class_name)
+    def _launch_dedicated_task(self, bot, selector: str | None) -> LaunchResult:
+        task_definition = self._task_definition(bot, selector)
         if task_definition is None:
             logger.error(f"Bot {bot.object_id} ({bot.id}) needs a webpage streamer, but ECS_WEBPAGE_STREAMER_TASK_DEFINITION is not set")
             return LaunchResult.failed(run_task_error="ECS_WEBPAGE_STREAMER_TASK_DEFINITION is not set")
@@ -140,9 +140,9 @@ class EcsBotLauncher(BotLauncher):
     def _client(self):
         return ecs_client()
 
-    def _task_definition(self, bot, bot_class_name: str):
-        if bot_class_name != DEFAULT_BOT_CLASS:
-            return bot_class_task_definition(bot_class_name)
+    def _task_definition(self, bot, selector: str | None):
+        if selector is not None:
+            return bot_selector_task_definition(selector)
         if bot.should_launch_webpage_streamer():
             return webpage_streamer_task_definition()
         return bot_task_definition()

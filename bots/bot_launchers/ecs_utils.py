@@ -41,12 +41,12 @@ def webpage_streamer_task_definition():
     return os.getenv("ECS_WEBPAGE_STREAMER_TASK_DEFINITION") or None
 
 
-def bot_class_task_definition(bot_class: str):
-    """The task definition for bots that the bot selector named bot_class matches. See bots.bot_launchers.bot_selectors."""
-    env_var = f"ECS_TASK_DEFINITION_{bot_class.upper()}"
+def bot_selector_task_definition(selector: str):
+    """The task definition for bots that this bot selector matches. See bots.bot_launchers.bot_selectors."""
+    env_var = f"ECS_TASK_DEFINITION_{selector.upper()}"
     task_definition = os.getenv(env_var)
     if not task_definition:
-        raise ImproperlyConfigured(f"{env_var} must be set to launch bots that bot selector {bot_class} matches via ECS")
+        raise ImproperlyConfigured(f"{env_var} must be set to launch bots that bot selector {selector} matches via ECS")
     return task_definition
 
 

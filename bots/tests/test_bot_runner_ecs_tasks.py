@@ -267,7 +267,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
                 # Each pool is sized from its own launches
                 self.assertEqual(get_bot_runner_pool_launch_counts(pool), {"assigned": 1})
 
-    def test_bot_class_gets_its_task_definition_when_its_pool_is_empty(self):
+    def test_bot_gets_its_selectors_task_definition_when_its_pool_is_empty(self):
         self._use_selectors()
         self._start_registered_runners(1)
 
@@ -277,7 +277,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         self.assertEqual(self.redis_client.zcard(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7)), 1)
         self.assertEqual(get_bot_runner_pool_launch_counts("audio"), {"not_assigned": 1})
 
-    def test_bot_class_without_a_pool_gets_a_dedicated_task_without_asking_a_pool(self):
+    def test_bot_whose_selector_has_no_pool_gets_a_dedicated_task_without_asking_a_pool(self):
         self._use_selectors(BOT_RUNNER_POOL_NAMES="voice")
         self._start_registered_runners(1)
 

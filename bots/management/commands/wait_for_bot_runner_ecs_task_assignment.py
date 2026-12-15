@@ -16,7 +16,7 @@ from bots.bot_launchers.bot_runner_ecs_task_assigner import (
     register_idle_runner,
     remove_idle_runner,
 )
-from bots.bot_launchers.bot_selectors import DEFAULT_BOT_CLASS
+from bots.bot_launchers.bot_runner_pool_launch_counts import DEFAULT_BOT_RUNNER_POOL
 from bots.models import Bot
 from bots.tasks import run_bot
 
@@ -47,7 +47,7 @@ class Command(BaseCommand):
     _webpage_streamer_answered = False
 
     def add_arguments(self, parser):
-        parser.add_argument("--pool", default=DEFAULT_BOT_CLASS, help="The bot runner pool this task belongs to (default: default)")
+        parser.add_argument("--pool", default=DEFAULT_BOT_RUNNER_POOL, help="The bot runner pool this task belongs to (default: default)")
 
     def _graceful_exit(self, signum, frame):
         logger.info("Received signal %s, shutting down...", signum)
@@ -59,7 +59,7 @@ class Command(BaseCommand):
 
         task_metadata = read_task_metadata()
         task_arn = task_metadata["task_arn"]
-        idle_key = idle_runners_key(options.get("pool", DEFAULT_BOT_CLASS), task_metadata["family"], task_metadata["revision"])
+        idle_key = idle_runners_key(options.get("pool", DEFAULT_BOT_RUNNER_POOL), task_metadata["family"], task_metadata["revision"])
         # Waiting for an assignment blocks on the socket, so the timeout has to be longer than each wait
         redis_client = get_redis_client(socket_timeout=RUNNER_CHECK_IN_INTERVAL_SECONDS + 10)
 

@@ -21,8 +21,8 @@ serves the bots of one selector:
     BOT_RUNNER_POOL_AUDIO_MAX_SIZE=10
 
 A pool's runners start from its selector's task definition, so a bot only gets a runner with the resources it would get
-anyway. The default pool serves default-class bots without a webpage streamer, from ECS_TASK_DEFINITION. Bots whose
-class has no pool get dedicated tasks. Runner tasks are tagged with their pool, and each pool has its own idle sets.
+anyway. The default pool serves bots that match no selector and have no webpage streamer, from ECS_TASK_DEFINITION.
+Bots whose selector has no pool get dedicated tasks. Runner tasks are tagged with their pool, and each pool has its own idle sets.
 
 The pools are kept at the right size by the create_bot_runner_ecs_tasks command.
 """
@@ -36,8 +36,8 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
 from .bot_runner_pool_launch_counts import DEFAULT_BOT_RUNNER_POOL, record_bot_runner_pool_launch
-from .bot_selectors import DEFAULT_BOT_CLASS, bot_selectors
-from .ecs_utils import BOT_ID_TAG_KEY, bot_class_task_definition, bot_task_definition, describe_tasks, ecs_cluster
+from .bot_selectors import bot_selectors
+from .ecs_utils import BOT_ID_TAG_KEY, bot_selector_task_definition, bot_task_definition, describe_tasks, ecs_cluster
 
 logger = logging.getLogger(__name__)
 
@@ -111,17 +111,17 @@ def bot_runner_ecs_task_pools() -> list[str]:
     return [DEFAULT_BOT_RUNNER_POOL] + list(bot_runner_pool_selectors())
 
 
-def bot_runner_ecs_task_pool(bot, bot_class: str) -> str | None:
-    """The pool to assign the bot from, or None if it should get a dedicated task."""
+def bot_runner_ecs_task_pool(bot, selector: str | None) -> str | None:
+    """The pool to assign the bot from, given the bot selector it matches, or None if it should get a dedicated task."""
     if os.getenv("USE_BOT_RUNNER_POOL", "false") != "true":
         return None
     if bot.join_at is not None:
         return None
-    if bot_class == DEFAULT_BOT_CLASS:
+    if selector is None:
         # The default pool's runners start from ECS_TASK_DEFINITION, which has no webpage streamer sidecar
         return None if bot.should_launch_webpage_streamer() else DEFAULT_BOT_RUNNER_POOL
-    pools_by_selector = {selector: pool for pool, selector in bot_runner_pool_selectors().items()}
-    return pools_by_selector.get(bot_class)
+    pools_by_selector = {pool_selector: pool for pool, pool_selector in bot_runner_pool_selectors().items()}
+    return pools_by_selector.get(selector)
 
 
 def bot_runner_pool_task_definition(pool: str) -> str:
@@ -131,7 +131,7 @@ def bot_runner_pool_task_definition(pool: str) -> str:
     selector = bot_runner_pool_selectors().get(pool)
     if selector is None:
         raise ImproperlyConfigured(f"Bot runner pool {pool} is not in BOT_RUNNER_POOL_NAMES")
-    return bot_class_task_definition(selector)
+    return bot_selector_task_definition(selector)
 
 
 def bot_runner_command(pool: str) -> list[str]:

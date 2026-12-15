@@ -4,7 +4,7 @@ from unittest.mock import patch
 from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase
 
-from bots.bot_launchers.bot_selectors import BOT_TRAITS, DEFAULT_BOT_CLASS, bot_class, bot_selectors
+from bots.bot_launchers.bot_selectors import BOT_TRAITS, bot_selectors, matching_bot_selector
 from bots.models import Bot, MeetingTypes, Organization, Project, RecordingFormats, RecordingTypes
 
 
@@ -21,22 +21,22 @@ class BotSelectorsTest(TestCase):
         env.update({f"BOT_SELECTOR_{name.upper()}": specification for name, specification in selectors.items()})
         return patch.dict(os.environ, env)
 
-    def test_bots_are_in_the_default_class_without_selectors(self):
+    def test_no_selector_matches_without_selectors(self):
         self.assertEqual(bot_selectors(), [])
-        self.assertEqual(bot_class(self._bot()), DEFAULT_BOT_CLASS)
+        self.assertIsNone(matching_bot_selector(self._bot()))
 
     def test_first_matching_selector_wins(self):
         with self._selectors(meet_audio='{"meeting_platform": "google_meet", "recording_format": ["mp3", "none"]}', audio_only='{"recording_type": "audio_only"}'):
-            self.assertEqual(bot_class(self._bot(recording_settings={"format": "mp3"})), "meet_audio")
-            self.assertEqual(bot_class(self._bot("https://zoom.us/j/123456789", recording_settings={"format": "mp3"})), "audio_only")
-            self.assertEqual(bot_class(self._bot("https://zoom.us/j/123456789", recording_settings={"format": "none"})), DEFAULT_BOT_CLASS)
+            self.assertEqual(matching_bot_selector(self._bot(recording_settings={"format": "mp3"})), "meet_audio")
+            self.assertEqual(matching_bot_selector(self._bot("https://zoom.us/j/123456789", recording_settings={"format": "mp3"})), "audio_only")
+            self.assertIsNone(matching_bot_selector(self._bot("https://zoom.us/j/123456789", recording_settings={"format": "none"})))
             # Without recording settings, a bot records mp4
-            self.assertEqual(bot_class(self._bot()), DEFAULT_BOT_CLASS)
+            self.assertIsNone(matching_bot_selector(self._bot()))
 
     def test_has_webpage_streamer(self):
         with self._selectors(voice_agent='{"has_webpage_streamer": true}'):
-            self.assertEqual(bot_class(self._bot(voice_agent_settings={"url": "https://example.com/agent", "reserve_resources": True})), "voice_agent")
-            self.assertEqual(bot_class(self._bot(voice_agent_settings={"url": "https://example.com/agent"})), DEFAULT_BOT_CLASS)
+            self.assertEqual(matching_bot_selector(self._bot(voice_agent_settings={"url": "https://example.com/agent", "reserve_resources": True})), "voice_agent")
+            self.assertIsNone(matching_bot_selector(self._bot(voice_agent_settings={"url": "https://example.com/agent"})))
 
     def test_invalid_selectors_are_errors(self):
         cases = {
@@ -49,7 +49,6 @@ class BotSelectorsTest(TestCase):
             "wrong type": {"BOT_SELECTOR_NAMES": "voice_agent", "BOT_SELECTOR_VOICE_AGENT": '{"has_webpage_streamer": 1}'},
             "no values": {"BOT_SELECTOR_NAMES": "audio_only", "BOT_SELECTOR_AUDIO_ONLY": '{"recording_format": []}'},
             "invalid name": {"BOT_SELECTOR_NAMES": "Audio-Only", "BOT_SELECTOR_AUDIO-ONLY": '{"recording_format": "mp3"}'},
-            "reserved name": {"BOT_SELECTOR_NAMES": "default", "BOT_SELECTOR_DEFAULT": '{"recording_format": "mp3"}'},
             "duplicate name": {"BOT_SELECTOR_NAMES": "audio_only,audio_only", "BOT_SELECTOR_AUDIO_ONLY": '{"recording_format": "mp3"}'},
         }
         for case, env in cases.items():

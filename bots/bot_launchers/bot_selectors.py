@@ -1,5 +1,5 @@
 """
-Bot selectors sort bots into named classes, so that each class can be launched with its own resources and have its own
+Bot selectors pick out groups of bots, so that each group can be launched with its own resources and have its own
 bot runner pool. Only the ECS launcher uses them so far.
 
 Selectors are declared with environment variables:
@@ -9,8 +9,8 @@ Selectors are declared with environment variables:
     BOT_SELECTOR_AUDIO_ONLY={"recording_type": ["audio_only", "no_recording"]}
 
 A selector maps traits of the bot to the value it must have, or a list of values it may have. A bot matches if every
-trait matches. Selectors are tried in the order BOT_SELECTOR_NAMES lists them, and a bot that matches none of them
-is in the default class.
+trait matches. Selectors are tried in the order BOT_SELECTOR_NAMES lists them, and a bot belongs to the first one it
+matches, if any.
 """
 
 import json
@@ -19,9 +19,6 @@ import re
 from dataclasses import dataclass
 
 from django.core.exceptions import ImproperlyConfigured
-
-# The class of bots that no selector matches. Its bot runner pool is the default pool, so it has the same name.
-DEFAULT_BOT_CLASS = "default"
 
 _SELECTOR_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 
@@ -88,16 +85,16 @@ def bot_selectors() -> list[BotSelector]:
     """The selectors from BOT_SELECTOR_NAMES, in order. Raises ImproperlyConfigured if any of them is invalid."""
     names = [name.strip() for name in os.getenv("BOT_SELECTOR_NAMES", "").split(",") if name.strip()]
     for name in names:
-        if not _SELECTOR_NAME_PATTERN.match(name) or name == DEFAULT_BOT_CLASS:
-            raise ImproperlyConfigured(f"Invalid bot selector name {name!r} in BOT_SELECTOR_NAMES: use lowercase letters, digits and underscores, and not {DEFAULT_BOT_CLASS!r}")
+        if not _SELECTOR_NAME_PATTERN.match(name):
+            raise ImproperlyConfigured(f"Invalid bot selector name {name!r} in BOT_SELECTOR_NAMES: use lowercase letters, digits and underscores")
     if len(set(names)) != len(names):
         raise ImproperlyConfigured("BOT_SELECTOR_NAMES lists a selector more than once")
     return [_parse_bot_selector(name) for name in names]
 
 
-def bot_class(bot) -> str:
-    """The name of the first selector that matches the bot, or DEFAULT_BOT_CLASS if none does."""
+def matching_bot_selector(bot) -> str | None:
+    """The name of the first selector that matches the bot, or None if none does."""
     for selector in bot_selectors():
         if selector.matches(bot):
             return selector.name
-    return DEFAULT_BOT_CLASS
+    return None
