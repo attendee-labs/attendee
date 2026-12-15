@@ -5,13 +5,13 @@ import uuid
 from django.conf import settings
 from kubernetes import client, config
 
-from bots.bot_launchers.bot_runner_pool_manager import BotRunnerPoolManagerCommand
+from bots.bot_launchers.bot_runner_pool_manager import BotRunnerPoolManager
 from bots.bot_pod_creator.bot_pod_creator import BotPodCreator
 
 logger = logging.getLogger(__name__)
 
 
-class Command(BotRunnerPoolManagerCommand):
+class Command(BotRunnerPoolManager):
     help = "Maintains a pool of unassigned bot runner pods"
 
     def _connect(self):

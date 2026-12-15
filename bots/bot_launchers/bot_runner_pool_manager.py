@@ -3,6 +3,7 @@ import math
 import os
 import signal
 import time
+from abc import ABC, abstractmethod
 from collections import deque
 
 import redis
@@ -14,7 +15,7 @@ from .bot_runner_pool_launch_counts import get_bot_runner_pool_launch_counts
 logger = logging.getLogger(__name__)
 
 
-class BotRunnerPoolManagerCommand(BaseCommand):
+class BotRunnerPoolManager(BaseCommand, ABC):
     """
     Base for the commands that keep a pool of idle bot runners: create_bot_runner_pods (Kubernetes) and
     create_bot_runner_ecs_tasks (ECS). This sizes the pool from recent bot launches and runs the polling loop.
@@ -25,12 +26,13 @@ class BotRunnerPoolManagerCommand(BaseCommand):
         super().__init__()
         self._connect()
 
+    @abstractmethod
     def _connect(self):
-        raise NotImplementedError
+        """Set up the clients the pool needs. Called once, when the command is created."""
 
+    @abstractmethod
     def _maintain_bot_runner_pool(self, desired_count: int):
         """Ensure there are exactly `desired_count` unassigned bot runners."""
-        raise NotImplementedError
 
     def add_arguments(self, parser):
         parser.add_argument(
