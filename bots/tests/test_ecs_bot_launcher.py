@@ -115,6 +115,20 @@ class EcsBotLauncherTest(TestCase):
 
         self.assertTrue(result.is_failed)
 
+    def test_bot_matched_by_a_selector_uses_its_task_definition(self):
+        self.bot.settings = {"recording_settings": {"format": "mp3"}}
+        self.bot.save()
+        selector_env = {"BOT_SELECTOR_NAMES": "audio_only", "BOT_SELECTOR_AUDIO_ONLY": '{"recording_type": "audio_only"}', "ECS_TASK_DEFINITION_AUDIO_ONLY": "attendee-bot-small:2"}
+        self._expect_run_task(task_definition="attendee-bot-small:2")
+
+        with patch.dict(os.environ, selector_env):
+            self.assertEqual(self.launcher.launch(self.bot).outcome, "launched")
+
+            with patch.dict(os.environ, {"ECS_TASK_DEFINITION_AUDIO_ONLY": ""}), self.assertRaises(ImproperlyConfigured):
+                self.launcher.launch(self.bot)
+
+        self.stubber.assert_no_pending_responses()
+
     def test_launch_without_cluster_is_a_configuration_error(self):
         with patch.dict(os.environ, {"ECS_CLUSTER": ""}):
             with self.assertRaises(ImproperlyConfigured):

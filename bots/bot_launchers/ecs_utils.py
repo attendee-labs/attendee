@@ -14,6 +14,8 @@ DESCRIBE_TASKS_BATCH_SIZE = 100
 # Bot runner tasks are started with this startedBy. When one is assigned to a bot, it is tagged with the bot's object ID.
 BOT_RUNNER_STARTED_BY = "attendee-bot-runner"
 BOT_ID_TAG_KEY = "attendee-bot-id"
+# Bot runner tasks are started with this tag, whose value is the pool they belong to
+BOT_RUNNER_POOL_TAG_KEY = "attendee-bot-runner-pool"
 
 
 def ecs_client():
@@ -39,9 +41,20 @@ def webpage_streamer_task_definition():
     return os.getenv("ECS_WEBPAGE_STREAMER_TASK_DEFINITION") or None
 
 
-def run_bot_tasks(client, cluster, *, task_definition, command, started_by, count=1):
+def bot_class_task_definition(bot_class: str):
+    """The task definition for bots that the bot selector named bot_class matches. See bots.bot_launchers.bot_selectors."""
+    env_var = f"ECS_TASK_DEFINITION_{bot_class.upper()}"
+    task_definition = os.getenv(env_var)
+    if not task_definition:
+        raise ImproperlyConfigured(f"{env_var} must be set to launch bots that bot selector {bot_class} matches via ECS")
+    return task_definition
+
+
+def run_bot_tasks(client, cluster, *, task_definition, command, started_by, count=1, tags=None):
     """Start bot containers on Fargate. Returns the run_task response."""
+    extra = {"tags": tags} if tags else {}
     return client.run_task(
+        **extra,
         cluster=cluster,
         taskDefinition=task_definition,
         launchType="FARGATE",

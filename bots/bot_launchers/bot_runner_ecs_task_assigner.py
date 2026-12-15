@@ -12,9 +12,10 @@ ECS has neither, so both go through Redis:
   only that runner reads.
 - A runner that finds itself removed from the set and isn't sent a bot exits, so that it can't be claimed and then left idle.
 
-There are two pools. Bots without a webpage streamer use runners started from ECS_TASK_DEFINITION, and bots with one
-(voice agents) use runners started from ECS_WEBPAGE_STREAMER_TASK_DEFINITION, so that no bot pays for a sidecar it
-doesn't use. The two task definitions must be different families.
+There is a pool for each bot class (see bots.bot_launchers.bot_selectors), named after it. A class's runners start from
+the task definition its bots are launched with, so a bot only gets a runner with the resources it would get anyway.
+The default class's pool is for bots without a webpage streamer, whose runners start from ECS_TASK_DEFINITION.
+Runner tasks are tagged with their pool, and each pool has its own idle sets.
 
 The pools are kept at the right size by the create_bot_runner_ecs_tasks command.
 """
@@ -25,8 +26,9 @@ import os
 import redis
 from django.conf import settings
 
-from .bot_runner_pool_launch_counts import DEFAULT_BOT_RUNNER_POOL, record_bot_runner_pool_launch
-from .ecs_utils import BOT_ID_TAG_KEY, bot_task_definition, describe_tasks, ecs_cluster, webpage_streamer_task_definition
+from .bot_runner_pool_launch_counts import record_bot_runner_pool_launch
+from .bot_selectors import DEFAULT_BOT_CLASS, bot_selectors
+from .ecs_utils import BOT_ID_TAG_KEY, bot_class_task_definition, bot_task_definition, describe_tasks, ecs_cluster
 
 logger = logging.getLogger(__name__)
 
@@ -70,44 +72,41 @@ return redis.call('ZADD', KEYS[1], 'NX', tonumber(redis.call('TIME')[1]), ARGV[1
 """
 
 
-# The pool for bots with a webpage streamer. Its runner tasks have the streamer as a sidecar.
-WEBPAGE_STREAMER_BOT_RUNNER_POOL = "webpage_streamer"
-BOT_RUNNER_ECS_TASK_POOLS = (DEFAULT_BOT_RUNNER_POOL, WEBPAGE_STREAMER_BOT_RUNNER_POOL)
+def bot_runner_ecs_task_pools() -> list[str]:
+    """The pools there can be: one for each bot class. Each is sized by the pool manager, and off until it is."""
+    return [DEFAULT_BOT_CLASS] + [selector.name for selector in bot_selectors()]
 
 
-def should_launch_with_bot_runner_ecs_task(bot) -> bool:
+def bot_runner_ecs_task_pool(bot, bot_class: str) -> str | None:
+    """The pool to assign the bot from, or None if it should get a dedicated task."""
     if os.getenv("USE_BOT_RUNNER_POOL", "false") != "true":
-        return False
+        return None
     if bot.join_at is not None:
-        return False
-    return True
+        return None
+    # The default pool's runners start from ECS_TASK_DEFINITION, which has no webpage streamer sidecar
+    if bot_class == DEFAULT_BOT_CLASS and bot.should_launch_webpage_streamer():
+        return None
+    return bot_class
 
 
-def bot_runner_ecs_task_pool(bot) -> str:
-    return WEBPAGE_STREAMER_BOT_RUNNER_POOL if bot.should_launch_webpage_streamer() else DEFAULT_BOT_RUNNER_POOL
-
-
-def bot_runner_pool_task_definition(pool: str) -> str | None:
-    """The task definition the pool's runner tasks are started from, or None if it isn't configured."""
-    if pool == WEBPAGE_STREAMER_BOT_RUNNER_POOL:
-        return webpage_streamer_task_definition()
-    return bot_task_definition()
+def bot_runner_pool_task_definition(pool: str) -> str:
+    """The task definition the pool's runner tasks are started from."""
+    if pool == DEFAULT_BOT_CLASS:
+        return bot_task_definition()
+    return bot_class_task_definition(pool)
 
 
 def bot_runner_command(pool: str) -> list[str]:
-    command = ["python", "manage.py", "wait_for_bot_runner_ecs_task_assignment"]
-    if pool == WEBPAGE_STREAMER_BOT_RUNNER_POOL:
-        command.append("--keep-webpage-streamer-alive")
-    return command
+    return ["python", "manage.py", "wait_for_bot_runner_ecs_task_assignment", "--pool", pool]
 
 
 def get_redis_client(socket_timeout=2):
     return redis.from_url(settings.REDIS_URL_WITH_PARAMS, socket_timeout=socket_timeout, socket_connect_timeout=2)
 
 
-def idle_runners_key(task_definition_family: str, task_definition_revision) -> str:
-    # One set per revision, so that launches only get runners started from the current task definition
-    return f"bot_runner_ecs_tasks:idle:{task_definition_family}:{task_definition_revision}"
+def idle_runners_key(pool: str, task_definition_family: str, task_definition_revision) -> str:
+    # One set per pool and revision, so that launches only get runners from their pool, started from its current task definition
+    return f"bot_runner_ecs_tasks:idle:{pool}:{task_definition_family}:{task_definition_revision}"
 
 
 def assignment_key(task_arn: str) -> str:
@@ -145,7 +144,7 @@ class BotRunnerEcsTaskAssigner:
         self.cluster = ecs_cluster()
         self.redis_client = get_redis_client()
 
-    def assign_bot(self, bot_object_id: str, pool: str = DEFAULT_BOT_RUNNER_POOL) -> dict:
+    def assign_bot(self, bot_object_id: str, pool: str) -> dict:
         """
         Assign a bot to an idle bot runner task from the pool.
 
@@ -168,15 +167,12 @@ class BotRunnerEcsTaskAssigner:
 
     def _attempt_to_assign_bot(self, bot_object_id: str, pool: str) -> dict:
         try:
-            task_definition_name = bot_runner_pool_task_definition(pool)
-            if task_definition_name is None:
-                return {"assigned": False, "error": f"No task definition is configured for bot runner pool {pool}"}
-            task_definition = resolve_task_definition(self.client, task_definition_name)
+            task_definition = resolve_task_definition(self.client, bot_runner_pool_task_definition(pool))
         except Exception as e:
             # Nothing was claimed yet, so the bot can safely go to a dedicated task
             logger.error("Failed to look up the bot task definition to assign bot %s: %s", bot_object_id, e)
             return {"assigned": False, "error": f"Failed to look up the bot task definition: {e}"}
-        idle_key = idle_runners_key(task_definition["family"], task_definition["revision"])
+        idle_key = idle_runners_key(pool, task_definition["family"], task_definition["revision"])
 
         for _ in range(MAX_RUNNERS_TO_TRY):
             try:

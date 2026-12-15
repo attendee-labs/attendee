@@ -16,13 +16,14 @@ from bots.bot_launchers.bot_runner_ecs_task_assigner import (
     register_idle_runner,
     remove_idle_runner,
 )
+from bots.bot_launchers.bot_selectors import DEFAULT_BOT_CLASS
 from bots.models import Bot
 from bots.tasks import run_bot
 
 logger = logging.getLogger(__name__)
 
-# The webpage streamer exits after 15 minutes without a keepalive. Its bot sends them once it runs, so an idle
-# runner with a webpage streamer sidecar sends them while it waits.
+# The webpage streamer exits after 15 minutes without a keepalive. Its bot sends them once it runs, so an idle runner
+# sends them while it waits, in case its task has a webpage streamer sidecar.
 WEBPAGE_STREAMER_KEEPALIVE_URL = "http://localhost:8000/keepalive"
 WEBPAGE_STREAMER_KEEPALIVE_INTERVAL_SECONDS = 60
 
@@ -42,11 +43,11 @@ class Command(BaseCommand):
     help = "Waits in the pool of idle ECS bot runner tasks until a bot is assigned to this task, then runs the bot"
 
     _keep_running = True
-    keep_webpage_streamer_alive = False
     _next_webpage_streamer_keepalive_at = 0.0
+    _webpage_streamer_answered = False
 
     def add_arguments(self, parser):
-        parser.add_argument("--keep-webpage-streamer-alive", action="store_true", help="Send keepalives to the webpage streamer sidecar while waiting")
+        parser.add_argument("--pool", default=DEFAULT_BOT_CLASS, help="The bot runner pool this task belongs to (default: default)")
 
     def _graceful_exit(self, signum, frame):
         logger.info("Received signal %s, shutting down...", signum)
@@ -55,11 +56,10 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         signal.signal(signal.SIGINT, self._graceful_exit)
         signal.signal(signal.SIGTERM, self._graceful_exit)
-        self.keep_webpage_streamer_alive = options.get("keep_webpage_streamer_alive", False)
 
         task_metadata = read_task_metadata()
         task_arn = task_metadata["task_arn"]
-        idle_key = idle_runners_key(task_metadata["family"], task_metadata["revision"])
+        idle_key = idle_runners_key(options.get("pool", DEFAULT_BOT_CLASS), task_metadata["family"], task_metadata["revision"])
         # Waiting for an assignment blocks on the socket, so the timeout has to be longer than each wait
         redis_client = get_redis_client(socket_timeout=RUNNER_CHECK_IN_INTERVAL_SECONDS + 10)
 
@@ -123,11 +123,15 @@ class Command(BaseCommand):
         return None
 
     def _send_webpage_streamer_keepalive_if_due(self):
-        if not self.keep_webpage_streamer_alive or time.monotonic() < self._next_webpage_streamer_keepalive_at:
+        if time.monotonic() < self._next_webpage_streamer_keepalive_at:
             return
         self._next_webpage_streamer_keepalive_at = time.monotonic() + WEBPAGE_STREAMER_KEEPALIVE_INTERVAL_SECONDS
         try:
             requests.post(WEBPAGE_STREAMER_KEEPALIVE_URL, json={}, timeout=5).raise_for_status()
+            self._webpage_streamer_answered = True
         except Exception as e:
-            # Expected while the streamer starts up
-            logger.warning("Bot runner task failed to send a keepalive to its webpage streamer: %s", e)
+            if self._webpage_streamer_answered:
+                logger.warning("Bot runner task failed to send a keepalive to its webpage streamer: %s", e)
+            else:
+                # Either this task has no webpage streamer, or it is still starting up
+                logger.debug("No webpage streamer answered the keepalive: %s", e)

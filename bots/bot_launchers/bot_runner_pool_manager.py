@@ -91,15 +91,13 @@ class BotRunnerPoolManager(BaseCommand, ABC):
     Base for the commands that keep pools of idle bot runners: create_bot_runner_pods (Kubernetes) and
     create_bot_runner_ecs_tasks (ECS). This sizes each pool from recent bot launches and runs the polling loop.
     Subclasses connect to their backend in _connect, and start or stop runners in _maintain_bot_runner_pool.
+    Kubernetes has just the default pool. ECS has one for each bot class: see bots.bot_launchers.bot_selectors.
 
     The default pool is sized by BOT_RUNNER_POOL_MIN_SIZE and BOT_RUNNER_POOL_MAX_SIZE (or the matching options).
-    Any other pool, e.g. "webpage_streamer", by BOT_RUNNER_POOL_WEBPAGE_STREAMER_MIN_SIZE and
-    BOT_RUNNER_POOL_WEBPAGE_STREAMER_MAX_SIZE, which default to 0, so that the pool is off unless it is configured.
-    The peak launch multiplier and lookback apply to every pool.
+    Any other pool, e.g. "audio_only", by BOT_RUNNER_POOL_AUDIO_ONLY_MIN_SIZE and BOT_RUNNER_POOL_AUDIO_ONLY_MAX_SIZE,
+    which default to 0, so that the pool is off unless it is configured. The peak launch multiplier and lookback apply
+    to every pool.
     """
-
-    # The pools this manager keeps. Each is sized on its own, from the launches recorded for it.
-    bot_runner_pools = (DEFAULT_BOT_RUNNER_POOL,)
 
     def __init__(self):
         super().__init__()
@@ -112,6 +110,13 @@ class BotRunnerPoolManager(BaseCommand, ABC):
     @abstractmethod
     def _maintain_bot_runner_pool(self, pool: str, desired_count: int):
         """Ensure there are exactly `desired_count` unassigned bot runners in this pool."""
+
+    def _bot_runner_pools(self) -> list[str]:
+        """The pools this manager keeps. Each is sized on its own, from the launches recorded for it."""
+        return [DEFAULT_BOT_RUNNER_POOL]
+
+    def _clean_up_removed_bot_runner_pools(self, pools: list[str]):
+        """Called after each cycle's pools are maintained, to stop runners from pools that are gone, if there can be any."""
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -177,8 +182,9 @@ class BotRunnerPoolManager(BaseCommand, ABC):
         peak_launch_multiplier = opts["peak_launch_multiplier"] if opts["peak_launch_multiplier"] is not None else float(os.getenv("BOT_RUNNER_POOL_PEAK_LAUNCH_MULTIPLIER", "2"))
         peak_launch_lookback_seconds = opts["peak_launch_lookback_seconds"] or int(os.getenv("BOT_RUNNER_POOL_PEAK_LAUNCH_LOOKBACK_SECONDS", "3600"))
 
+        pools = self._bot_runner_pools()
         sizers = []
-        for pool in self.bot_runner_pools:
+        for pool in pools:
             min_size, max_size = self._pool_size_limits(pool, opts)
             sizers.append(
                 BotRunnerPoolSizer(
@@ -210,6 +216,10 @@ class BotRunnerPoolManager(BaseCommand, ABC):
                         self._maintain_bot_runner_pool(sizer.pool, sizer.desired_pool_size())
                     except Exception:
                         logger.exception("Bot runner pool %s maintenance cycle failed", sizer.pool)
+                if self._keep_running:
+                    self._clean_up_removed_bot_runner_pools(pools)
+            except Exception:
+                logger.exception("Cleaning up removed bot runner pools failed")
             finally:
                 # Close stale connections so the loop never inherits a dead socket
                 connection.close()
