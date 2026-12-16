@@ -335,9 +335,6 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         cases = {
             "no task definition": {"BOT_RUNNER_POOL_AUDIO_ECS_TASK_DEFINITION": ""},
             "used but not declared": {"BOT_RUNNER_POOL_NAMES": "voice,main"},
-            "declared but not used": {"BOT_RUNNER_POOL_NAMES": "voice,audio,main,spare", "BOT_RUNNER_POOL_SPARE_ECS_TASK_DEFINITION": "default"},
-            "declared without rules": {"BOT_LAUNCH_RULES": ""},
-            "declared without rules or other pools": {"BOT_LAUNCH_RULES": "", "BOT_RUNNER_POOL_NAMES": "audio"},
             "duplicate name": {"BOT_RUNNER_POOL_NAMES": "voice,audio,main,audio"},
             "reserved name": {"BOT_RUNNER_POOL_NAMES": "voice,audio,main,default", "BOT_RUNNER_POOL_DEFAULT_ECS_TASK_DEFINITION": "default"},
             "invalid name": {"BOT_RUNNER_POOL_NAMES": "voice,audio,main,spare-pool"},
@@ -376,6 +373,11 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         # Off until they are sized
         self.assertEqual(command._pool_size_limits("voice", opts), (0, 0))
         self.assertEqual(command._pool_size_limits("audio", opts), (2, 8))
+
+        # Even one that no rule uses, e.g. while its rule is taken out
+        rules_without_audio = json.dumps([rule for rule in json.loads(RULES_ENV["BOT_LAUNCH_RULES"]) if rule.get("bot_runner_pool") != "audio"])
+        with patch.dict(os.environ, {"BOT_LAUNCH_RULES": rules_without_audio}):
+            self.assertEqual(command._bot_runner_pools(), ["voice", "audio", "main"])
 
     def test_pools_with_the_same_task_definition_keep_their_runners_apart(self):
         self._use_rules(BOT_RUNNER_POOL_VOICE_ECS_TASK_DEFINITION="audio_only")

@@ -28,9 +28,6 @@ def ecs_bot_launch_rules() -> list[BotLaunchRule]:
     used_pools = {rule.bot_runner_pool for rule in rules if rule.bot_runner_pool is not None}
     for pool in used_pools - set(declared_pools):
         raise ImproperlyConfigured(f"BOT_LAUNCH_RULES uses bot runner pool {pool}, which isn't in BOT_RUNNER_POOL_NAMES")
-    for pool in set(declared_pools) - used_pools:
-        # It would be kept full of runners that no bot is ever sent to
-        raise ImproperlyConfigured(f"BOT_RUNNER_POOL_NAMES lists {pool}, which no rule in BOT_LAUNCH_RULES uses")
     return rules
 
 
