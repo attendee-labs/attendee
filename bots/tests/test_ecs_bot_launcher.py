@@ -1,12 +1,13 @@
 import datetime
 import json
 import os
+import subprocess
+import sys
 from unittest.mock import patch
 
 import boto3
 from botocore.exceptions import NoCredentialsError, ReadTimeoutError
 from botocore.stub import ANY, Stubber
-from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase, override_settings
 
 from bots.bot_launchers import launcher_for_this_bot
@@ -137,14 +138,38 @@ class EcsBotLauncherTest(TestCase):
         self.assertTrue(result.is_failed)
         self.stubber.assert_no_pending_responses()
 
-    def test_invalid_launch_rules_are_a_configuration_error(self):
-        with patch.dict(os.environ, {"BOT_LAUNCH_RULES": '[{"match": {}, "bot_runner_pool": "audio"}]'}), self.assertRaises(ImproperlyConfigured):
-            self.launcher.launch(self.bot)
+    @override_settings(LAUNCH_BOT_METHOD="ecs")
+    def test_configuration_errors_fail_the_launch_and_are_recorded_on_the_bot(self):
+        cases = {
+            "invalid rules": {"BOT_LAUNCH_RULES": '[{"match": {}, "bot_runner_pool": "audio"}]'},
+            "no cluster": {"ECS_CLUSTER": ""},
+        }
+        for case, env in cases.items():
+            with self.subTest(case=case), patch.dict(os.environ, env):
+                bot = Bot.objects.create(project=self.bot.project, meeting_url=self.bot.meeting_url)
+                BotEventManager.create_event(bot, BotEventTypes.JOIN_REQUESTED)
 
-    def test_launch_without_cluster_is_a_configuration_error(self):
-        with patch.dict(os.environ, {"ECS_CLUSTER": ""}):
-            with self.assertRaises(ImproperlyConfigured):
-                self.launcher.launch(self.bot)
+                result = launch_bot(bot)
+
+                self.assertIn("configuration_error", result.details)
+                bot.refresh_from_db()
+                self.assertEqual(bot.state, BotStates.FATAL_ERROR)
+                self.assertEqual(bot.bot_events.get(event_type=BotEventTypes.FATAL_ERROR).event_sub_type, BotEventSubTypes.FATAL_ERROR_BOT_NOT_LAUNCHED)
+        self.stubber.assert_no_pending_responses()
+
+    def test_configuration_is_validated_at_startup_except_in_bot_containers(self):
+        def load_settings(**env):
+            env = {**{key: value for key, value in os.environ.items() if key not in ("LAUNCH_BOT_METHOD_FOR_THIS_BOT", "IS_A_BOT_POD")}, "LAUNCH_BOT_METHOD": "ecs", **ECS_ENV, **env}
+            return subprocess.run([sys.executable, "-c", "import attendee.settings.base"], env=env, capture_output=True, text=True)
+
+        self.assertEqual(load_settings().returncode, 0)
+        for case, env in {"invalid rules": {"BOT_LAUNCH_RULES": "[]"}, "no cluster": {"ECS_CLUSTER": ""}}.items():
+            with self.subTest(case=case):
+                result = load_settings(**env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ImproperlyConfigured", result.stderr)
+                # A bot container doesn't check it
+                self.assertEqual(load_settings(LAUNCH_BOT_METHOD_FOR_THIS_BOT="ecs", **env).returncode, 0)
 
     @override_settings(LAUNCH_BOT_METHOD="ecs", STORE_INFRASTRUCTURE_INFORMATION_IN_BOT_EVENT_METADATA=True)
     def test_launch_bot_records_run_task_failures(self):

@@ -237,6 +237,12 @@ LAUNCH_BOT_METHOD_FOR_THIS_BOT = os.getenv("LAUNCH_BOT_METHOD_FOR_THIS_BOT", _de
 # Settings load before launchers can be called, so read what we need here from the launcher class.
 _launcher_class_for_this_bot = get_launcher_class(LAUNCH_BOT_METHOD_FOR_THIS_BOT)
 
+# Fail at startup, rather than at each launch after the bot was created, if the configuration for launching bots is
+# invalid. Bot containers that a launcher started don't launch bots, so they don't check it: otherwise a bad
+# configuration would also stop bots, and bot runners, from starting.
+if LAUNCH_BOT_METHOD_FOR_THIS_BOT == "celery":
+    get_launcher_class(LAUNCH_BOT_METHOD)().validate_configuration()
+
 if _launcher_class_for_this_bot.supports_conserving_redis_connections and os.getenv("CONSERVE_BOT_POD_REDIS_CONNECTIONS", "false") == "true":
     # Setting this to 1 means that bot pods keep one celery broker pool connection alive for the duration of the bot.
     # Note: this results in 2 underlying Redis connections (one for commands, one for pub/sub).

@@ -3,6 +3,7 @@ import logging
 import os
 
 from botocore.exceptions import ClientError, NoCredentialsError, ParamValidationError
+from django.core.exceptions import ImproperlyConfigured
 
 from .bot_launcher import BotLauncher, BotTerminationError, LaunchResult
 from .bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner, ecs_bot_launch_rules
@@ -46,7 +47,20 @@ class EcsBotLauncher(BotLauncher):
     supports_conserving_redis_connections = True
     shuts_down_static_file_servers_after_an_hour = False
 
+    def validate_configuration(self) -> None:
+        ecs_cluster()
+        ecs_bot_launch_rules()
+
     def launch(self, bot, *, allow_bot_runner_pool: bool = True) -> LaunchResult:
+        try:
+            return self._launch(bot, allow_bot_runner_pool=allow_bot_runner_pool)
+        except ImproperlyConfigured as e:
+            # Configuration is resolved before anything is started or claimed, so the bot isn't running anywhere.
+            # Failing the launch, rather than raising, records the failure on the bot, which already exists.
+            logger.error(f"Bot {bot.object_id} ({bot.id}) failed to launch via ECS because of its configuration: {e}")
+            return LaunchResult.failed(configuration_error=str(e))
+
+    def _launch(self, bot, *, allow_bot_runner_pool: bool) -> LaunchResult:
         for rule in ecs_bot_launch_rules():
             if not rule.matches(bot):
                 continue

@@ -66,6 +66,11 @@ class BotLauncher(ABC):
     # Whether the bot shuts down its static file servers after an hour, because its process may outlive it.
     shuts_down_static_file_servers_after_an_hour = True
 
+    def validate_configuration(self) -> None:
+        """Raise ImproperlyConfigured if the configuration this launcher needs to launch bots is invalid. Called while
+        settings load in processes that launch bots, so that a bad configuration stops them there, rather than failing
+        every launch. So it can only use what can be imported then, and read environment variables, not settings."""
+
     @abstractmethod
     def launch(self, bot, *, allow_bot_runner_pool: bool = True) -> LaunchResult:
         """Start the bot. allow_bot_runner_pool=False forces dedicated infrastructure on backends that have a runner pool."""
