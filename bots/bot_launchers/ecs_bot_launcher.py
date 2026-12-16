@@ -13,11 +13,8 @@ from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, DEFAULT_ECS_TASK_D
 logger = logging.getLogger(__name__)
 
 
-# Without BOT_LAUNCH_RULES: bots with a webpage streamer get a task with the streamer sidecar, and the rest a plain one
-_DEFAULT_ECS_BOT_LAUNCH_RULES = [
-    BotLaunchRule(BotMatcher({"has_webpage_streamer": (True,)}), ecs_task_definition="webpage_streamer"),
-    BotLaunchRule(BotMatcher({}), ecs_task_definition=DEFAULT_ECS_TASK_DEFINITION),
-]
+# Without BOT_LAUNCH_RULES, every bot gets a task from ECS_TASK_DEFINITION
+_DEFAULT_ECS_BOT_LAUNCH_RULES = [BotLaunchRule(BotMatcher({}), ecs_task_definition=DEFAULT_ECS_TASK_DEFINITION)]
 
 
 def ecs_bot_launch_rules() -> list[BotLaunchRule]:
@@ -40,14 +37,12 @@ class EcsBotLauncher(BotLauncher):
     sidecar container, reachable from the bot container at localhost.
 
     Which pool or task definition a bot gets is decided by bot launch rules: see bots.bot_launchers.bot_launch_rules.
-    Without BOT_LAUNCH_RULES, bots with a webpage streamer get a task from ECS_TASK_DEFINITION_WEBPAGE_STREAMER, and the
-    rest a task from ECS_TASK_DEFINITION. Pools are only used through rules: USE_BOT_RUNNER_POOL is for Kubernetes.
+    Without BOT_LAUNCH_RULES, every bot gets a task from ECS_TASK_DEFINITION. Pools are only used through rules:
+    USE_BOT_RUNNER_POOL is for Kubernetes.
 
     Configured with these environment variables:
         ECS_CLUSTER: cluster to run bot tasks in
         ECS_TASK_DEFINITION: task definition (family, family:revision or ARN) for bots, named "default" in rules
-        ECS_TASK_DEFINITION_WEBPAGE_STREAMER: task definition for bots with a webpage streamer sidecar.
-            Only needed if bots use voice_agent_settings.reserve_resources.
         ECS_TASK_DEFINITION_<NAME>: any other task definition, which rules and pools refer to as NAME
         ECS_BOT_CONTAINER_NAME: name of the bot container in those task definitions (default "bot")
         ECS_SUBNETS: comma-separated subnet IDs for the task's network interface
@@ -69,8 +64,7 @@ class EcsBotLauncher(BotLauncher):
         ecs_cluster()
         ecs_bot_launch_rules()
         # A pool without its task definition can't start runners, nor replace or stop the ones it has. A task
-        # definition that only rules use is left to fail the bots that reach those rules, e.g. the webpage streamer
-        # one in deployments that have no voice agents.
+        # definition that only rules use is left to fail the bots that reach those rules.
         for pool in configured_bot_runner_pools().values():
             ecs_task_definition(pool.ecs_task_definition)
 

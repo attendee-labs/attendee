@@ -25,7 +25,6 @@ IDLE_RUNNER_TASK_ARN = "arn:aws:ecs:us-east-1:123456789012:task/attendee-bots/22
 ECS_ENV = {
     "ECS_CLUSTER": CLUSTER,
     "ECS_TASK_DEFINITION": "attendee-bot:7",
-    "ECS_TASK_DEFINITION_WEBPAGE_STREAMER": "attendee-bot-with-streamer:3",
     "ECS_SUBNETS": "subnet-a, subnet-b",
     "ECS_SECURITY_GROUPS": "sg-a",
     "ECS_ASSIGN_PUBLIC_IP": "true",
@@ -99,22 +98,13 @@ class EcsBotLauncherTest(TestCase):
         self.assertEqual(result.outcome, result.LAUNCHED)
         self.assertEqual(result.details, {"task_arns": [TASK_ARN]})
 
-    def test_bot_with_webpage_streamer_uses_sidecar_task_definition(self):
+    def test_bot_with_webpage_streamer_reaches_the_sidecar_at_localhost(self):
         self.bot.settings = {"voice_agent_settings": {"url": "https://example.com/agent", "reserve_resources": True}}
         self.bot.save()
-        self._expect_run_task(task_definition="attendee-bot-with-streamer:3")
+        self._expect_run_task()
 
         self.assertEqual(self.launcher.launch(self.bot).outcome, "launched")
         self.assertEqual(self.launcher.webpage_streamer_hostname(self.bot), "localhost")
-
-    def test_bot_with_webpage_streamer_fails_without_sidecar_task_definition(self):
-        self.bot.settings = {"voice_agent_settings": {"url": "https://example.com/agent", "reserve_resources": True}}
-        self.bot.save()
-
-        with patch.dict(os.environ, {"ECS_TASK_DEFINITION_WEBPAGE_STREAMER": ""}):
-            result = self.launcher.launch(self.bot)
-
-        self.assertTrue(result.is_failed)
 
     def test_first_matching_launch_rule_picks_the_task_definition(self):
         self.bot.settings = {"recording_settings": {"format": "mp3"}}

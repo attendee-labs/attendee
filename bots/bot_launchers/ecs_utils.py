@@ -37,7 +37,7 @@ DEFAULT_ECS_TASK_DEFINITION = "default"
 
 def ecs_task_definition_env_var(name: str) -> str:
     """Task definitions are referred to by name: "default" is ECS_TASK_DEFINITION, and any other name, e.g.
-    "webpage_streamer", is ECS_TASK_DEFINITION_<NAME>, e.g. ECS_TASK_DEFINITION_WEBPAGE_STREAMER."""
+    "voice_agent", is ECS_TASK_DEFINITION_<NAME>, e.g. ECS_TASK_DEFINITION_VOICE_AGENT."""
     return "ECS_TASK_DEFINITION" if name == DEFAULT_ECS_TASK_DEFINITION else f"ECS_TASK_DEFINITION_{name.upper()}"
 
 
