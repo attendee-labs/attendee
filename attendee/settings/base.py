@@ -238,9 +238,9 @@ LAUNCH_BOT_METHOD_FOR_THIS_BOT = os.getenv("LAUNCH_BOT_METHOD_FOR_THIS_BOT", _de
 _launcher_class_for_this_bot = get_launcher_class(LAUNCH_BOT_METHOD_FOR_THIS_BOT)
 
 # Fail at startup, rather than at each launch after the bot was created, if the configuration for launching bots is
-# invalid. Bot containers that a launcher started don't launch bots, so they don't check it: otherwise a bad
-# configuration would also stop bots, and bot runners, from starting.
-if LAUNCH_BOT_METHOD_FOR_THIS_BOT == "celery":
+# invalid. Bot containers that a launcher started (they have LAUNCH_BOT_METHOD_FOR_THIS_BOT set) don't launch bots, so
+# they don't check it: otherwise a bad configuration would also stop bots, and bot runners, from starting.
+if not os.getenv("LAUNCH_BOT_METHOD_FOR_THIS_BOT"):
     get_launcher_class(LAUNCH_BOT_METHOD)().validate_configuration()
 
 if _launcher_class_for_this_bot.supports_conserving_redis_connections and os.getenv("CONSERVE_BOT_POD_REDIS_CONNECTIONS", "false") == "true":
