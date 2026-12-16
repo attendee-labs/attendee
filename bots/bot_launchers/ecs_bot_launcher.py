@@ -18,14 +18,13 @@ class EcsBotLauncher(BotLauncher):
     """Runs the bot as an ECS task on Fargate.
 
     Each task is started with startedBy set to the bot's object ID, which is how we find it again.
-    Bots that need a webpage streamer use a second task definition in which the streamer runs as a
-    sidecar container, reachable from the bot container at localhost.
+    For bots that need a webpage streamer, the task definition must run the streamer as a sidecar container,
+    which the bot reaches at localhost.
 
     Configured with these environment variables:
         ECS_CLUSTER: cluster to run bot tasks in
-        ECS_TASK_DEFINITION: task definition (family, family:revision or ARN) for bots
-        ECS_TASK_DEFINITION_WEBPAGE_STREAMER: task definition for bots with a webpage streamer sidecar.
-            Only needed if bots use voice_agent_settings.reserve_resources.
+        ECS_TASK_DEFINITION: task definition (family, family:revision or ARN) for bots. If bots use
+            voice_agent_settings.reserve_resources, it must include the webpage streamer sidecar.
         ECS_BOT_CONTAINER_NAME: name of the bot container in those task definitions (default "bot")
         ECS_SUBNETS: comma-separated subnet IDs for the task's network interface
         ECS_SECURITY_GROUPS: comma-separated security group IDs for the task's network interface
@@ -41,13 +40,9 @@ class EcsBotLauncher(BotLauncher):
 
     def launch(self, bot, *, allow_bot_runner_pool: bool = True) -> LaunchResult:
         # There is no runner pool on ECS, so allow_bot_runner_pool has no effect
-        task_definition = self._task_definition(bot)
-        if task_definition is None:
-            logger.error(f"Bot {bot.object_id} ({bot.id}) needs a webpage streamer, but ECS_TASK_DEFINITION_WEBPAGE_STREAMER is not set")
-            return LaunchResult.failed(run_task_error="ECS_TASK_DEFINITION_WEBPAGE_STREAMER is not set")
-
         # Resolve configuration first, so a configuration error isn't mistaken for a launch with an unknown outcome
         cluster = self._cluster()
+        task_definition = self._task_definition()
         client = self._client()
         try:
             response = client.run_task(
@@ -143,9 +138,7 @@ class EcsBotLauncher(BotLauncher):
             raise ImproperlyConfigured("ECS_CLUSTER must be set to launch bots via ECS")
         return cluster
 
-    def _task_definition(self, bot):
-        if bot.should_launch_webpage_streamer():
-            return os.getenv("ECS_TASK_DEFINITION_WEBPAGE_STREAMER") or None
+    def _task_definition(self):
         task_definition = os.getenv("ECS_TASK_DEFINITION")
         if not task_definition:
             raise ImproperlyConfigured("ECS_TASK_DEFINITION must be set to launch bots via ECS")
