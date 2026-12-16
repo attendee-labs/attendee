@@ -131,7 +131,7 @@ This document lists all supported environment variables for the Attendee applica
 | `ALTERNATE_LAUNCH_BOT_METHOD` | String | (None) | A second launch method, for migrating between methods. New bots are only launched with `LAUNCH_BOT_METHOD`, but bots still running under this method are found, cleaned up and terminated too. Ignored if it isn't one of the supported methods or equals `LAUNCH_BOT_METHOD`. |
 | `ECS_CLUSTER` | String | (None) | ECS cluster to run bot tasks in. Required for the `ecs` launch method. |
 | `ECS_TASK_DEFINITION` | String | (None) | Task definition (family, family:revision or ARN) for bot tasks. Required for the `ecs` launch method. The bot container must be essential. |
-| `ECS_WEBPAGE_STREAMER_TASK_DEFINITION` | String | (None) | Task definition for bots that reserve voice agent resources: the bot container plus the webpage streamer as a sidecar container, which the bot reaches at `localhost`. Without it, those bots fail to launch via ECS. |
+| `ECS_TASK_DEFINITION_WEBPAGE_STREAMER` | String | (None) | Task definition for bots that reserve voice agent resources: the bot container plus the webpage streamer as a sidecar container, which the bot reaches at `localhost`. Without it, those bots fail to launch via ECS. |
 | `ECS_BOT_CONTAINER_NAME` | String | `bot` | Name of the bot container in the ECS task definitions. |
 | `ECS_SUBNETS` | String | (None) | Comma-separated subnet IDs for bot tasks. |
 | `ECS_SECURITY_GROUPS` | String | (None) | Comma-separated security group IDs for bot tasks. |
