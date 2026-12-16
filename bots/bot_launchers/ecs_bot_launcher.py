@@ -8,7 +8,7 @@ from django.core.exceptions import ImproperlyConfigured
 from .bot_launch_rules import BotLaunchRule, BotMatcher, configured_bot_launch_rules, configured_bot_runner_pools
 from .bot_launcher import BotLauncher, BotTerminationError, LaunchResult
 from .bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner
-from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, DEFAULT_ECS_TASK_DEFINITION, describe_tasks, ecs_client, ecs_cluster, ecs_task_definition_env_var, list_task_arns, run_bot_tasks, task_tag
+from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, DEFAULT_ECS_TASK_DEFINITION, describe_tasks, ecs_client, ecs_cluster, ecs_task_definition, ecs_task_definition_env_var, list_task_arns, run_bot_tasks, task_tag
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +68,11 @@ class EcsBotLauncher(BotLauncher):
     def validate_configuration(self) -> None:
         ecs_cluster()
         ecs_bot_launch_rules()
+        # A pool without its task definition can't start runners, nor replace or stop the ones it has. A task
+        # definition that only rules use is left to fail the bots that reach those rules, e.g. the webpage streamer
+        # one in deployments that have no voice agents.
+        for pool in configured_bot_runner_pools().values():
+            ecs_task_definition(pool.ecs_task_definition)
 
     def launch(self, bot, *, allow_bot_runner_pool: bool = True) -> LaunchResult:
         try:

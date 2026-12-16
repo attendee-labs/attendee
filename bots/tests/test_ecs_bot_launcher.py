@@ -163,7 +163,12 @@ class EcsBotLauncherTest(TestCase):
             return subprocess.run([sys.executable, "-c", "import attendee.settings.base"], env=env, capture_output=True, text=True)
 
         self.assertEqual(load_settings().returncode, 0)
-        for case, env in {"invalid rules": {"BOT_LAUNCH_RULES": "[]"}, "no cluster": {"ECS_CLUSTER": ""}}.items():
+        cases = {
+            "invalid rules": {"BOT_LAUNCH_RULES": "[]"},
+            "no cluster": {"ECS_CLUSTER": ""},
+            "pool without its task definition": {"BOT_RUNNER_POOLS": '[{"name": "audio", "ecs_task_definition": "audio_only"}]'},
+        }
+        for case, env in cases.items():
             with self.subTest(case=case):
                 result = load_settings(**env)
                 self.assertNotEqual(result.returncode, 0)
