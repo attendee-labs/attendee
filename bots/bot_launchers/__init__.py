@@ -13,7 +13,7 @@ from .bot_launcher import BotLauncher, LaunchResult
 _LAUNCHER_CLASS_PATHS = {
     "celery": "bots.bot_launchers.celery_bot_launcher.CeleryBotLauncher",
     "kubernetes": "bots.bot_launchers.kubernetes_bot_launcher.KubernetesBotLauncher",
-    "docker-compose-multi-host": "bots.bot_launchers.docker_bot_launcher.DockerBotLauncher",
+    "docker-compose-multi-host": "bots.bot_launchers.docker_compose_multi_host_bot_launcher.DockerComposeMultiHostBotLauncher",
 }
 
 

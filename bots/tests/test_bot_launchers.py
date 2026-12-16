@@ -15,7 +15,7 @@ from kubernetes import client
 from bots.bot_launchers import _LAUNCHER_CLASS_PATHS, LaunchResult, enabled_launchers, get_launcher, launcher_for_this_bot, primary_launcher
 from bots.bot_launchers.bot_launcher import BotTerminationError
 from bots.bot_launchers.celery_bot_launcher import CeleryBotLauncher
-from bots.bot_launchers.docker_bot_launcher import DockerBotLauncher
+from bots.bot_launchers.docker_compose_multi_host_bot_launcher import DockerComposeMultiHostBotLauncher
 from bots.bot_launchers.kubernetes_bot_launcher import KubernetesBotLauncher
 from bots.launch_bot_utils import launch_bot
 from bots.management.commands.run_correct_failed_bot_launches import Command as CorrectFailedBotLaunchesCommand
@@ -62,17 +62,17 @@ class GetLauncherTest(BotLauncherTestCase):
 
     @override_settings(LAUNCH_BOT_METHOD="celery", LAUNCH_BOT_METHOD_FOR_THIS_BOT="docker-compose-multi-host")
     def test_launcher_for_this_bot_prefers_method_set_by_launcher(self):
-        self.assertIsInstance(launcher_for_this_bot(), DockerBotLauncher)
+        self.assertIsInstance(launcher_for_this_bot(), DockerComposeMultiHostBotLauncher)
 
     def test_capabilities(self):
-        kubernetes, docker_launcher, celery = KubernetesBotLauncher(), DockerBotLauncher(), CeleryBotLauncher()
+        kubernetes, docker_launcher, celery = KubernetesBotLauncher(), DockerComposeMultiHostBotLauncher(), CeleryBotLauncher()
         self.assertTrue(kubernetes.supports_additional_storage and kubernetes.supports_relaunch and kubernetes.process_exits_with_bot)
         for launcher in (docker_launcher, celery):
             self.assertFalse(launcher.supports_additional_storage or launcher.supports_relaunch or launcher.process_exits_with_bot)
 
     def test_webpage_streamer_hostname(self):
         self.assertEqual(KubernetesBotLauncher().webpage_streamer_hostname(self.bot), self.bot.k8s_webpage_streamer_service_hostname())
-        self.assertEqual(DockerBotLauncher().webpage_streamer_hostname(self.bot), "attendee-webpage-streamer-local")
+        self.assertEqual(DockerComposeMultiHostBotLauncher().webpage_streamer_hostname(self.bot), "attendee-webpage-streamer-local")
         self.assertEqual(CeleryBotLauncher().webpage_streamer_hostname(self.bot), "attendee-webpage-streamer-local")
 
 
@@ -196,12 +196,12 @@ class KubernetesBotLauncherTest(BotLauncherTestCase):
         self.assertEqual(json.loads(event.metadata["create_pod_result"]), create_pod_result)
 
 
-@patch("bots.bot_launchers.docker_bot_launcher.docker.from_env")
-class DockerBotLauncherTest(BotLauncherTestCase):
+@patch("bots.bot_launchers.docker_compose_multi_host_bot_launcher.docker.from_env")
+class DockerComposeMultiHostBotLauncherTest(BotLauncherTestCase):
     def test_terminate_removes_container(self, mock_from_env):
         container = mock_from_env.return_value.containers.get.return_value
 
-        DockerBotLauncher().terminate(self.bot)
+        DockerComposeMultiHostBotLauncher().terminate(self.bot)
 
         mock_from_env.return_value.containers.get.assert_called_once_with(self.bot.ephemeral_container_name())
         container.stop.assert_not_called()
@@ -210,23 +210,23 @@ class DockerBotLauncherTest(BotLauncherTestCase):
     def test_graceful_terminate_stops_container_first(self, mock_from_env):
         container = mock_from_env.return_value.containers.get.return_value
 
-        DockerBotLauncher().terminate(self.bot, graceful=True)
+        DockerComposeMultiHostBotLauncher().terminate(self.bot, graceful=True)
 
         container.stop.assert_called_once_with(timeout=60)
 
     def test_terminate_when_container_is_gone_is_fine(self, mock_from_env):
         mock_from_env.return_value.containers.get.side_effect = docker.errors.NotFound("gone")
 
-        DockerBotLauncher().terminate(self.bot)
+        DockerComposeMultiHostBotLauncher().terminate(self.bot)
 
     def test_terminate_raises_if_container_cannot_be_removed(self, mock_from_env):
         mock_from_env.return_value.containers.get.return_value.remove.side_effect = docker.errors.APIError("boom")
 
         with self.assertRaises(BotTerminationError):
-            DockerBotLauncher().terminate(self.bot)
+            DockerComposeMultiHostBotLauncher().terminate(self.bot)
 
     def test_is_running(self, mock_from_env):
-        launcher = DockerBotLauncher()
+        launcher = DockerComposeMultiHostBotLauncher()
         mock_from_env.return_value.containers.get.return_value = SimpleNamespace(status="running")
         self.assertTrue(launcher.is_running(self.bot))
         mock_from_env.return_value.containers.get.return_value = SimpleNamespace(status="exited")
