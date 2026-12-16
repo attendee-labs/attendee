@@ -1,12 +1,12 @@
 import json
 import logging
+import os
 
 from botocore.exceptions import ClientError, NoCredentialsError, ParamValidationError
 
 from .bot_launcher import BotLauncher, BotTerminationError, LaunchResult
-from .bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner, bot_runner_ecs_task_pool
-from .bot_selectors import matching_bot_selector
-from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_selector_task_definition, bot_task_definition, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag, webpage_streamer_task_definition
+from .bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner, ecs_bot_launch_rules
+from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, describe_tasks, ecs_client, ecs_cluster, ecs_task_definition_env_var, list_task_arns, run_bot_tasks, task_tag
 
 logger = logging.getLogger(__name__)
 
@@ -14,20 +14,21 @@ logger = logging.getLogger(__name__)
 class EcsBotLauncher(BotLauncher):
     """Runs the bot as an ECS task on Fargate.
 
-    Each task is started with startedBy set to the bot's object ID, which is how we find it again. When
-    USE_BOT_RUNNER_POOL is "true", bots can instead be assigned to an idle bot runner task: see
-    bot_runner_ecs_task_assigner. Those are found by the bot ID tag they get when assigned.
-    Bots that need a webpage streamer use a second task definition in which the streamer runs as a
+    Each task is started with startedBy set to the bot's object ID, which is how we find it again. Bots can instead be
+    assigned to an idle bot runner task from a pool: see bot_runner_ecs_task_assigner. Those are found by the bot ID tag
+    they get when assigned. Bots that need a webpage streamer use a task definition in which the streamer runs as a
     sidecar container, reachable from the bot container at localhost.
+
+    Which pool or task definition a bot gets is decided by bot launch rules: see bots.bot_launchers.bot_launch_rules.
+    Without BOT_LAUNCH_RULES, bots with a webpage streamer get a task from ECS_TASK_DEFINITION_WEBPAGE_STREAMER, and the
+    rest get a runner from the default pool if USE_BOT_RUNNER_POOL is "true", or else a task from ECS_TASK_DEFINITION.
 
     Configured with these environment variables:
         ECS_CLUSTER: cluster to run bot tasks in
-        ECS_TASK_DEFINITION: task definition (family, family:revision or ARN) for bots
+        ECS_TASK_DEFINITION: task definition (family, family:revision or ARN) for bots, named "default" in rules
         ECS_TASK_DEFINITION_WEBPAGE_STREAMER: task definition for bots with a webpage streamer sidecar.
             Only needed if bots use voice_agent_settings.reserve_resources.
-        ECS_TASK_DEFINITION_<NAME>: task definition for bots that the bot selector NAME matches, instead of the two
-            above. Required for each selector in BOT_SELECTOR_NAMES: see bots.bot_launchers.bot_selectors. If the
-            selector matches bots with a webpage streamer, it must have the streamer sidecar.
+        ECS_TASK_DEFINITION_<NAME>: any other task definition, which rules and pools refer to as NAME
         ECS_BOT_CONTAINER_NAME: name of the bot container in those task definitions (default "bot")
         ECS_SUBNETS: comma-separated subnet IDs for the task's network interface
         ECS_SECURITY_GROUPS: comma-separated security group IDs for the task's network interface
@@ -36,8 +37,7 @@ class EcsBotLauncher(BotLauncher):
     In the task definitions, the bot container must be essential, so the task (and its sidecar) stops when the bot exits.
 
     The bot runner pool also needs ecs:DescribeTaskDefinition and ecs:TagResource, and the create_bot_runner_ecs_tasks
-    command running to keep the pools filled. Besides the default pool, a bot selector's bots can have a pool declared
-    in BOT_RUNNER_POOL_NAMES, of runner tasks started from the selector's task definition. See bot_runner_ecs_task_assigner.
+    command running to keep the pools filled.
     """
 
     method = "ecs"
@@ -46,33 +46,44 @@ class EcsBotLauncher(BotLauncher):
     shuts_down_static_file_servers_after_an_hour = False
 
     def launch(self, bot, *, allow_bot_runner_pool: bool = True) -> LaunchResult:
-        # Which resources the bot gets, and which bot runner pool it can use, depend on the bot selector it matches
-        selector = matching_bot_selector(bot)
-        pool = bot_runner_ecs_task_pool(bot, selector) if allow_bot_runner_pool else None
-        if pool is not None:
-            return self._launch_with_runner_pool(bot, selector, pool)
-        return self._launch_dedicated_task(bot, selector)
+        # Scheduled bots, and bots being restarted, never use pools
+        use_pools = allow_bot_runner_pool and bot.join_at is None
+        for rule in ecs_bot_launch_rules():
+            if not rule.matches(bot):
+                continue
+            if rule.pool is None:
+                return self._launch_dedicated_task(bot, rule.ecs_task_definition)
+            if not use_pools:
+                continue
+            result = self._launch_with_runner_pool(bot, rule.pool)
+            if result is not None:
+                return result
 
-    def _launch_with_runner_pool(self, bot, selector: str | None, pool: str) -> LaunchResult:
-        """Assign the bot to an idle bot runner task from the pool, falling back to a dedicated task if none is available."""
+        logger.error(f"Bot {bot.object_id} ({bot.id}) was not launched by any bot launch rule")
+        return LaunchResult.failed(error="No bot launch rule launched the bot")
+
+    def _launch_with_runner_pool(self, bot, pool: str) -> LaunchResult | None:
+        """Assign the bot to an idle bot runner task from the pool. Returns None if none is available, so that the next rule applies."""
         assign_result = BotRunnerEcsTaskAssigner(self._client()).assign_bot(bot.object_id, pool)
 
         if assign_result.get("assigned"):
-            logger.info(f"Bot {bot.object_id} ({bot.id}) assigned to bot runner task {assign_result['task_arn']}")
+            logger.info(f"Bot {bot.object_id} ({bot.id}) assigned to bot runner task {assign_result['task_arn']} from pool {pool}")
             return LaunchResult.launched(assign_result=assign_result)
 
         if assign_result.get("outcome_unknown"):
-            logger.error(f"Bot {bot.object_id} ({bot.id}) may or may not have been assigned to a bot runner task: {assign_result.get('error')}. Not falling back to a dedicated task.")
+            logger.error(f"Bot {bot.object_id} ({bot.id}) may or may not have been assigned to a bot runner task: {assign_result.get('error')}. Not trying the next rule.")
             return LaunchResult.outcome_unknown(assign_result=assign_result)
 
-        logger.warning(f"Bot {bot.object_id} ({bot.id}) could not be assigned to a bot runner task: {assign_result.get('error')}. Falling back to a dedicated task.")
-        return self._launch_dedicated_task(bot, selector)
+        logger.warning(f"Bot {bot.object_id} ({bot.id}) could not be assigned to a bot runner task from pool {pool}: {assign_result.get('error')}. Trying the next rule.")
+        return None
 
-    def _launch_dedicated_task(self, bot, selector: str | None) -> LaunchResult:
-        task_definition = self._task_definition(bot, selector)
-        if task_definition is None:
-            logger.error(f"Bot {bot.object_id} ({bot.id}) needs a webpage streamer, but ECS_TASK_DEFINITION_WEBPAGE_STREAMER is not set")
-            return LaunchResult.failed(run_task_error="ECS_TASK_DEFINITION_WEBPAGE_STREAMER is not set")
+    def _launch_dedicated_task(self, bot, task_definition_name: str) -> LaunchResult:
+        env_var = ecs_task_definition_env_var(task_definition_name)
+        task_definition = os.getenv(env_var)
+        if not task_definition:
+            # Only fails the bots that reach this rule, e.g. bots with a webpage streamer when there is no task definition for them
+            logger.error(f"Bot {bot.object_id} ({bot.id}) needs task definition {task_definition_name}, but {env_var} is not set")
+            return LaunchResult.failed(run_task_error=f"{env_var} is not set")
 
         # Resolve configuration first, so a configuration error isn't mistaken for a launch with an unknown outcome
         cluster = ecs_cluster()
@@ -139,13 +150,6 @@ class EcsBotLauncher(BotLauncher):
 
     def _client(self):
         return ecs_client()
-
-    def _task_definition(self, bot, selector: str | None):
-        if selector is not None:
-            return bot_selector_task_definition(selector)
-        if bot.should_launch_webpage_streamer():
-            return webpage_streamer_task_definition()
-        return bot_task_definition()
 
     def _started_by(self, bot):
         # startedBy allows up to 36 letters, numbers, hyphens and underscores. Object IDs fit and are unique.

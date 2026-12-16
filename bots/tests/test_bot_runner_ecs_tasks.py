@@ -1,4 +1,5 @@
 import itertools
+import json
 import os
 import threading
 from unittest.mock import patch
@@ -36,16 +37,23 @@ ECS_ENV = {
     "USE_BOT_RUNNER_POOL": "true",
 }
 
-# Voice agents and audio-only bots each get their own task definition, and a pool named differently from the selector
-SELECTOR_ENV = {
-    "BOT_SELECTOR_NAMES": "voice_agent,audio_only",
-    "BOT_SELECTOR_VOICE_AGENT": '{"has_webpage_streamer": true}',
+# Voice agents and audio-only bots each have a pool and a task definition. Audio-only bots fall through to the main pool.
+RULES_ENV = {
     "ECS_TASK_DEFINITION_VOICE_AGENT": f"{STREAMER_FAMILY}:3",
-    "BOT_SELECTOR_AUDIO_ONLY": '{"recording_type": ["audio_only", "no_recording"]}',
     "ECS_TASK_DEFINITION_AUDIO_ONLY": f"{SMALL_FAMILY}:2",
-    "BOT_RUNNER_POOL_NAMES": "voice,audio",
-    "BOT_RUNNER_POOL_VOICE_SELECTOR": "voice_agent",
-    "BOT_RUNNER_POOL_AUDIO_SELECTOR": "audio_only",
+    "BOT_LAUNCH_RULES": json.dumps(
+        [
+            {"match": {"has_webpage_streamer": True}, "pool": "voice"},
+            {"match": {"has_webpage_streamer": True}, "ecs_task_definition": "voice_agent"},
+            {"match": {"recording_type": ["audio_only", "no_recording"]}, "pool": "audio"},
+            {"match": {}, "pool": "main"},
+            {"match": {}, "ecs_task_definition": "default"},
+        ]
+    ),
+    "BOT_RUNNER_POOL_NAMES": "voice,audio,main",
+    "BOT_RUNNER_POOL_VOICE_ECS_TASK_DEFINITION": "voice_agent",
+    "BOT_RUNNER_POOL_AUDIO_ECS_TASK_DEFINITION": "audio_only",
+    "BOT_RUNNER_POOL_MAIN_ECS_TASK_DEFINITION": "default",
 }
 
 
@@ -141,7 +149,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         self.addCleanup(run_bot_patcher.stop)
 
     def _delete_redis_keys(self):
-        keys = list(self.redis_client.scan_iter("bot_runner_ecs_tasks:*")) + [bot_runner_pool_launch_counts_redis_key(pool) for pool in (DEFAULT_BOT_RUNNER_POOL, "voice", "audio")]
+        keys = list(self.redis_client.scan_iter("bot_runner_ecs_tasks:*")) + [bot_runner_pool_launch_counts_redis_key(pool) for pool in (DEFAULT_BOT_RUNNER_POOL, "voice", "audio", "main")]
         self.redis_client.delete(*keys)
 
     def _maintain_pool(self, desired_count, pool=DEFAULT_BOT_RUNNER_POOL):
@@ -243,23 +251,29 @@ class BotRunnerEcsTaskPoolTest(TestCase):
     def _audio_only_bot(self):
         return Bot.objects.create(project=self.bot.project, meeting_url=self.bot.meeting_url, settings={"recording_settings": {"format": "mp3"}})
 
-    def _use_selectors(self, **extra_env):
-        env_patcher = patch.dict(os.environ, {**SELECTOR_ENV, **extra_env})
+    def _use_rules(self, **extra_env):
+        env_patcher = patch.dict(os.environ, {**RULES_ENV, **extra_env})
         env_patcher.start()
         self.addCleanup(env_patcher.stop)
 
-    def test_each_declared_pool_serves_its_selector(self):
-        self._use_selectors()
-        runners = {}
-        for pool, family, revision in ((DEFAULT_BOT_RUNNER_POOL, FAMILY, 7), ("voice", STREAMER_FAMILY, 3), ("audio", SMALL_FAMILY, 2)):
-            self._maintain_pool(1, pool=pool)
-            (runner,) = [task for task in self.ecs.runner_tasks() if task_tag(task, "attendee-bot-runner-pool") == pool]
-            self.assertEqual(runner["taskDefinitionArn"], f"{TASK_DEFINITION_ARN_PREFIX}{family}:{revision}")
-            self.assertEqual(runner["command"], ["python", "manage.py", "wait_for_bot_runner_ecs_task_assignment", "--pool", pool])
-            register_idle_runner(self.redis_client, idle_runners_key(pool, family, revision), runner["taskArn"])
-            runners[pool] = runner
+    def _start_runner(self, pool, family, revision):
+        self._maintain_pool(1, pool=pool)
+        (runner,) = [task for task in self.ecs.runner_tasks() if task_tag(task, "attendee-bot-runner-pool") == pool]
+        register_idle_runner(self.redis_client, idle_runners_key(pool, family, revision), runner["taskArn"])
+        return runner
 
-        bots = {"voice": self._streamer_bot(), "audio": self._audio_only_bot(), DEFAULT_BOT_RUNNER_POOL: self.bot}
+    def _task_definition_of(self, result):
+        return self.ecs.tasks[result.details["task_arns"][0]]["taskDefinitionArn"].removeprefix(TASK_DEFINITION_ARN_PREFIX)
+
+    def test_rules_send_bots_to_their_pools(self):
+        self._use_rules()
+        runners = {}
+        for pool, family, revision in (("voice", STREAMER_FAMILY, 3), ("audio", SMALL_FAMILY, 2), ("main", FAMILY, 7)):
+            runners[pool] = self._start_runner(pool, family, revision)
+            self.assertEqual(runners[pool]["taskDefinitionArn"], f"{TASK_DEFINITION_ARN_PREFIX}{family}:{revision}")
+            self.assertEqual(runners[pool]["command"], ["python", "manage.py", "wait_for_bot_runner_ecs_task_assignment", "--pool", pool])
+
+        bots = {"voice": self._streamer_bot(), "audio": self._audio_only_bot(), "main": self.bot}
         for pool, bot in bots.items():
             with self.subTest(pool=pool):
                 result = launch_bot(bot)
@@ -267,73 +281,78 @@ class BotRunnerEcsTaskPoolTest(TestCase):
                 # Each pool is sized from its own launches
                 self.assertEqual(get_bot_runner_pool_launch_counts(pool), {"assigned": 1})
 
-    def test_bot_gets_its_selectors_task_definition_when_its_pool_is_empty(self):
-        self._use_selectors()
-        self._start_registered_runners(1)
+    def test_bot_falls_through_to_the_next_rule_when_its_pool_is_empty(self):
+        self._use_rules()
+        main_runner = self._start_runner("main", FAMILY, 7)
 
         result = launch_bot(self._audio_only_bot())
-
-        self.assertEqual(self.ecs.tasks[result.details["task_arns"][0]]["taskDefinitionArn"], f"{TASK_DEFINITION_ARN_PREFIX}{SMALL_FAMILY}:2")
-        self.assertEqual(self.redis_client.zcard(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7)), 1)
+        self.assertEqual(result.details["assign_result"]["task_arn"], main_runner["taskArn"])
         self.assertEqual(get_bot_runner_pool_launch_counts("audio"), {"not_assigned": 1})
 
-    def test_bot_whose_selector_has_no_pool_gets_a_dedicated_task_without_asking_a_pool(self):
-        self._use_selectors(BOT_RUNNER_POOL_NAMES="voice")
-        self._start_registered_runners(1)
-
+        # With both pools empty, it reaches the last rule
         result = launch_bot(self._audio_only_bot())
+        self.assertEqual(self._task_definition_of(result), f"{FAMILY}:7")
+        self.assertEqual(get_bot_runner_pool_launch_counts("main"), {"assigned": 1, "not_assigned": 1})
 
-        self.assertEqual(self.ecs.tasks[result.details["task_arns"][0]]["taskDefinitionArn"], f"{TASK_DEFINITION_ARN_PREFIX}{SMALL_FAMILY}:2")
-        for pool in (DEFAULT_BOT_RUNNER_POOL, "voice", "audio"):
-            self.assertEqual(get_bot_runner_pool_launch_counts(pool), {})
+    def test_bot_gets_a_dedicated_task_from_the_first_task_definition_rule_it_reaches(self):
+        self._use_rules()
+        self._start_runner("main", FAMILY, 7)
+
+        result = launch_bot(self._streamer_bot())
+
+        self.assertEqual(self._task_definition_of(result), f"{STREAMER_FAMILY}:3")
+        self.assertEqual(get_bot_runner_pool_launch_counts("voice"), {"not_assigned": 1})
+        self.assertEqual(get_bot_runner_pool_launch_counts("main"), {})
 
     def test_invalid_bot_runner_pools_are_errors(self):
-        self._use_selectors()
+        self._use_rules()
         cases = {
-            "no selector": {"BOT_RUNNER_POOL_AUDIO_SELECTOR": ""},
-            "unknown selector": {"BOT_RUNNER_POOL_AUDIO_SELECTOR": "audio"},
-            "two pools for one selector": {"BOT_RUNNER_POOL_AUDIO_SELECTOR": "voice_agent"},
-            "duplicate name": {"BOT_RUNNER_POOL_NAMES": "audio,audio"},
-            "reserved name": {"BOT_RUNNER_POOL_NAMES": "default", "BOT_RUNNER_POOL_DEFAULT_SELECTOR": "audio_only"},
-            "invalid name": {"BOT_RUNNER_POOL_NAMES": "Audio"},
+            "no task definition": {"BOT_RUNNER_POOL_AUDIO_ECS_TASK_DEFINITION": ""},
+            "used but not declared": {"BOT_RUNNER_POOL_NAMES": "voice,main"},
+            "declared but not used": {"BOT_RUNNER_POOL_NAMES": "voice,audio,main,spare", "BOT_RUNNER_POOL_SPARE_ECS_TASK_DEFINITION": "default"},
+            "declared without rules": {"BOT_LAUNCH_RULES": ""},
+            "duplicate name": {"BOT_RUNNER_POOL_NAMES": "voice,audio,main,audio"},
+            "reserved name": {"BOT_RUNNER_POOL_NAMES": "voice,audio,main,default", "BOT_RUNNER_POOL_DEFAULT_ECS_TASK_DEFINITION": "default"},
+            "invalid name": {"BOT_RUNNER_POOL_NAMES": "voice,audio,main,spare-pool"},
         }
         for case, env in cases.items():
             with self.subTest(case=case), patch.dict(os.environ, env), self.assertRaises(ImproperlyConfigured):
                 CreateBotRunnerEcsTasksCommand()._bot_runner_pools()
 
-    def test_bots_with_a_webpage_streamer_and_no_selector_get_a_dedicated_task(self):
+    def test_without_rules_bots_with_a_webpage_streamer_get_a_dedicated_task(self):
         self._start_registered_runners(1)
 
         result = launch_bot(self._streamer_bot())
 
-        self.assertEqual(self.ecs.tasks[result.details["task_arns"][0]]["taskDefinitionArn"], f"{TASK_DEFINITION_ARN_PREFIX}{STREAMER_FAMILY}:3")
+        self.assertEqual(self._task_definition_of(result), f"{STREAMER_FAMILY}:3")
         self.assertEqual(self.redis_client.zcard(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7)), 1)
         self.assertEqual(get_bot_runner_pool_launch_counts(), {})
 
     def test_pools_are_sized_separately(self):
-        self._use_selectors()
-        sizers = {pool: BotRunnerPoolSizer(pool, min_size=0, max_size=10, peak_launch_multiplier=2, peak_launch_lookback_cycles=3, hold_max_size_seconds=0) for pool in (DEFAULT_BOT_RUNNER_POOL, "audio")}
+        self._use_rules()
+        sizers = {pool: BotRunnerPoolSizer(pool, min_size=0, max_size=10, peak_launch_multiplier=2, peak_launch_lookback_cycles=3, hold_max_size_seconds=0) for pool in ("voice", "audio", "main")}
         for sizer in sizers.values():
             sizer.desired_pool_size()
 
         launch_bot(self._audio_only_bot())
 
-        self.assertEqual(sizers[DEFAULT_BOT_RUNNER_POOL].desired_pool_size(), 0)
-        self.assertEqual(sizers["audio"].desired_pool_size(), 2)
+        # The bot asked both pools it fell through
+        self.assertEqual({pool: sizer.desired_pool_size() for pool, sizer in sizers.items()}, {"voice": 0, "audio": 2, "main": 2})
 
     def test_pool_manager_keeps_the_declared_pools(self):
-        self._use_selectors(BOT_RUNNER_POOL_AUDIO_MIN_SIZE="2", BOT_RUNNER_POOL_AUDIO_MAX_SIZE="8")
         command = CreateBotRunnerEcsTasksCommand()
         opts = {"desired_count": None, "min_size": None, "max_size": None}
-
-        self.assertEqual(command._bot_runner_pools(), [DEFAULT_BOT_RUNNER_POOL, "voice", "audio"])
+        self.assertEqual(command._bot_runner_pools(), [DEFAULT_BOT_RUNNER_POOL])
         self.assertEqual(command._pool_size_limits(DEFAULT_BOT_RUNNER_POOL, opts), (1, 5))
+
+        self._use_rules(BOT_RUNNER_POOL_AUDIO_MIN_SIZE="2", BOT_RUNNER_POOL_AUDIO_MAX_SIZE="8")
+        self.assertEqual(command._bot_runner_pools(), ["voice", "audio", "main"])
         # Off until they are sized
         self.assertEqual(command._pool_size_limits("voice", opts), (0, 0))
         self.assertEqual(command._pool_size_limits("audio", opts), (2, 8))
 
     def test_pools_with_the_same_task_definition_keep_their_runners_apart(self):
-        self._use_selectors(ECS_TASK_DEFINITION_VOICE_AGENT=f"{SMALL_FAMILY}:2")
+        self._use_rules(BOT_RUNNER_POOL_VOICE_ECS_TASK_DEFINITION="audio_only")
         command = CreateBotRunnerEcsTasksCommand()
 
         for _ in range(2):
@@ -344,13 +363,13 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         self.assertEqual(sorted(pools), ["audio", "audio", "voice"])
 
     def test_pool_manager_stops_idle_runners_of_removed_pools(self):
-        self._use_selectors()
+        self._use_rules()
         self._maintain_pool(2, pool="audio")
         idle, starting = self.ecs.runner_tasks()
         register_idle_runner(self.redis_client, idle_runners_key("audio", SMALL_FAMILY, 2), idle["taskArn"])
 
-        # The selector stays, but its pool is removed
-        with patch.dict(os.environ, {"BOT_RUNNER_POOL_NAMES": "voice"}):
+        rules_without_audio = json.dumps([rule for rule in json.loads(RULES_ENV["BOT_LAUNCH_RULES"]) if rule.get("pool") != "audio"])
+        with patch.dict(os.environ, {"BOT_LAUNCH_RULES": rules_without_audio, "BOT_RUNNER_POOL_NAMES": "voice,main"}):
             command = CreateBotRunnerEcsTasksCommand()
             command._clean_up_removed_bot_runner_pools(command._bot_runner_pools())
 

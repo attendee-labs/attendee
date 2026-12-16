@@ -115,19 +115,31 @@ class EcsBotLauncherTest(TestCase):
 
         self.assertTrue(result.is_failed)
 
-    def test_bot_matched_by_a_selector_uses_its_task_definition(self):
+    def test_first_matching_launch_rule_picks_the_task_definition(self):
         self.bot.settings = {"recording_settings": {"format": "mp3"}}
         self.bot.save()
-        selector_env = {"BOT_SELECTOR_NAMES": "audio_only", "BOT_SELECTOR_AUDIO_ONLY": '{"recording_type": "audio_only"}', "ECS_TASK_DEFINITION_AUDIO_ONLY": "attendee-bot-small:2"}
+        rules = '[{"match": {"recording_format": "webm"}, "ecs_task_definition": "default"}, {"match": {"recording_type": "audio_only"}, "ecs_task_definition": "Audio_Only"}, {"match": {}, "ecs_task_definition": "default"}]'
         self._expect_run_task(task_definition="attendee-bot-small:2")
 
-        with patch.dict(os.environ, selector_env):
+        with patch.dict(os.environ, {"BOT_LAUNCH_RULES": rules, "ECS_TASK_DEFINITION_AUDIO_ONLY": "attendee-bot-small:2"}):
             self.assertEqual(self.launcher.launch(self.bot).outcome, "launched")
 
-            with patch.dict(os.environ, {"ECS_TASK_DEFINITION_AUDIO_ONLY": ""}), self.assertRaises(ImproperlyConfigured):
-                self.launcher.launch(self.bot)
+            # Only the bots that reach a rule whose task definition isn't set fail
+            with patch.dict(os.environ, {"ECS_TASK_DEFINITION_AUDIO_ONLY": ""}):
+                self.assertEqual(self.launcher.launch(self.bot).details, {"run_task_error": "ECS_TASK_DEFINITION_AUDIO_ONLY is not set"})
 
         self.stubber.assert_no_pending_responses()
+
+    def test_launch_fails_if_no_rule_launches_the_bot(self):
+        with patch.dict(os.environ, {"BOT_LAUNCH_RULES": '[{"match": {"recording_format": "mp3"}, "ecs_task_definition": "default"}]'}):
+            result = self.launcher.launch(self.bot)
+
+        self.assertTrue(result.is_failed)
+        self.stubber.assert_no_pending_responses()
+
+    def test_invalid_launch_rules_are_a_configuration_error(self):
+        with patch.dict(os.environ, {"BOT_LAUNCH_RULES": '[{"match": {}, "pool": "audio"}]'}), self.assertRaises(ImproperlyConfigured):
+            self.launcher.launch(self.bot)
 
     def test_launch_without_cluster_is_a_configuration_error(self):
         with patch.dict(os.environ, {"ECS_CLUSTER": ""}):

@@ -29,24 +29,22 @@ def ecs_cluster():
     return cluster
 
 
-def bot_task_definition():
-    task_definition = os.getenv("ECS_TASK_DEFINITION")
-    if not task_definition:
-        raise ImproperlyConfigured("ECS_TASK_DEFINITION must be set to launch bots via ECS")
-    return task_definition
+# The task definition name for ECS_TASK_DEFINITION
+DEFAULT_ECS_TASK_DEFINITION = "default"
 
 
-def webpage_streamer_task_definition():
-    """The task definition for bots with a webpage streamer sidecar, or None if there isn't one."""
-    return os.getenv("ECS_TASK_DEFINITION_WEBPAGE_STREAMER") or None
+def ecs_task_definition_env_var(name: str) -> str:
+    """Task definitions are referred to by name: "default" is ECS_TASK_DEFINITION, and any other name, e.g.
+    "webpage_streamer", is ECS_TASK_DEFINITION_<NAME>, e.g. ECS_TASK_DEFINITION_WEBPAGE_STREAMER."""
+    return "ECS_TASK_DEFINITION" if name == DEFAULT_ECS_TASK_DEFINITION else f"ECS_TASK_DEFINITION_{name.upper()}"
 
 
-def bot_selector_task_definition(selector: str):
-    """The task definition for bots that this bot selector matches. See bots.bot_launchers.bot_selectors."""
-    env_var = f"ECS_TASK_DEFINITION_{selector.upper()}"
+def ecs_task_definition(name: str) -> str:
+    """The task definition (family, family:revision or ARN) with this name. Raises ImproperlyConfigured if it isn't set."""
+    env_var = ecs_task_definition_env_var(name)
     task_definition = os.getenv(env_var)
     if not task_definition:
-        raise ImproperlyConfigured(f"{env_var} must be set to launch bots that bot selector {selector} matches via ECS")
+        raise ImproperlyConfigured(f"{env_var} must be set to launch bots via ECS with task definition {name}")
     return task_definition
 
 
