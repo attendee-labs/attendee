@@ -5,10 +5,10 @@ import os
 from botocore.exceptions import ClientError, NoCredentialsError, ParamValidationError
 from django.core.exceptions import ImproperlyConfigured
 
-from .bot_launch_rules import BotLaunchRule, BotMatcher, configured_bot_launch_rules
+from .bot_launch_rules import BotLaunchRule, BotMatcher, configured_bot_launch_rules, configured_bot_runner_pools
 from .bot_launcher import BotLauncher, BotTerminationError, LaunchResult
 from .bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner
-from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, DEFAULT_ECS_TASK_DEFINITION, declared_bot_runner_pools, describe_tasks, ecs_client, ecs_cluster, ecs_task_definition_env_var, list_task_arns, run_bot_tasks, task_tag
+from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, DEFAULT_ECS_TASK_DEFINITION, describe_tasks, ecs_client, ecs_cluster, ecs_task_definition_env_var, list_task_arns, run_bot_tasks, task_tag
 
 logger = logging.getLogger(__name__)
 
@@ -24,17 +24,17 @@ def ecs_bot_launch_rules() -> list[BotLaunchRule]:
     """The bot launch rules for ECS: BOT_LAUNCH_RULES, or without it, _DEFAULT_ECS_BOT_LAUNCH_RULES, which use no pools.
     Raises ImproperlyConfigured if they, or the pools they use, are invalid."""
     rules = configured_bot_launch_rules() or _DEFAULT_ECS_BOT_LAUNCH_RULES
-    declared_pools = declared_bot_runner_pools()
-    used_pools = {rule.bot_runner_pool for rule in rules if rule.bot_runner_pool is not None}
-    for pool in used_pools - set(declared_pools):
-        raise ImproperlyConfigured(f"BOT_LAUNCH_RULES uses bot runner pool {pool}, which isn't in BOT_RUNNER_POOL_NAMES")
+    pools = configured_bot_runner_pools()
+    for rule in rules:
+        if rule.bot_runner_pool is not None and rule.bot_runner_pool not in pools:
+            raise ImproperlyConfigured(f"BOT_LAUNCH_RULES uses bot runner pool {rule.bot_runner_pool}, which isn't in BOT_RUNNER_POOLS")
     return rules
 
 
 def bot_runner_ecs_task_pools() -> list[str]:
-    """The pools for the pool manager to keep: the ones declared in BOT_RUNNER_POOL_NAMES, which rules use."""
+    """The names of the pools for the pool manager to keep, from BOT_RUNNER_POOLS."""
     ecs_bot_launch_rules()
-    return list(declared_bot_runner_pools())
+    return list(configured_bot_runner_pools())
 
 
 class EcsBotLauncher(BotLauncher):

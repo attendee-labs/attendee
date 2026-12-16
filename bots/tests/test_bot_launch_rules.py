@@ -5,7 +5,7 @@ from unittest.mock import patch
 from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase
 
-from bots.bot_launchers.bot_launch_rules import BOT_TRAITS, configured_bot_launch_rules
+from bots.bot_launchers.bot_launch_rules import BOT_TRAITS, BotRunnerPool, configured_bot_launch_rules, configured_bot_runner_pools
 from bots.models import Bot, MeetingTypes, Organization, Project, RecordingFormats, RecordingTypes
 
 
@@ -76,6 +76,41 @@ class BotLaunchRulesTest(TestCase):
         for case, rules in cases.items():
             with self.subTest(case=case), self._rules(rules), self.assertRaises(ImproperlyConfigured):
                 configured_bot_launch_rules()
+
+    def test_bot_runner_pools(self):
+        with patch.dict(os.environ, {"BOT_RUNNER_POOLS": ""}):
+            self.assertEqual(configured_bot_runner_pools(), {})
+
+        pools = [{"name": "Audio", "ecs_task_definition": "Audio_Only", "min_size": 1, "max_size": 5}, {"name": "voice", "ecs_task_definition": "voice_agent"}]
+        with patch.dict(os.environ, {"BOT_RUNNER_POOLS": json.dumps(pools)}):
+            self.assertEqual(
+                list(configured_bot_runner_pools().values()),
+                # Names are case-insensitive, and pools are off until sized
+                [BotRunnerPool("audio", "audio_only", 1, 5), BotRunnerPool("voice", "voice_agent", 0, 0)],
+            )
+
+    def test_invalid_bot_runner_pools_are_errors(self):
+        cases = {
+            "not json": "[{name: audio}]",
+            "not a list": '{"name": "audio", "ecs_task_definition": "audio_only"}',
+            "not an object": '["audio"]',
+            "no name": [{"ecs_task_definition": "audio_only"}],
+            "no task definition": [{"name": "audio"}],
+            "unknown key": [{"name": "audio", "ecs_task_definition": "audio_only", "size": 2}],
+            "invalid name": [{"name": "audio-only", "ecs_task_definition": "audio_only"}],
+            "reserved name": [{"name": "Default", "ecs_task_definition": "audio_only"}],
+            "invalid task definition name": [{"name": "audio", "ecs_task_definition": "attendee-bot:7"}],
+            "duplicate name": [{"name": "audio", "ecs_task_definition": "audio_only"}, {"name": "AUDIO", "ecs_task_definition": "default"}],
+            "negative size": [{"name": "audio", "ecs_task_definition": "audio_only", "min_size": -1}],
+            "size not a number": [{"name": "audio", "ecs_task_definition": "audio_only", "max_size": "5"}],
+            "size not a whole number": [{"name": "audio", "ecs_task_definition": "audio_only", "max_size": 2.5}],
+            "size a boolean": [{"name": "audio", "ecs_task_definition": "audio_only", "max_size": True}],
+            "min above max": [{"name": "audio", "ecs_task_definition": "audio_only", "min_size": 3, "max_size": 2}],
+        }
+        for case, pools in cases.items():
+            value = pools if isinstance(pools, str) else json.dumps(pools)
+            with self.subTest(case=case), patch.dict(os.environ, {"BOT_RUNNER_POOLS": value}), self.assertRaises(ImproperlyConfigured):
+                configured_bot_runner_pools()
 
     def test_allowed_trait_values_match_the_enums(self):
         self.assertEqual(set(BOT_TRAITS["meeting_platform"].allowed_values), set(MeetingTypes.values))

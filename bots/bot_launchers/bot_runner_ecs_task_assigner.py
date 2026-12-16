@@ -12,7 +12,7 @@ ECS has neither, so both go through Redis:
   only that runner reads.
 - A runner that finds itself removed from the set and isn't sent a bot exits, so that it can't be claimed and then left idle.
 
-Each pool's runners start from its task definition (see ecs_utils.declared_bot_runner_pools), are tagged with their
+Each pool's runners start from its task definition (see BOT_RUNNER_POOLS in bots.bot_launchers.bot_launch_rules), are tagged with their
 pool, and have their own idle sets. The pools are kept at the right size by the create_bot_runner_ecs_tasks command.
 """
 

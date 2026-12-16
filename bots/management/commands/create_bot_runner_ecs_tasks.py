@@ -2,6 +2,7 @@ import logging
 
 from botocore.exceptions import ClientError
 
+from bots.bot_launchers.bot_launch_rules import configured_bot_runner_pools
 from bots.bot_launchers.bot_runner_ecs_task_assigner import (
     bot_runner_command,
     get_redis_client,
@@ -26,7 +27,7 @@ def _task_definition_family_and_revision(task_definition_arn: str) -> tuple[str,
 
 
 class Command(BotRunnerPoolManager):
-    """The ECS version of create_bot_runner_pods, which also keeps the pools declared in BOT_RUNNER_POOL_NAMES.
+    """The ECS version of create_bot_runner_pods, which keeps the pools declared in BOT_RUNNER_POOLS.
     See bots.bot_launchers.bot_runner_ecs_task_assigner."""
 
     help = "Maintains pools of idle ECS bot runner tasks"
@@ -39,6 +40,10 @@ class Command(BotRunnerPoolManager):
 
     def _bot_runner_pools(self) -> list[str]:
         return bot_runner_ecs_task_pools()
+
+    def _pool_size_limits(self, pool: str, opts) -> tuple[int, int]:
+        bot_runner_pool = configured_bot_runner_pools()[pool]
+        return bot_runner_pool.min_size, bot_runner_pool.max_size
 
     def _get_unassigned_bot_runner_tasks(self) -> list[dict]:
         """Runner tasks in the cluster that aren't stopping and haven't been assigned a bot, from every pool."""
@@ -65,7 +70,7 @@ class Command(BotRunnerPoolManager):
         return True
 
     def _clean_up_removed_bot_runner_pools(self, pools: list[str]):
-        """Stop the idle runners of pools that are gone, because they were removed from BOT_RUNNER_POOL_NAMES."""
+        """Stop the idle runners of pools that are gone, because they were removed from BOT_RUNNER_POOLS."""
         for task in self._get_unassigned_bot_runner_tasks():
             if task_tag(task, BOT_RUNNER_POOL_TAG_KEY) in pools:
                 continue
