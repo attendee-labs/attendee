@@ -2138,6 +2138,10 @@ function handleRosterUpdate(eventDataObject) {
 const subCodeValueForDeniedRequestToJoin = 5854;
 const subCodeForAnonymousJoinDisabledForTenantByPolicy = 5723;
 const subCodeForAnonymousJoinDisabledForMeetingUseEmailOTP = 5761;
+// Teams refuses anonymous joins to streaming enabled meetings, such as town halls, with these sub codes:
+// 5120 - "Unable to add participant to lobby for streaming enabled meeting."
+// 5134 - "Anonymous user cannot start the meeting, and lobby is disabled for streaming enabled meeting."
+const subCodesForStreamingMeetingJoinRefused = [5120, 5134];
 const subCodeForRemovedFromConversationByAnotherParticipant = 5000;
 const subCodeForRemovedFromConversationByAnotherParticipantAlternate = 5300;
 const subCodeForNoNonHiddenParticipantsInTheIncomingRoster = 5020;
@@ -2210,6 +2214,21 @@ function handleConversationEnd(eventDataObject) {
             change: 'request_to_join_denied',
             meetingId: meetingId,
             remover: remover
+        });
+        return;
+    }
+
+    if (subCodesForStreamingMeetingJoinRefused.includes(subCode))
+    {
+        // The join flow turns this into an unsupported meeting type error, instead of treating it as the meeting ending.
+        window.ws?.sendJson({
+            type: 'MeetingStatusChange',
+            change: 'failed_to_join',
+            reason: {
+                method: 'streaming_meeting_join_refused',
+                subCode: subCode,
+                phrase: eventDataObjectBody?.phrase
+            }
         });
         return;
     }
@@ -3919,6 +3938,69 @@ class CallManager {
         // 15 - NegotiatingEncryptionLobby
 
         return this.activeCall.state;
+    }
+
+    // When the call ended without connecting, returns why, from the result of the join request in Teams' telemetry for the call.
+    // isStreamingMeetingJoinRefused says whether Teams refused the join because the meeting is streaming enabled. Teams does not
+    // always send the conversation end message that handleConversationEnd reports this from.
+    getJoinFailure() {
+        this.setActiveCall();
+        // 7 - Disconnected
+        if (!this.activeCall || this.activeCall.state !== 7) {
+            return;
+        }
+
+        const signalingSessions = this.activeCall.signalingAgent?.signalingSessions;
+        if (!signalingSessions) {
+            return;
+        }
+
+        const sessions = signalingSessions instanceof Map ? Array.from(signalingSessions.values()) : Object.values(signalingSessions);
+        for (const session of sessions) {
+            const telemetryData = session?.telemetryHelper?.telemetryData;
+            if (telemetryData?.SubCode) {
+                return {
+                    isStreamingMeetingJoinRefused: subCodesForStreamingMeetingJoinRefused.includes(telemetryData.SubCode),
+                    code: telemetryData.Code,
+                    subCode: telemetryData.SubCode,
+                    phrase: telemetryData.ResultDetail,
+                };
+            }
+        }
+    }
+
+    getMeetingType() {
+        this.setActiveCall();
+        if (!this.activeCall) {
+            return;
+        }
+
+        const call = this.activeCall;
+
+        // The Teams client tells meeting types apart by the id of the template the meeting was created from.
+        // These ids are constants in the Teams client bundle. A normal meeting has no template or some other one.
+        const templateId = call.meetingDetails?.templateDetails?.id;
+        if (templateId === 'firstparty_21f91ef7-6265-4064-b78b-41ab66889d90') {
+            return 'town_hall';
+        }
+        if (templateId === 'firstparty_d892ef44-003e-480c-9929-07349265a2e2') {
+            return 'webinar';
+        }
+        if (templateId === 'firstparty_0ed30173-db37-4be4-8021-0bc13acf1546') {
+            return 'immersive_event';
+        }
+
+        // The Teams client also treats these as marking a town hall
+        if (call.conversationType === 'scheduledTownhall' || call.meetingDetails?.meetingCapability?.forceAttendeeStreaming) {
+            return 'town_hall';
+        }
+
+        // Legacy live events
+        if (call.isBroadcast || call.meetingDetails?.meetingType === 'Broadcast') {
+            return 'live_event';
+        }
+
+        return 'meeting';
     }
 
     getCurrentUserId() {

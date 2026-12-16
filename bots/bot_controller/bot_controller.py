@@ -2149,6 +2149,21 @@ class BotController:
             self.cleanup()
             return
 
+        if message.get("message") == BotAdapter.Messages.UNSUPPORTED_MEETING_TYPE:
+            logger.info(f"Received message that the meeting type is not supported. Meeting type: {message.get('meeting_type')}, join failure sub code: {message.get('join_failure_sub_code')}")
+            event_metadata = {"meeting_type": message.get("meeting_type")}
+            # The platform's reason for refusing the join, when it refused it
+            if message.get("join_failure_sub_code") is not None:
+                event_metadata["join_failure_sub_code"] = message.get("join_failure_sub_code")
+            BotEventManager.create_event(
+                bot=self.bot_in_db,
+                event_type=BotEventTypes.COULD_NOT_JOIN,
+                event_sub_type=BotEventSubTypes.COULD_NOT_JOIN_MEETING_UNSUPPORTED_MEETING_TYPE,
+                event_metadata=event_metadata,
+            )
+            self.cleanup()
+            return
+
         if message.get("message") == BotAdapter.Messages.MEETING_NOT_FOUND:
             logger.info("Received message that meeting not found")
             BotEventManager.create_event(
