@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 GRACEFUL_STOP_TIMEOUT_SECONDS = 60
 
 
-class DockerBotLauncher(BotLauncher):
+class DockerComposeMultiHostBotLauncher(BotLauncher):
     """Runs the bot in an ephemeral Docker container started by a worker on a bot launcher VM.
 
     The container is named after the bot (Bot.ephemeral_container_name), which is how we find it again.
