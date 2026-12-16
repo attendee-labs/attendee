@@ -22,8 +22,8 @@ Bot launch rules (see bots.bot_launchers.bot_launch_rules) send bots to pools by
 
 A pool's runners start from the task definition with that name (see ecs_utils.ecs_task_definition), so pick one that
 has what the bots the rules send there need: e.g. the webpage streamer sidecar. Without BOT_LAUNCH_RULES there is just
-the default pool, of runners from ECS_TASK_DEFINITION, for bots without a webpage streamer when USE_BOT_RUNNER_POOL is
-"true". Runner tasks are tagged with their pool, and each pool has its own idle sets.
+the default pool, of runners from ECS_TASK_DEFINITION, for unscheduled bots without a webpage streamer when
+USE_BOT_RUNNER_POOL is "true". Runner tasks are tagged with their pool, and each pool has its own idle sets.
 
 The pools are kept at the right size by the create_bot_runner_ecs_tasks command.
 """
@@ -100,7 +100,7 @@ def _declared_bot_runner_pools() -> dict[str, str]:
 
 def _default_ecs_bot_launch_rules() -> list[BotLaunchRule]:
     # The default pool's runners start from ECS_TASK_DEFINITION, which has no webpage streamer sidecar
-    pool_rules = [BotLaunchRule(BotMatcher({"has_webpage_streamer": (False,)}), bot_runner_pool=DEFAULT_BOT_RUNNER_POOL)] if os.getenv("USE_BOT_RUNNER_POOL", "false") == "true" else []
+    pool_rules = [BotLaunchRule(BotMatcher({"has_webpage_streamer": (False,), "is_scheduled": (False,)}), bot_runner_pool=DEFAULT_BOT_RUNNER_POOL)] if os.getenv("USE_BOT_RUNNER_POOL", "false") == "true" else []
     return pool_rules + [
         BotLaunchRule(BotMatcher({"has_webpage_streamer": (True,)}), ecs_task_definition="webpage_streamer"),
         BotLaunchRule(BotMatcher({}), ecs_task_definition=DEFAULT_ECS_TASK_DEFINITION),

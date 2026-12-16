@@ -21,7 +21,8 @@ class EcsBotLauncher(BotLauncher):
 
     Which pool or task definition a bot gets is decided by bot launch rules: see bots.bot_launchers.bot_launch_rules.
     Without BOT_LAUNCH_RULES, bots with a webpage streamer get a task from ECS_TASK_DEFINITION_WEBPAGE_STREAMER, and the
-    rest get a runner from the default pool if USE_BOT_RUNNER_POOL is "true", or else a task from ECS_TASK_DEFINITION.
+    rest get a runner from the default pool if USE_BOT_RUNNER_POOL is "true" and they aren't scheduled, or else a task
+    from ECS_TASK_DEFINITION.
 
     Configured with these environment variables:
         ECS_CLUSTER: cluster to run bot tasks in
@@ -46,14 +47,13 @@ class EcsBotLauncher(BotLauncher):
     shuts_down_static_file_servers_after_an_hour = False
 
     def launch(self, bot, *, allow_bot_runner_pool: bool = True) -> LaunchResult:
-        # Scheduled bots, and bots being restarted, never use pools
-        use_pools = allow_bot_runner_pool and bot.join_at is None
         for rule in ecs_bot_launch_rules():
             if not rule.matches(bot):
                 continue
             if rule.bot_runner_pool is None:
                 return self._launch_dedicated_task(bot, rule.ecs_task_definition)
-            if not use_pools:
+            # Bots being restarted never use pools
+            if not allow_bot_runner_pool:
                 continue
             result = self._launch_with_runner_pool(bot, rule.bot_runner_pool)
             if result is not None:

@@ -49,6 +49,12 @@ class BotLaunchRulesTest(TestCase):
             self.assertEqual(self._matching(self._bot(voice_agent_settings={"url": "https://example.com/agent", "reserve_resources": True})), ["voice"])
             self.assertEqual(self._matching(self._bot(voice_agent_settings={"url": "https://example.com/agent"})), [])
 
+    def test_is_scheduled(self):
+        with self._rules([{"match": {"is_scheduled": False}, "bot_runner_pool": "main"}]):
+            self.assertEqual(self._matching(self._bot()), ["main"])
+            scheduled_bot = Bot.objects.create(project=self.project, meeting_url="https://meet.google.com/abc-defg-hij", join_at="2026-12-15T12:00:00Z")
+            self.assertEqual(self._matching(scheduled_bot), [])
+
     def test_invalid_rules_are_errors(self):
         cases = {
             "not json": "[{match: {}}]",

@@ -234,6 +234,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         self._start_registered_runners(1)
         scheduled_bot = Bot.objects.create(project=self.bot.project, meeting_url=self.bot.meeting_url, join_at="2026-12-15T12:00:00Z")
 
+        # Without BOT_LAUNCH_RULES, scheduled bots don't use the pool
         self.assertIn("task_arns", launch_bot(scheduled_bot).details)
 
         # Restarts always get a dedicated task
@@ -293,6 +294,15 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         result = launch_bot(self._audio_only_bot())
         self.assertEqual(self._task_definition_of(result), f"{FAMILY}:7")
         self.assertEqual(get_bot_runner_pool_launch_counts("main"), {"assigned": 1, "not_assigned": 1})
+
+    def test_rules_can_send_scheduled_bots_to_a_pool(self):
+        self._use_rules()
+        main_runner = self._start_runner("main", FAMILY, 7)
+        scheduled_bot = Bot.objects.create(project=self.bot.project, meeting_url=self.bot.meeting_url, join_at="2026-12-15T12:00:00Z")
+
+        result = launch_bot(scheduled_bot)
+
+        self.assertEqual(result.details["assign_result"]["task_arn"], main_runner["taskArn"])
 
     def test_bot_gets_a_dedicated_task_from_the_first_task_definition_rule_it_reaches(self):
         self._use_rules()

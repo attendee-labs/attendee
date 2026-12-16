@@ -13,8 +13,8 @@ They are an ordered list in the BOT_LAUNCH_RULES environment variable:
 A rule's matcher maps traits of the bot to the value it must have, or a list of values it may have. A bot matches if
 every trait matches, so {} matches every bot. A rule has one action:
 
-- "bot_runner_pool": assign the bot to an idle bot runner from this pool. If the pool has none (or the bot is
-  scheduled, or being restarted, which never use pools), move on to the next rule that matches.
+- "bot_runner_pool": assign the bot to an idle bot runner from this pool. If the pool has none (or the bot is being
+  restarted, which never uses pools), move on to the next rule that matches.
 - "ecs_task_definition": launch the bot in a dedicated task from the task definition with this name. That ends it.
 
 Rules are tried in order, and if none launches the bot, its launch fails. Names are case-insensitive. The ECS launcher
@@ -53,6 +53,8 @@ BOT_TRAITS = {
     "recording_type": _Trait(lambda bot: bot.recording_type().name.lower(), ("audio_and_video", "audio_only", "no_recording")),
     # Whether the bot runs a webpage streamer, which voice_agent_settings.reserve_resources asks for
     "has_webpage_streamer": _Trait(lambda bot: bot.should_launch_webpage_streamer(), (True, False)),
+    # Whether the bot was created with a join_at, to join at a set time
+    "is_scheduled": _Trait(lambda bot: bot.join_at is not None, (True, False)),
 }
 
 
