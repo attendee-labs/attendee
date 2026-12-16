@@ -43,10 +43,10 @@ RULES_ENV = {
     "ECS_TASK_DEFINITION_AUDIO_ONLY": f"{SMALL_FAMILY}:2",
     "BOT_LAUNCH_RULES": json.dumps(
         [
-            {"match": {"has_webpage_streamer": True}, "pool": "voice"},
+            {"match": {"has_webpage_streamer": True}, "bot_runner_pool": "voice"},
             {"match": {"has_webpage_streamer": True}, "ecs_task_definition": "voice_agent"},
-            {"match": {"recording_type": ["audio_only", "no_recording"]}, "pool": "audio"},
-            {"match": {}, "pool": "main"},
+            {"match": {"recording_type": ["audio_only", "no_recording"]}, "bot_runner_pool": "audio"},
+            {"match": {}, "bot_runner_pool": "main"},
             {"match": {}, "ecs_task_definition": "default"},
         ]
     ),
@@ -368,7 +368,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         idle, starting = self.ecs.runner_tasks()
         register_idle_runner(self.redis_client, idle_runners_key("audio", SMALL_FAMILY, 2), idle["taskArn"])
 
-        rules_without_audio = json.dumps([rule for rule in json.loads(RULES_ENV["BOT_LAUNCH_RULES"]) if rule.get("pool") != "audio"])
+        rules_without_audio = json.dumps([rule for rule in json.loads(RULES_ENV["BOT_LAUNCH_RULES"]) if rule.get("bot_runner_pool") != "audio"])
         with patch.dict(os.environ, {"BOT_LAUNCH_RULES": rules_without_audio, "BOT_RUNNER_POOL_NAMES": "voice,main"}):
             command = CreateBotRunnerEcsTasksCommand()
             command._clean_up_removed_bot_runner_pools(command._bot_runner_pools())

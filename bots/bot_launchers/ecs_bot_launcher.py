@@ -51,11 +51,11 @@ class EcsBotLauncher(BotLauncher):
         for rule in ecs_bot_launch_rules():
             if not rule.matches(bot):
                 continue
-            if rule.pool is None:
+            if rule.bot_runner_pool is None:
                 return self._launch_dedicated_task(bot, rule.ecs_task_definition)
             if not use_pools:
                 continue
-            result = self._launch_with_runner_pool(bot, rule.pool)
+            result = self._launch_with_runner_pool(bot, rule.bot_runner_pool)
             if result is not None:
                 return result
 

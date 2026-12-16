@@ -22,7 +22,7 @@ class BotLaunchRulesTest(TestCase):
 
     def _matching(self, bot):
         """The actions of the rules that match the bot, in order."""
-        return [rule.pool or rule.ecs_task_definition for rule in configured_bot_launch_rules() if rule.matches(bot)]
+        return [rule.bot_runner_pool or rule.ecs_task_definition for rule in configured_bot_launch_rules() if rule.matches(bot)]
 
     def test_no_rules_without_bot_launch_rules(self):
         with patch.dict(os.environ, {"BOT_LAUNCH_RULES": ""}):
@@ -30,14 +30,14 @@ class BotLaunchRulesTest(TestCase):
 
     def test_rules_keep_their_order_and_match_on_every_trait(self):
         rules = [
-            {"match": {"meeting_platform": "google_meet", "recording_format": ["mp3", "none"]}, "pool": "Meet_Audio"},
+            {"match": {"meeting_platform": "google_meet", "recording_format": ["mp3", "none"]}, "bot_runner_pool": "Meet_Audio"},
             {"match": {"recording_type": "audio_only"}, "ecs_task_definition": "audio_only"},
             {"match": {}, "ecs_task_definition": "default"},
         ]
         with self._rules(rules):
             rule = configured_bot_launch_rules()[0]
             # Names are case-insensitive
-            self.assertEqual((rule.pool, rule.ecs_task_definition), ("meet_audio", None))
+            self.assertEqual((rule.bot_runner_pool, rule.ecs_task_definition), ("meet_audio", None))
             self.assertEqual(self._matching(self._bot(recording_settings={"format": "mp3"})), ["meet_audio", "audio_only", "default"])
             self.assertEqual(self._matching(self._bot("https://zoom.us/j/123456789", recording_settings={"format": "mp3"})), ["audio_only", "default"])
             self.assertEqual(self._matching(self._bot("https://zoom.us/j/123456789", recording_settings={"format": "none"})), ["default"])
@@ -45,26 +45,26 @@ class BotLaunchRulesTest(TestCase):
             self.assertEqual(self._matching(self._bot()), ["default"])
 
     def test_has_webpage_streamer(self):
-        with self._rules([{"match": {"has_webpage_streamer": True}, "pool": "voice"}]):
+        with self._rules([{"match": {"has_webpage_streamer": True}, "bot_runner_pool": "voice"}]):
             self.assertEqual(self._matching(self._bot(voice_agent_settings={"url": "https://example.com/agent", "reserve_resources": True})), ["voice"])
             self.assertEqual(self._matching(self._bot(voice_agent_settings={"url": "https://example.com/agent"})), [])
 
     def test_invalid_rules_are_errors(self):
         cases = {
             "not json": "[{match: {}}]",
-            "not a list": '{"match": {}, "pool": "audio"}',
+            "not a list": '{"match": {}, "bot_runner_pool": "audio"}',
             "empty": "[]",
             "not an object": '["audio"]',
-            "no match": [{"pool": "audio"}],
-            "match not an object": [{"match": ["audio_only"], "pool": "audio"}],
+            "no match": [{"bot_runner_pool": "audio"}],
+            "match not an object": [{"match": ["audio_only"], "bot_runner_pool": "audio"}],
             "no action": [{"match": {}}],
-            "two actions": [{"match": {}, "pool": "audio", "ecs_task_definition": "audio"}],
-            "unknown key": [{"match": {}, "pool": "audio", "fallback": "default"}],
-            "unknown trait": [{"match": {"recording_settings.format": "mp3"}, "pool": "audio"}],
-            "invalid value": [{"match": {"recording_format": "wav"}, "pool": "audio"}],
-            "wrong type": [{"match": {"has_webpage_streamer": 1}, "pool": "voice"}],
-            "no values": [{"match": {"recording_format": []}, "pool": "audio"}],
-            "invalid name": [{"match": {}, "pool": "audio-only"}],
+            "two actions": [{"match": {}, "bot_runner_pool": "audio", "ecs_task_definition": "audio"}],
+            "unknown key": [{"match": {}, "bot_runner_pool": "audio", "fallback": "default"}],
+            "unknown trait": [{"match": {"recording_settings.format": "mp3"}, "bot_runner_pool": "audio"}],
+            "invalid value": [{"match": {"recording_format": "wav"}, "bot_runner_pool": "audio"}],
+            "wrong type": [{"match": {"has_webpage_streamer": 1}, "bot_runner_pool": "voice"}],
+            "no values": [{"match": {"recording_format": []}, "bot_runner_pool": "audio"}],
+            "invalid name": [{"match": {}, "bot_runner_pool": "audio-only"}],
             "name not a string": [{"match": {}, "ecs_task_definition": 7}],
         }
         for case, rules in cases.items():

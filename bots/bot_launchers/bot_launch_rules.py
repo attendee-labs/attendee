@@ -4,17 +4,17 @@ Bot launch rules decide how each bot is launched. Only the ECS launcher uses the
 They are an ordered list in the BOT_LAUNCH_RULES environment variable:
 
     BOT_LAUNCH_RULES='[
-      {"match": {"meeting_platform": "google_meet", "has_webpage_streamer": true}, "pool": "meet_streamer"},
+      {"match": {"meeting_platform": "google_meet", "has_webpage_streamer": true}, "bot_runner_pool": "meet_streamer"},
       {"match": {"has_webpage_streamer": true}, "ecs_task_definition": "webpage_streamer"},
-      {"match": {"recording_type": ["audio_only", "no_recording"]}, "pool": "audio"},
+      {"match": {"recording_type": ["audio_only", "no_recording"]}, "bot_runner_pool": "audio"},
       {"match": {}, "ecs_task_definition": "default"}
     ]'
 
 A rule's matcher maps traits of the bot to the value it must have, or a list of values it may have. A bot matches if
 every trait matches, so {} matches every bot. A rule has one action:
 
-- "pool": assign the bot to an idle bot runner from this pool. If the pool has none (or the bot is scheduled, or being
-  restarted, which never use pools), move on to the next rule that matches.
+- "bot_runner_pool": assign the bot to an idle bot runner from this pool. If the pool has none (or the bot is
+  scheduled, or being restarted, which never use pools), move on to the next rule that matches.
 - "ecs_task_definition": launch the bot in a dedicated task from the task definition with this name. That ends it.
 
 Rules are tried in order, and if none launches the bot, its launch fails. Names are case-insensitive. The ECS launcher
@@ -31,7 +31,7 @@ from django.core.exceptions import ImproperlyConfigured
 _NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 
 # The actions a rule can have. Each rule has exactly one.
-RULE_ACTIONS = ("pool", "ecs_task_definition")
+RULE_ACTIONS = ("bot_runner_pool", "ecs_task_definition")
 
 
 @dataclass(frozen=True)
@@ -69,7 +69,7 @@ class BotMatcher:
 class BotLaunchRule:
     matcher: BotMatcher
     # Exactly one of these is set
-    pool: str | None = None
+    bot_runner_pool: str | None = None
     ecs_task_definition: str | None = None
 
     def matches(self, bot) -> bool:

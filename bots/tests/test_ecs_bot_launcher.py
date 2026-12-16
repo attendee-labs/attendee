@@ -138,7 +138,7 @@ class EcsBotLauncherTest(TestCase):
         self.stubber.assert_no_pending_responses()
 
     def test_invalid_launch_rules_are_a_configuration_error(self):
-        with patch.dict(os.environ, {"BOT_LAUNCH_RULES": '[{"match": {}, "pool": "audio"}]'}), self.assertRaises(ImproperlyConfigured):
+        with patch.dict(os.environ, {"BOT_LAUNCH_RULES": '[{"match": {}, "bot_runner_pool": "audio"}]'}), self.assertRaises(ImproperlyConfigured):
             self.launcher.launch(self.bot)
 
     def test_launch_without_cluster_is_a_configuration_error(self):

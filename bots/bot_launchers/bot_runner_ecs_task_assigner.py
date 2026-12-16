@@ -100,7 +100,7 @@ def _declared_bot_runner_pools() -> dict[str, str]:
 
 def _default_ecs_bot_launch_rules() -> list[BotLaunchRule]:
     # The default pool's runners start from ECS_TASK_DEFINITION, which has no webpage streamer sidecar
-    pool_rules = [BotLaunchRule(BotMatcher({"has_webpage_streamer": (False,)}), pool=DEFAULT_BOT_RUNNER_POOL)] if os.getenv("USE_BOT_RUNNER_POOL", "false") == "true" else []
+    pool_rules = [BotLaunchRule(BotMatcher({"has_webpage_streamer": (False,)}), bot_runner_pool=DEFAULT_BOT_RUNNER_POOL)] if os.getenv("USE_BOT_RUNNER_POOL", "false") == "true" else []
     return pool_rules + [
         BotLaunchRule(BotMatcher({"has_webpage_streamer": (True,)}), ecs_task_definition="webpage_streamer"),
         BotLaunchRule(BotMatcher({}), ecs_task_definition=DEFAULT_ECS_TASK_DEFINITION),
@@ -117,7 +117,7 @@ def ecs_bot_launch_rules() -> list[BotLaunchRule]:
         return _default_ecs_bot_launch_rules()
 
     declared_pools = _declared_bot_runner_pools()
-    used_pools = {rule.pool for rule in rules if rule.pool is not None}
+    used_pools = {rule.bot_runner_pool for rule in rules if rule.bot_runner_pool is not None}
     for pool in used_pools - set(declared_pools):
         raise ImproperlyConfigured(f"BOT_LAUNCH_RULES uses bot runner pool {pool}, which isn't in BOT_RUNNER_POOL_NAMES")
     for pool in set(declared_pools) - used_pools:
