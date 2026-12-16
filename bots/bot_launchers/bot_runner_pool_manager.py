@@ -184,6 +184,8 @@ class BotRunnerPoolManager(BaseCommand, ABC):
         peak_launch_lookback_seconds = opts["peak_launch_lookback_seconds"] or int(os.getenv("BOT_RUNNER_POOL_PEAK_LAUNCH_LOOKBACK_SECONDS", "3600"))
 
         pools = self._bot_runner_pools()
+        if not pools:
+            logger.warning("No bot runner pools are configured, so there are none to keep")
         sizers = []
         for pool in pools:
             min_size, max_size = self._pool_size_limits(pool, opts)

@@ -62,13 +62,14 @@ def declared_bot_runner_pools() -> dict[str, str]:
         ...
 
     A pool's runners start from the task definition with that name, so pick one that has what the bots the rules send
-    there need: e.g. the webpage streamer sidecar. Without BOT_LAUNCH_RULES there is just the default pool.
+    there need: e.g. the webpage streamer sidecar. Without BOT_LAUNCH_RULES there are no pools.
     """
     pools = {}
     for name in [name.strip() for name in os.getenv("BOT_RUNNER_POOL_NAMES", "").split(",") if name.strip()]:
         pool = parse_name(name, "BOT_RUNNER_POOL_NAMES")
         if pool == DEFAULT_BOT_RUNNER_POOL:
-            raise ImproperlyConfigured(f"BOT_RUNNER_POOL_NAMES can't declare {DEFAULT_BOT_RUNNER_POOL!r}, which is only used without BOT_LAUNCH_RULES")
+            # The pool manager sizes the default pool with BOT_RUNNER_POOL_MIN_SIZE and BOT_RUNNER_POOL_MAX_SIZE, which are Kubernetes'
+            raise ImproperlyConfigured(f"BOT_RUNNER_POOL_NAMES can't declare {DEFAULT_BOT_RUNNER_POOL!r}, which is the Kubernetes bot runner pool")
         if pool in pools:
             raise ImproperlyConfigured(f"BOT_RUNNER_POOL_NAMES lists {pool} more than once")
         env_var = f"BOT_RUNNER_POOL_{pool.upper()}_ECS_TASK_DEFINITION"
@@ -80,8 +81,6 @@ def declared_bot_runner_pools() -> dict[str, str]:
 
 def bot_runner_pool_task_definition(pool: str) -> str:
     """The task definition the pool's runner tasks are started from."""
-    if pool == DEFAULT_BOT_RUNNER_POOL:
-        return ecs_task_definition(DEFAULT_ECS_TASK_DEFINITION)
     task_definition_name = declared_bot_runner_pools().get(pool)
     if task_definition_name is None:
         raise ImproperlyConfigured(f"Bot runner pool {pool} is not in BOT_RUNNER_POOL_NAMES")

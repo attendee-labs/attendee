@@ -13,7 +13,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase, override_settings
 
 from bots.bot_launchers.bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner, assignment_key, idle_runners_key, register_idle_runner
-from bots.bot_launchers.bot_runner_pool_launch_counts import BOT_RUNNER_POOL_LAUNCH_COUNTS_REDIS_KEY, DEFAULT_BOT_RUNNER_POOL, bot_runner_pool_launch_counts_redis_key, get_bot_runner_pool_launch_counts
+from bots.bot_launchers.bot_runner_pool_launch_counts import bot_runner_pool_launch_counts_redis_key, get_bot_runner_pool_launch_counts
 from bots.bot_launchers.bot_runner_pool_manager import BotRunnerPoolSizer
 from bots.bot_launchers.ecs_bot_launcher import EcsBotLauncher
 from bots.bot_launchers.ecs_utils import task_tag
@@ -34,7 +34,21 @@ ECS_ENV = {
     "ECS_TASK_DEFINITION_WEBPAGE_STREAMER": f"{STREAMER_FAMILY}:3",
     "ECS_SUBNETS": "subnet-a",
     "ECS_SECURITY_GROUPS": "sg-a",
-    "USE_BOT_RUNNER_POOL": "true",
+}
+
+# A pool of runners from ECS_TASK_DEFINITION, for bots that aren't scheduled and have no webpage streamer
+POOL = "main"
+POOL_ENV = {
+    **ECS_ENV,
+    "BOT_LAUNCH_RULES": json.dumps(
+        [
+            {"match": {"has_webpage_streamer": False, "is_scheduled": False}, "bot_runner_pool": POOL},
+            {"match": {"has_webpage_streamer": True}, "ecs_task_definition": "webpage_streamer"},
+            {"match": {}, "ecs_task_definition": "default"},
+        ]
+    ),
+    "BOT_RUNNER_POOL_NAMES": POOL,
+    "BOT_RUNNER_POOL_MAIN_ECS_TASK_DEFINITION": "default",
 }
 
 # Voice agents and audio-only bots each have a pool and a task definition. Audio-only bots fall through to the main pool.
@@ -130,7 +144,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         project = Project.objects.create(name="Test Project", organization=organization)
         self.bot = Bot.objects.create(project=project, meeting_url="https://meet.google.com/abc-defg-hij")
 
-        env_patcher = patch.dict(os.environ, ECS_ENV)
+        env_patcher = patch.dict(os.environ, POOL_ENV)
         env_patcher.start()
         self.addCleanup(env_patcher.stop)
 
@@ -149,14 +163,14 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         self.addCleanup(run_bot_patcher.stop)
 
     def _delete_redis_keys(self):
-        keys = list(self.redis_client.scan_iter("bot_runner_ecs_tasks:*")) + [bot_runner_pool_launch_counts_redis_key(pool) for pool in (DEFAULT_BOT_RUNNER_POOL, "voice", "audio", "main")]
+        keys = list(self.redis_client.scan_iter("bot_runner_ecs_tasks:*")) + [bot_runner_pool_launch_counts_redis_key(pool) for pool in ("voice", "audio", POOL)]
         self.redis_client.delete(*keys)
 
-    def _maintain_pool(self, desired_count, pool=DEFAULT_BOT_RUNNER_POOL):
+    def _maintain_pool(self, desired_count, pool=POOL):
         CreateBotRunnerEcsTasksCommand()._maintain_bot_runner_pool(pool, desired_count)
 
     def _register(self, task, revision=7):
-        register_idle_runner(self.redis_client, idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, revision), task["taskArn"])
+        register_idle_runner(self.redis_client, idle_runners_key(POOL, FAMILY, revision), task["taskArn"])
 
     def _start_registered_runners(self, count):
         self._maintain_pool(count)
@@ -175,8 +189,8 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         runners = self.ecs.runner_tasks()
         self.assertEqual(len(runners), 3)
         self.assertEqual({task["taskDefinitionArn"] for task in runners}, {f"{TASK_DEFINITION_ARN_PREFIX}{FAMILY}:7"})
-        self.assertEqual(runners[0]["command"], ["python", "manage.py", "wait_for_bot_runner_ecs_task_assignment", "--pool", "default"])
-        self.assertEqual(task_tag(runners[0], "attendee-bot-runner-pool"), "default")
+        self.assertEqual(runners[0]["command"], ["python", "manage.py", "wait_for_bot_runner_ecs_task_assignment", "--pool", POOL])
+        self.assertEqual(task_tag(runners[0], "attendee-bot-runner-pool"), POOL)
 
         # Already at the desired size
         self._maintain_pool(3)
@@ -188,7 +202,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         # The runner waits for its assignment as it would in its own task
         waiter = WaitForBotRunnerEcsTaskAssignmentCommand()
         assigned = {}
-        thread = threading.Thread(target=lambda: assigned.update(bot_object_id=waiter._wait_for_assignment(redis.from_url(settings.REDIS_URL_WITH_PARAMS), idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7), runner["taskArn"])))
+        thread = threading.Thread(target=lambda: assigned.update(bot_object_id=waiter._wait_for_assignment(redis.from_url(settings.REDIS_URL_WITH_PARAMS), idle_runners_key(POOL, FAMILY, 7), runner["taskArn"])))
         thread.start()
         self.addCleanup(setattr, waiter, "_keep_running", False)
 
@@ -200,7 +214,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         self.assertEqual(result.details["assign_result"]["task_arn"], runner["taskArn"])
         self.assertEqual(assigned["bot_object_id"], self.bot.object_id)
         self.assertEqual(task_tag(self.ecs.tasks[runner["taskArn"]], "attendee-bot-id"), self.bot.object_id)
-        self.assertEqual(get_bot_runner_pool_launch_counts(), {"assigned": 1})
+        self.assertEqual(get_bot_runner_pool_launch_counts(POOL), {"assigned": 1})
 
         # The launcher finds the bot's runner task by its tag
         self.assertTrue(EcsBotLauncher().is_running(self.bot))
@@ -215,7 +229,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
             patch("bots.management.commands.wait_for_bot_runner_ecs_task_assignment.read_task_metadata", return_value=self._task_metadata(runner)),
             patch("signal.signal"),
         ):
-            WaitForBotRunnerEcsTaskAssignmentCommand().handle()
+            WaitForBotRunnerEcsTaskAssignmentCommand().handle(pool=POOL)
 
         self.mock_run_bot.run.assert_called_once_with(self.bot.id)
 
@@ -228,23 +242,25 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         self.assertEqual(result.outcome, result.LAUNCHED)
         self.assertEqual(len(result.details["task_arns"]), 1)
         self.assertEqual(self.ecs.tasks[result.details["task_arns"][0]]["startedBy"], self.bot.object_id)
-        self.assertEqual(get_bot_runner_pool_launch_counts(), {"not_assigned": 1})
+        self.assertEqual(get_bot_runner_pool_launch_counts(POOL), {"not_assigned": 1})
 
     def test_bots_that_need_a_dedicated_task_skip_the_pool(self):
         self._start_registered_runners(1)
         scheduled_bot = Bot.objects.create(project=self.bot.project, meeting_url=self.bot.meeting_url, join_at="2026-12-15T12:00:00Z")
 
-        # Without BOT_LAUNCH_RULES, scheduled bots don't use the pool
+        # The rules keep scheduled bots out of the pool
         self.assertIn("task_arns", launch_bot(scheduled_bot).details)
 
         # Restarts always get a dedicated task
         result = EcsBotLauncher().launch(self.bot, allow_bot_runner_pool=False)
         self.assertIn("task_arns", result.details)
 
-        with patch.dict(os.environ, {"USE_BOT_RUNNER_POOL": "false"}):
+        # Without BOT_LAUNCH_RULES there are no pools
+        with patch.dict(os.environ, {"BOT_LAUNCH_RULES": "", "BOT_RUNNER_POOL_NAMES": ""}):
             self.assertIn("task_arns", launch_bot(self.bot).details)
+            self.assertEqual(CreateBotRunnerEcsTasksCommand()._bot_runner_pools(), [])
 
-        self.assertEqual(len(self.redis_client.zrange(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7), 0, -1)), 1)
+        self.assertEqual(len(self.redis_client.zrange(idle_runners_key(POOL, FAMILY, 7), 0, -1)), 1)
 
     def _streamer_bot(self):
         return Bot.objects.create(project=self.bot.project, meeting_url=self.bot.meeting_url, settings={"voice_agent_settings": {"url": "https://example.com/agent", "reserve_resources": True}})
@@ -321,6 +337,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
             "used but not declared": {"BOT_RUNNER_POOL_NAMES": "voice,main"},
             "declared but not used": {"BOT_RUNNER_POOL_NAMES": "voice,audio,main,spare", "BOT_RUNNER_POOL_SPARE_ECS_TASK_DEFINITION": "default"},
             "declared without rules": {"BOT_LAUNCH_RULES": ""},
+            "declared without rules or other pools": {"BOT_LAUNCH_RULES": "", "BOT_RUNNER_POOL_NAMES": "audio"},
             "duplicate name": {"BOT_RUNNER_POOL_NAMES": "voice,audio,main,audio"},
             "reserved name": {"BOT_RUNNER_POOL_NAMES": "voice,audio,main,default", "BOT_RUNNER_POOL_DEFAULT_ECS_TASK_DEFINITION": "default"},
             "invalid name": {"BOT_RUNNER_POOL_NAMES": "voice,audio,main,spare-pool"},
@@ -329,14 +346,14 @@ class BotRunnerEcsTaskPoolTest(TestCase):
             with self.subTest(case=case), patch.dict(os.environ, env), self.assertRaises(ImproperlyConfigured):
                 CreateBotRunnerEcsTasksCommand()._bot_runner_pools()
 
-    def test_without_rules_bots_with_a_webpage_streamer_get_a_dedicated_task(self):
+    def test_bots_with_a_webpage_streamer_get_a_dedicated_task(self):
         self._start_registered_runners(1)
 
         result = launch_bot(self._streamer_bot())
 
         self.assertEqual(self._task_definition_of(result), f"{STREAMER_FAMILY}:3")
-        self.assertEqual(self.redis_client.zcard(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7)), 1)
-        self.assertEqual(get_bot_runner_pool_launch_counts(), {})
+        self.assertEqual(self.redis_client.zcard(idle_runners_key(POOL, FAMILY, 7)), 1)
+        self.assertEqual(get_bot_runner_pool_launch_counts(POOL), {})
 
     def test_pools_are_sized_separately(self):
         self._use_rules()
@@ -352,8 +369,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
     def test_pool_manager_keeps_the_declared_pools(self):
         command = CreateBotRunnerEcsTasksCommand()
         opts = {"desired_count": None, "min_size": None, "max_size": None}
-        self.assertEqual(command._bot_runner_pools(), [DEFAULT_BOT_RUNNER_POOL])
-        self.assertEqual(command._pool_size_limits(DEFAULT_BOT_RUNNER_POOL, opts), (1, 5))
+        self.assertEqual(command._bot_runner_pools(), [POOL])
 
         self._use_rules(BOT_RUNNER_POOL_AUDIO_MIN_SIZE="2", BOT_RUNNER_POOL_AUDIO_MAX_SIZE="8")
         self.assertEqual(command._bot_runner_pools(), ["voice", "audio", "main"])
@@ -393,24 +409,24 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         waiter = WaitForBotRunnerEcsTaskAssignmentCommand()
 
         with patch("bots.management.commands.wait_for_bot_runner_ecs_task_assignment.requests.post") as mock_post:
-            self.assertEqual(waiter._wait_for_assignment(self.redis_client, idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7), runner["taskArn"]), self.bot.object_id)
+            self.assertEqual(waiter._wait_for_assignment(self.redis_client, idle_runners_key(POOL, FAMILY, 7), runner["taskArn"]), self.bot.object_id)
 
         mock_post.assert_called_once_with("http://localhost:8000/keepalive", json={}, timeout=5)
 
     def test_runners_that_stopped_checking_in_are_not_offered(self):
         (runner,) = self._start_registered_runners(1)
-        self.redis_client.zadd(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7), {runner["taskArn"]: 0})
+        self.redis_client.zadd(idle_runners_key(POOL, FAMILY, 7), {runner["taskArn"]: 0})
 
         result = launch_bot(self.bot)
 
         self.assertIn("task_arns", result.details)
-        self.assertEqual(self.redis_client.zcard(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7)), 0)
+        self.assertEqual(self.redis_client.zcard(idle_runners_key(POOL, FAMILY, 7)), 0)
 
     def test_launch_moves_on_from_a_claimed_runner_that_is_stopping(self):
         stopping, running = self._start_registered_runners(2)
         self.ecs.tasks[stopping["taskArn"]]["desiredStatus"] = "STOPPED"
         # Make sure the stopping runner is claimed first
-        self.redis_client.zadd(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7), {stopping["taskArn"]: int(self.redis_client.time()[0]) - 5})
+        self.redis_client.zadd(idle_runners_key(POOL, FAMILY, 7), {stopping["taskArn"]: int(self.redis_client.time()[0]) - 5})
 
         result = launch_bot(self.bot)
 
@@ -423,7 +439,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         result = launch_bot(self.bot)
 
         self.assertIn("task_arns", result.details)
-        self.assertEqual(self.redis_client.zrange(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7), 0, -1), [runner["taskArn"].encode()])
+        self.assertEqual(self.redis_client.zrange(idle_runners_key(POOL, FAMILY, 7), 0, -1), [runner["taskArn"].encode()])
 
     def test_tagging_failure_falls_back_to_a_dedicated_task(self):
         (runner,) = self._start_registered_runners(1)
@@ -434,7 +450,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         self.assertIn("task_arns", result.details)
         # The runner wasn't sent the bot, and isn't offered again: it exits on its own
         self.assertIsNone(self.redis_client.lpop(assignment_key(runner["taskArn"])))
-        self.assertEqual(self.redis_client.zcard(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7)), 0)
+        self.assertEqual(self.redis_client.zcard(idle_runners_key(POOL, FAMILY, 7)), 0)
 
     def test_failing_to_look_up_the_task_definition_falls_back_to_a_dedicated_task(self):
         self._start_registered_runners(1)
@@ -443,7 +459,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
             result = EcsBotLauncher().launch(self.bot)
 
         self.assertIn("task_arns", result.details)
-        self.assertEqual(self.redis_client.zcard(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7)), 1)
+        self.assertEqual(self.redis_client.zcard(idle_runners_key(POOL, FAMILY, 7)), 1)
 
     def test_failing_to_send_the_bot_has_an_unknown_outcome(self):
         self._start_registered_runners(1)
@@ -453,15 +469,15 @@ class BotRunnerEcsTaskPoolTest(TestCase):
 
         self.assertEqual(result.outcome, result.OUTCOME_UNKNOWN)
         self.assertEqual(len(self.ecs.tasks), 1)
-        self.assertEqual(get_bot_runner_pool_launch_counts(), {"outcome_unknown": 1})
+        self.assertEqual(get_bot_runner_pool_launch_counts(POOL), {"outcome_unknown": 1})
 
     @patch("bots.management.commands.wait_for_bot_runner_ecs_task_assignment.RUNNER_ASSIGNMENT_GRACE_SECONDS", 0)
     @patch("bots.management.commands.wait_for_bot_runner_ecs_task_assignment.RUNNER_CHECK_IN_INTERVAL_SECONDS", 0.1)
     def test_runner_exits_when_removed_from_idle_set_and_not_sent_a_bot(self):
         (runner,) = self._start_registered_runners(1)
-        self.redis_client.zrem(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7), runner["taskArn"])
+        self.redis_client.zrem(idle_runners_key(POOL, FAMILY, 7), runner["taskArn"])
 
-        bot_object_id = WaitForBotRunnerEcsTaskAssignmentCommand()._wait_for_assignment(self.redis_client, idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7), runner["taskArn"])
+        bot_object_id = WaitForBotRunnerEcsTaskAssignmentCommand()._wait_for_assignment(self.redis_client, idle_runners_key(POOL, FAMILY, 7), runner["taskArn"])
 
         self.assertIsNone(bot_object_id)
 
@@ -470,12 +486,12 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         waiter = WaitForBotRunnerEcsTaskAssignmentCommand()
         waiter._keep_running = False
 
-        self.assertIsNone(waiter._wait_for_assignment(self.redis_client, idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7), runner["taskArn"]))
-        self.assertEqual(self.redis_client.zcard(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7)), 0)
+        self.assertIsNone(waiter._wait_for_assignment(self.redis_client, idle_runners_key(POOL, FAMILY, 7), runner["taskArn"]))
+        self.assertEqual(self.redis_client.zcard(idle_runners_key(POOL, FAMILY, 7)), 0)
 
     def test_pool_manager_only_stops_idle_runners_when_shrinking(self):
         idle, starting, assigned = self._start_registered_runners(3)
-        self.redis_client.zrem(idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7), starting["taskArn"])
+        self.redis_client.zrem(idle_runners_key(POOL, FAMILY, 7), starting["taskArn"])
         self.ecs.tasks[assigned["taskArn"]]["tags"].append({"key": "attendee-bot-id", "value": self.bot.object_id})
 
         self._maintain_pool(0)
@@ -515,7 +531,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
 
     def test_pool_manager_leaves_runners_that_are_not_in_its_idle_sets(self):
         # Another deployment's runners in the same cluster, with a pool of the same name
-        self.ecs.run_task(cluster=CLUSTER, taskDefinition="staging-attendee-bot", startedBy="attendee-bot-runner", overrides={"containerOverrides": [{"command": []}]}, tags=[{"key": "attendee-bot-runner-pool", "value": "default"}])
+        self.ecs.run_task(cluster=CLUSTER, taskDefinition="staging-attendee-bot", startedBy="attendee-bot-runner", overrides={"containerOverrides": [{"command": []}]}, tags=[{"key": "attendee-bot-runner-pool", "value": POOL}])
 
         self._maintain_pool(0)
         self._maintain_pool(1)
@@ -527,7 +543,7 @@ class BotRunnerEcsTaskRequestShapesTest(TestCase):
     """Checks the requests the assigner and the pool manager send against the ECS API's shapes."""
 
     def setUp(self):
-        env_patcher = patch.dict(os.environ, ECS_ENV)
+        env_patcher = patch.dict(os.environ, POOL_ENV)
         env_patcher.start()
         self.addCleanup(env_patcher.stop)
 
@@ -538,9 +554,9 @@ class BotRunnerEcsTaskRequestShapesTest(TestCase):
 
         self.redis_client = redis.from_url(settings.REDIS_URL_WITH_PARAMS)
         self.addCleanup(self.redis_client.close)
-        self.idle_key = idle_runners_key(DEFAULT_BOT_RUNNER_POOL, FAMILY, 7)
+        self.idle_key = idle_runners_key(POOL, FAMILY, 7)
         self.task_arn = "arn:aws:ecs:us-east-1:123456789012:task/attendee-bots/0123456789abcdef"
-        for key in (self.idle_key, assignment_key(self.task_arn), BOT_RUNNER_POOL_LAUNCH_COUNTS_REDIS_KEY):
+        for key in (self.idle_key, assignment_key(self.task_arn), bot_runner_pool_launch_counts_redis_key(POOL)):
             self.redis_client.delete(key)
             self.addCleanup(self.redis_client.delete, key)
 
@@ -557,7 +573,7 @@ class BotRunnerEcsTaskRequestShapesTest(TestCase):
         self.stubber.add_response("describe_tasks", {"tasks": [{"taskArn": self.task_arn, "lastStatus": "RUNNING", "desiredStatus": "RUNNING"}]}, {"cluster": CLUSTER, "tasks": [self.task_arn]})
         self.stubber.add_response("tag_resource", {}, {"resourceArn": self.task_arn, "tags": [{"key": "attendee-bot-id", "value": "bot_abc"}]})
 
-        result = BotRunnerEcsTaskAssigner(self.ecs).assign_bot("bot_abc", DEFAULT_BOT_RUNNER_POOL)
+        result = BotRunnerEcsTaskAssigner(self.ecs).assign_bot("bot_abc", POOL)
 
         self.stubber.assert_no_pending_responses()
         self.assertEqual(result, {"assigned": True, "task_arn": self.task_arn})
@@ -576,12 +592,12 @@ class BotRunnerEcsTaskRequestShapesTest(TestCase):
                 "count": 2,
                 "startedBy": "attendee-bot-runner",
                 "networkConfiguration": ANY,
-                "overrides": {"containerOverrides": [{"name": "bot", "command": ["python", "manage.py", "wait_for_bot_runner_ecs_task_assignment", "--pool", "default"], "environment": [{"name": "LAUNCH_BOT_METHOD_FOR_THIS_BOT", "value": "ecs"}]}]},
-                "tags": [{"key": "attendee-bot-runner-pool", "value": "default"}],
+                "overrides": {"containerOverrides": [{"name": "bot", "command": ["python", "manage.py", "wait_for_bot_runner_ecs_task_assignment", "--pool", POOL], "environment": [{"name": "LAUNCH_BOT_METHOD_FOR_THIS_BOT", "value": "ecs"}]}]},
+                "tags": [{"key": "attendee-bot-runner-pool", "value": POOL}],
             },
         )
 
         with patch("bots.bot_launchers.ecs_utils.boto3.client", return_value=self.ecs):
-            CreateBotRunnerEcsTasksCommand()._maintain_bot_runner_pool(DEFAULT_BOT_RUNNER_POOL, 2)
+            CreateBotRunnerEcsTasksCommand()._maintain_bot_runner_pool(POOL, 2)
 
         self.stubber.assert_no_pending_responses()
