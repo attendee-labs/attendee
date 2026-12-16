@@ -496,8 +496,25 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         (new_runner,) = [task for task in self.ecs.runner_tasks() if task_tag(task, "attendee-bot-id") is None]
         self.assertTrue(new_runner["taskDefinitionArn"].endswith(f"{FAMILY}:8"))
 
-    def test_pool_manager_ignores_runners_from_other_task_definition_families(self):
-        # Another deployment's runners in the same cluster
+    def test_pool_manager_replaces_idle_runners_when_the_pools_task_definition_family_changes(self):
+        self._use_rules()
+        self._maintain_pool(2, pool="audio")
+        old_idle, old_starting = self.ecs.runner_tasks()
+        register_idle_runner(self.redis_client, idle_runners_key("audio", SMALL_FAMILY, 2), old_idle["taskArn"])
+
+        with patch.dict(os.environ, {"BOT_RUNNER_POOL_AUDIO_ECS_TASK_DEFINITION": "voice_agent"}):
+            self._maintain_pool(2, pool="audio")
+            # The one that was starting stops once it joins its idle set
+            register_idle_runner(self.redis_client, idle_runners_key("audio", SMALL_FAMILY, 2), old_starting["taskArn"])
+            self._maintain_pool(2, pool="audio")
+
+        self.assertEqual(self.ecs.tasks[old_idle["taskArn"]]["desiredStatus"], "STOPPED")
+        self.assertEqual(self.ecs.tasks[old_starting["taskArn"]]["desiredStatus"], "STOPPED")
+        new_runners = [task for task in self.ecs.runner_tasks() if task["desiredStatus"] == "RUNNING"]
+        self.assertEqual([task["taskDefinitionArn"] for task in new_runners], [f"{TASK_DEFINITION_ARN_PREFIX}{STREAMER_FAMILY}:3"] * 2)
+
+    def test_pool_manager_leaves_runners_that_are_not_in_its_idle_sets(self):
+        # Another deployment's runners in the same cluster, with a pool of the same name
         self.ecs.run_task(cluster=CLUSTER, taskDefinition="staging-attendee-bot", startedBy="attendee-bot-runner", overrides={"containerOverrides": [{"command": []}]}, tags=[{"key": "attendee-bot-runner-pool", "value": "default"}])
 
         self._maintain_pool(0)

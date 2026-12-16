@@ -77,27 +77,27 @@ class Command(BotRunnerPoolManager):
 
     def _maintain_bot_runner_pool(self, pool: str, desired_count: int):
         """
-        Ensure there are exactly `desired_count` unassigned bot runner tasks in the pool, on the current revision of its
-        task definition. Starts tasks if there are too few, and stops idle ones if there are too many.
-        Also stops the pool's idle runner tasks on previous revisions.
+        Ensure there are exactly `desired_count` unassigned bot runner tasks in the pool, on its current task definition.
+        Starts tasks if there are too few, and stops idle ones if there are too many. Also stops the pool's idle runner
+        tasks on any other task definition: a previous revision, or another family if the pool's task definition changed.
+        Launches only claim runners on the current task definition, so the others would never be used.
 
-        Runner tasks from other task definition families belong to some other deployment sharing the cluster, so
-        they are left alone.
+        Runner tasks that aren't in this deployment's idle sets, e.g. another deployment's sharing the cluster, are never
+        stopped: see _stop_idle_runner_task.
         """
         current = resolve_task_definition(self.client, bot_runner_pool_task_definition(pool))
         family, current_revision = current["family"], str(current["revision"])
 
-        unassigned_tasks = [task for task in self._get_unassigned_bot_runner_tasks() if task_tag(task, BOT_RUNNER_POOL_TAG_KEY) == pool and _task_definition_family_and_revision(task["taskDefinitionArn"])[0] == family]
+        unassigned_tasks = [task for task in self._get_unassigned_bot_runner_tasks() if task_tag(task, BOT_RUNNER_POOL_TAG_KEY) == pool]
         current_tasks = []
         for task in unassigned_tasks:
-            revision = _task_definition_family_and_revision(task["taskDefinitionArn"])[1]
-            if revision == current_revision:
+            if task["taskDefinitionArn"] == current["arn"]:
                 current_tasks.append(task)
                 continue
             if not self._keep_running:
                 logger.info("Shutdown requested, stopping stale task cleanup")
                 return
-            logger.info("Stopping unassigned bot runner task %s on revision %s (current: %s)", task["taskArn"], revision, current_revision)
+            logger.info("Stopping unassigned bot runner task %s on task definition %s (current: %s)", task["taskArn"], task["taskDefinitionArn"], current["arn"])
             self._stop_idle_runner_task(task)
 
         current_count = len(current_tasks)
