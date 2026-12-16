@@ -2,14 +2,12 @@ import json
 import logging
 import os
 
-import docker
 from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import models
 from django.utils import timezone
-from kubernetes import client, config
 
-from bots.k8s_utils import find_bot_pod_name, retrieve_bot_pod_information
+from bots.bot_launchers import enabled_launchers
 from bots.models import Bot, BotEventManager, BotEventSubTypes, BotEventTypes
 
 logger = logging.getLogger(__name__)
@@ -18,25 +16,12 @@ logger = logging.getLogger(__name__)
 class Command(BaseCommand):
     help = "Terminates bots that have not sent a heartbeat in the last ten minutes or that never launched"
 
-    def __init__(self):
-        super().__init__()
-        self.namespace = settings.BOT_POD_NAMESPACE
-
-    def create_k8s_client(self):
-        try:
-            config.load_incluster_config()
-        except config.ConfigException:
-            config.load_kube_config()
-        return client.CoreV1Api()
-
     def retrieve_bot_infrastructure_information(self, bot) -> dict | None:
-        if settings.LAUNCH_BOT_METHOD == "kubernetes":
-            try:
-                v1 = self.create_k8s_client()
-                return retrieve_bot_pod_information(v1, self.namespace, find_bot_pod_name(v1, self.namespace, bot))
-            except Exception:
-                logger.exception(f"Failed to gather bot pod information for bot {bot.object_id}")
-        return None
+        launchers = enabled_launchers()
+        if len(launchers) == 1:
+            return launchers[0].diagnostics(bot)
+        # While migrating between launch methods we don't know which one the bot ran under, so ask each of them
+        return {launcher.method: launcher.diagnostics(bot) for launcher in launchers}
 
     def terminate_bot(self, bot, event_sub_type):
         try:
@@ -61,47 +46,11 @@ class Command(BaseCommand):
         except Exception as e:
             logger.error(f"Failed to create fatal error {event_sub_type} event for bot {bot.id}: {str(e)}")
 
-        # There isn't really a safe way to terminate the bot if it's running as a celery task
-        if settings.LAUNCH_BOT_METHOD == "kubernetes":
-            self._terminate_kubernetes_pod(bot)
-        elif settings.LAUNCH_BOT_METHOD == "docker-compose-multi-host":
-            self._terminate_ephemeral_docker_container(bot)
-
-    def _terminate_kubernetes_pod(self, bot):
-        v1 = self.create_k8s_client()
-
-        # Try to delete the pod if it exists
-        try:
-            pod_name = find_bot_pod_name(v1, self.namespace, bot)
-            v1.delete_namespaced_pod(
-                name=pod_name,
-                namespace=self.namespace,
-                grace_period_seconds=0,
-            )
-            logger.info(f"Deleted pod: {pod_name}")
-        except client.ApiException as pod_error:
-            # 404 means pod doesn't exist, which is fine
-            if pod_error.status != 404:
-                logger.warning(f"Error deleting pod for bot {bot.object_id}: {str(pod_error)}")
-
-    def _terminate_ephemeral_docker_container(self, bot):
-        """Remove the ephemeral Docker container for this bot (container name: bot-{id})."""
-        try:
-            client = docker.from_env()
-        except Exception as e:
-            logger.warning(f"Cannot connect to Docker to terminate bot {bot.id}: {e}")
-            return
-
-        container_name = bot.ephemeral_container_name()
-        try:
-            container = client.containers.get(container_name)
-            container.remove(force=True)
-            logger.info(f"Removed ephemeral container: {container_name}")
-        except docker.errors.NotFound:
-            # Container already gone, which is fine
-            pass
-        except Exception as e:
-            logger.warning(f"Error removing container {container_name}: {e}")
+        for launcher in enabled_launchers():
+            try:
+                launcher.terminate(bot)
+            except Exception as e:
+                logger.warning(f"Error terminating bot {bot.object_id} via {launcher.method}: {str(e)}")
 
     def handle(self, *args, **options):
         self.terminate_bots_with_heartbeat_timeout()
@@ -127,7 +76,7 @@ class Command(BaseCommand):
 
             logger.info("Finished terminating bots with global runtime timeout")
 
-        except client.ApiException as e:
+        except Exception as e:
             logger.error(f"Failed to terminate bots with global runtime timeout: {str(e)}")
 
     def terminate_bots_with_heartbeat_timeout(self):
@@ -153,7 +102,7 @@ class Command(BaseCommand):
 
             logger.info("Finished terminating bots with heartbeat timeout")
 
-        except client.ApiException as e:
+        except Exception as e:
             logger.error(f"Failed to terminate bots with heartbeat timeout: {str(e)}")
 
     def terminate_bots_that_never_launched(self):

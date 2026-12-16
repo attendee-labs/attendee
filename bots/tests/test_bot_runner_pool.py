@@ -4,10 +4,9 @@ import os
 import shutil
 import signal
 import tempfile
-from collections import deque
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import jsonpatch
 import redis
@@ -17,13 +16,16 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from kubernetes import client
 
+from bots.bot_launchers.bot_runner_pool_launch_counts import BOT_RUNNER_POOL_LAUNCH_COUNTS_REDIS_KEY, DEFAULT_BOT_RUNNER_POOL, get_bot_runner_pool_launch_counts
+from bots.bot_launchers.bot_runner_pool_manager import BotRunnerPoolSizer
+from bots.bot_launchers.kubernetes_bot_launcher import KubernetesBotLauncher
 from bots.bot_pod_creator import BotRunnerPodAssigner
 from bots.bot_pod_creator.bot_pod_creator import POD_LABELS_VOLUME_MOUNT_PATH
-from bots.bot_pod_creator.bot_runner_pod_assigner import BOT_RUNNER_POOL_LAUNCH_COUNTS_REDIS_KEY, get_bot_runner_pool_launch_counts
-from bots.k8s_utils import find_bot_pod
 from bots.launch_bot_utils import launch_bot
 from bots.management.commands.create_bot_runner_pods import Command as CreateBotRunnerPodsCommand
-from bots.models import Bot, Organization, Project
+from bots.management.commands.run_correct_failed_bot_launches import Command as CorrectFailedBotLaunchesCommand
+from bots.models import Bot, BotEventManager, BotEventTypes, Organization, Project
+from bots.tasks.restart_bot_pod_task import restart_bot_pod
 
 NAMESPACE = "attendee-test"
 WEBPAGE_STREAMER_NAMESPACE = "attendee-webpage-streamer-test"
@@ -252,7 +254,7 @@ class BotRunnerPoolEndToEndTest(TestCase):
             self.addCleanup(signal.signal, signum, signal.getsignal(signum))
 
     def _maintain_pool(self, desired_count):
-        CreateBotRunnerPodsCommand()._maintain_bot_runner_pool(desired_count)
+        CreateBotRunnerPodsCommand()._maintain_bot_runner_pool(DEFAULT_BOT_RUNNER_POOL, desired_count)
 
     def _add_runner_pod(self, name, phase="Running", version=APP_VERSION, assigned_bot_id="none"):
         self.fake_v1.create_namespaced_pod(
@@ -334,7 +336,7 @@ class BotRunnerPoolEndToEndTest(TestCase):
         self._run_bot_runner(assigned_pod_name)
         self.mock_run_bot.run.assert_called_once_with(self.bot.id)
 
-        found_pod = find_bot_pod(self.fake_v1, NAMESPACE, self.bot)
+        (found_pod,) = KubernetesBotLauncher()._find_pods(self.fake_v1, self.bot)
         self.assertEqual(found_pod.metadata.name, assigned_pod_name)
 
         # The assigned runner no longer counts towards the pool, so the manager replaces it
@@ -396,8 +398,88 @@ class BotRunnerPoolEndToEndTest(TestCase):
         self.assertNotIn("is-bot-runner", labels)
         container = self.fake_v1.raw_pod(self.bot.k8s_pod_name())["spec"]["containers"][0]
         self.assertEqual(container["args"], self.bot.k8s_pod_cmd())
+        self.assertIn({"name": "LAUNCH_BOT_METHOD_FOR_THIS_BOT", "value": "kubernetes"}, container["env"])
 
-        self.assertEqual(find_bot_pod(self.fake_v1, NAMESPACE, self.bot).metadata.name, self.bot.k8s_pod_name())
+        self.assertEqual([pod.metadata.name for pod in KubernetesBotLauncher()._find_pods(self.fake_v1, self.bot)], [self.bot.k8s_pod_name()])
+
+    def _bot_on_finished_runner_pod(self):
+        """A bot that was assigned to a runner pod whose container has since exited."""
+        self._add_runner_pod("bot-runner-a")
+        launch_bot(self.bot)
+        self.assertEqual(self._pods_assigned_to(self.bot.object_id), ["bot-runner-a"])
+        self.fake_v1.set_pod_phase("bot-runner-a", "Failed")
+
+    def test_is_running_counts_assigned_runner_pod_until_it_finishes(self):
+        launcher = KubernetesBotLauncher()
+        self.assertFalse(launcher.is_running(self.bot))
+
+        self._add_runner_pod("bot-runner-a")
+        launch_bot(self.bot)
+        self.assertTrue(launcher.is_running(self.bot))
+
+        self.fake_v1.set_pod_phase("bot-runner-a", "Succeeded")
+        self.assertFalse(launcher.is_running(self.bot))
+
+        # A pod that is still being deleted counts, because its name is taken until it is gone
+        self.fake_v1.mark_pod_terminating("bot-runner-a")
+        self.assertTrue(launcher.is_running(self.bot))
+
+    def test_restart_bot_pod_replaces_runner_pod_with_dedicated_pod(self):
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+        self._bot_on_finished_runner_pod()
+        # A healthy runner is available, but restarts always get a dedicated pod
+        self._add_runner_pod("bot-runner-b")
+
+        with patch.object(self.fake_v1, "delete_namespaced_pod", wraps=self.fake_v1.delete_namespaced_pod) as mock_delete:
+            restart_bot_pod(self.bot.id)
+
+        self.assertIn(call(name="bot-runner-a", namespace=NAMESPACE, grace_period_seconds=60), mock_delete.call_args_list)
+        self.assertEqual(self._pods_assigned_to(self.bot.object_id), [self.bot.k8s_pod_name()])
+        self.assertEqual(self.fake_v1.labels("bot-runner-b")["assigned-bot-id"], "none")
+
+    def test_correct_failed_bot_launches_deletes_finished_runner_pod_and_relaunches(self):
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+        Bot.objects.filter(id=self.bot.id).update(created_at=timezone.now() - timedelta(minutes=3))
+        self._bot_on_finished_runner_pod()
+        self._add_runner_pod("bot-runner-b")
+
+        CorrectFailedBotLaunchesCommand()._correct_failed_bot_launches()
+
+        self.assertNotIn("bot-runner-a", self.fake_v1.pod_names())
+        self.assertEqual(self._pods_assigned_to(self.bot.object_id), ["bot-runner-b"])
+
+    def test_correct_failed_bot_launches_leaves_a_pod_that_replaced_the_finished_one(self):
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+        Bot.objects.filter(id=self.bot.id).update(created_at=timezone.now() - timedelta(minutes=3))
+        pod_name = self.bot.k8s_pod_name()
+        self.fake_v1.create_namespaced_pod(namespace=NAMESPACE, body={"metadata": {"name": pod_name}})
+        self.fake_v1.set_pod_phase(pod_name, "Failed")
+
+        # After recovery has seen the finished pod, another launch replaces it with a running one
+        def replace_pod(name):
+            del self.fake_v1.pods[(NAMESPACE, name)]
+            self.fake_v1.create_namespaced_pod(namespace=NAMESPACE, body={"metadata": {"name": name}})
+            self.fake_v1.set_pod_phase(name, "Running")
+
+        self.fake_v1.before_delete = replace_pod
+
+        with patch("bots.management.commands.run_correct_failed_bot_launches.launch_bot") as mock_launch_bot:
+            CorrectFailedBotLaunchesCommand()._correct_failed_bot_launches()
+
+        self.assertEqual(self.fake_v1.pods[(NAMESPACE, pod_name)]["status"]["phase"], "Running")
+        mock_launch_bot.assert_not_called()
+
+    def test_correct_failed_bot_launches_skips_bot_that_is_running(self):
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+        Bot.objects.filter(id=self.bot.id).update(created_at=timezone.now() - timedelta(minutes=3))
+        self._add_runner_pod("bot-runner-a")
+        launch_bot(self.bot)
+        self._add_runner_pod("bot-runner-b")
+
+        CorrectFailedBotLaunchesCommand()._correct_failed_bot_launches()
+
+        self.assertEqual(self._pods_assigned_to(self.bot.object_id), ["bot-runner-a"])
+        self.assertEqual(self.fake_v1.labels("bot-runner-b")["assigned-bot-id"], "none")
 
     def test_falls_back_to_dedicated_pod_when_runners_are_still_pending(self):
         self._maintain_pool(desired_count=2)
@@ -726,92 +808,92 @@ class BotRunnerPoolEndToEndTest(TestCase):
         self.assertEqual(self._pods_assigned_to(self.bot.object_id), ["bot-runner-a"])
 
     def _pool_sizer(self, min_size=1, max_size=10, peak_launch_multiplier=2, peak_launch_lookback_cycles=3, hold_max_size=False):
-        command = CreateBotRunnerPodsCommand()
-        command.min_size = min_size
-        command.max_size = max_size
-        command.peak_launch_multiplier = peak_launch_multiplier
-        command._launches_per_cycle = deque(maxlen=peak_launch_lookback_cycles)
-        command._prev_launch_counts = None
-        command._hold_max_size_until = float("inf") if hold_max_size else 0
-        return command
+        return BotRunnerPoolSizer(
+            DEFAULT_BOT_RUNNER_POOL,
+            min_size=min_size,
+            max_size=max_size,
+            peak_launch_multiplier=peak_launch_multiplier,
+            peak_launch_lookback_cycles=peak_launch_lookback_cycles,
+            hold_max_size_seconds=float("inf") if hold_max_size else 0,
+        )
 
     def _launch_bots(self, count):
         for _ in range(count):
             launch_bot(Bot.objects.create(project=self.project, meeting_url="https://meet.google.com/abc-defg-hij"))
 
     def test_pool_size_grows_with_recent_launches_and_shrinks_after_lookback(self):
-        command = self._pool_sizer(peak_launch_lookback_cycles=3)
+        sizer = self._pool_sizer(peak_launch_lookback_cycles=3)
 
-        self.assertEqual(command._desired_pool_size(), 1)
+        self.assertEqual(sizer.desired_pool_size(), 1)
 
         # Only one launch gets a runner. The other two fall back to dedicated pods, but still count as demand.
         self._add_runner_pod("bot-runner-a")
         self._launch_bots(3)
         self.assertEqual(get_bot_runner_pool_launch_counts(), {"assigned": 1, "not_assigned": 2})
-        self.assertEqual(command._desired_pool_size(), 3 * 2)
+        self.assertEqual(sizer.desired_pool_size(), 3 * 2)
 
         # The busy cycle holds the size until it is older than the lookback
-        self.assertEqual(command._desired_pool_size(), 6)
-        self.assertEqual(command._desired_pool_size(), 6)
-        self.assertEqual(command._desired_pool_size(), 1)
+        self.assertEqual(sizer.desired_pool_size(), 6)
+        self.assertEqual(sizer.desired_pool_size(), 6)
+        self.assertEqual(sizer.desired_pool_size(), 1)
 
     def test_pool_size_is_clamped_to_max(self):
-        command = self._pool_sizer(max_size=4)
-        command._desired_pool_size()
+        sizer = self._pool_sizer(max_size=4)
+        sizer.desired_pool_size()
 
         self._launch_bots(5)
 
-        self.assertEqual(command._desired_pool_size(), 4)
+        self.assertEqual(sizer.desired_pool_size(), 4)
 
     def test_pool_size_ignores_launches_from_before_the_manager_started(self):
         self._launch_bots(3)
-        command = self._pool_sizer()
+        sizer = self._pool_sizer()
 
-        self.assertEqual(command._desired_pool_size(), 1)
+        self.assertEqual(sizer.desired_pool_size(), 1)
 
         self._launch_bots(1)
-        self.assertEqual(command._desired_pool_size(), 2)
+        self.assertEqual(sizer.desired_pool_size(), 2)
 
     def test_pool_size_counts_launches_after_launch_counts_are_lost(self):
-        command = self._pool_sizer()
+        sizer = self._pool_sizer()
         self._launch_bots(3)
-        command._desired_pool_size()
+        sizer.desired_pool_size()
 
         self.redis_client.delete(BOT_RUNNER_POOL_LAUNCH_COUNTS_REDIS_KEY)
         self._launch_bots(2)
 
-        self.assertEqual(command._desired_pool_size(), 4)
+        self.assertEqual(sizer.desired_pool_size(), 4)
 
     def test_bot_is_still_launched_when_launch_cannot_be_recorded(self):
         self._add_runner_pod("bot-runner-a")
 
-        with patch("bots.bot_pod_creator.bot_runner_pod_assigner._get_redis_client", side_effect=redis.ConnectionError("redis is down")):
+        with patch("bots.bot_launchers.bot_runner_pool_launch_counts._get_redis_client", side_effect=redis.ConnectionError("redis is down")):
             launch_bot(self.bot)
 
         self.assertEqual(self._pods_assigned_to(self.bot.object_id), ["bot-runner-a"])
 
     def test_pool_size_holds_max_size_after_startup(self):
-        command = self._pool_sizer(max_size=5, hold_max_size=True)
+        sizer = self._pool_sizer(max_size=5, hold_max_size=True)
 
-        self.assertEqual(command._desired_pool_size(), 5)
+        self.assertEqual(sizer.desired_pool_size(), 5)
 
-        command._hold_max_size_until = 0
-        self.assertEqual(command._desired_pool_size(), 1)
+        sizer._hold_max_size_until = 0
+        self.assertEqual(sizer.desired_pool_size(), 1)
 
     def test_pool_size_is_max_when_launch_counts_cannot_be_read(self):
-        command = self._pool_sizer(max_size=10)
-        command._desired_pool_size()
+        sizer = self._pool_sizer(max_size=10)
+        sizer.desired_pool_size()
         self._launch_bots(2)
-        self.assertEqual(command._desired_pool_size(), 4)
+        self.assertEqual(sizer.desired_pool_size(), 4)
 
-        with patch("bots.management.commands.create_bot_runner_pods.get_bot_runner_pool_launch_counts", side_effect=redis.ConnectionError("redis is down")):
-            self.assertEqual(command._desired_pool_size(), 10)
+        with patch("bots.bot_launchers.bot_runner_pool_manager.get_bot_runner_pool_launch_counts", side_effect=redis.ConnectionError("redis is down")):
+            self.assertEqual(sizer.desired_pool_size(), 10)
 
         # Once the counts can be read again, the pool goes back to being sized from the launches in the lookback
-        self.assertEqual(command._desired_pool_size(), 4)
+        self.assertEqual(sizer.desired_pool_size(), 4)
 
     def test_pool_size_is_max_when_launch_counts_have_never_been_read(self):
-        command = self._pool_sizer(max_size=10)
+        sizer = self._pool_sizer(max_size=10)
 
-        with patch("bots.management.commands.create_bot_runner_pods.get_bot_runner_pool_launch_counts", side_effect=redis.ConnectionError("redis is down")):
-            self.assertEqual(command._desired_pool_size(), 10)
+        with patch("bots.bot_launchers.bot_runner_pool_manager.get_bot_runner_pool_launch_counts", side_effect=redis.ConnectionError("redis is down")):
+            self.assertEqual(sizer.desired_pool_size(), 10)
