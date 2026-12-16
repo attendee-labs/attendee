@@ -23,7 +23,7 @@ class EcsBotLauncher(BotLauncher):
     Configured with these environment variables:
         ECS_CLUSTER: cluster to run bot tasks in
         ECS_TASK_DEFINITION: task definition (family, family:revision or ARN) for bots
-        ECS_WEBPAGE_STREAMER_TASK_DEFINITION: task definition for bots with a webpage streamer sidecar.
+        ECS_TASK_DEFINITION_WEBPAGE_STREAMER: task definition for bots with a webpage streamer sidecar.
             Only needed if bots use voice_agent_settings.reserve_resources.
         ECS_TASK_DEFINITION_<NAME>: task definition for bots that the bot selector NAME matches, instead of the two
             above. Required for each selector in BOT_SELECTOR_NAMES: see bots.bot_launchers.bot_selectors. If the
@@ -71,8 +71,8 @@ class EcsBotLauncher(BotLauncher):
     def _launch_dedicated_task(self, bot, selector: str | None) -> LaunchResult:
         task_definition = self._task_definition(bot, selector)
         if task_definition is None:
-            logger.error(f"Bot {bot.object_id} ({bot.id}) needs a webpage streamer, but ECS_WEBPAGE_STREAMER_TASK_DEFINITION is not set")
-            return LaunchResult.failed(run_task_error="ECS_WEBPAGE_STREAMER_TASK_DEFINITION is not set")
+            logger.error(f"Bot {bot.object_id} ({bot.id}) needs a webpage streamer, but ECS_TASK_DEFINITION_WEBPAGE_STREAMER is not set")
+            return LaunchResult.failed(run_task_error="ECS_TASK_DEFINITION_WEBPAGE_STREAMER is not set")
 
         # Resolve configuration first, so a configuration error isn't mistaken for a launch with an unknown outcome
         cluster = ecs_cluster()

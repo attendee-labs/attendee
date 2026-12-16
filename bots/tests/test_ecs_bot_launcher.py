@@ -24,7 +24,7 @@ IDLE_RUNNER_TASK_ARN = "arn:aws:ecs:us-east-1:123456789012:task/attendee-bots/22
 ECS_ENV = {
     "ECS_CLUSTER": CLUSTER,
     "ECS_TASK_DEFINITION": "attendee-bot:7",
-    "ECS_WEBPAGE_STREAMER_TASK_DEFINITION": "attendee-bot-with-streamer:3",
+    "ECS_TASK_DEFINITION_WEBPAGE_STREAMER": "attendee-bot-with-streamer:3",
     "ECS_SUBNETS": "subnet-a, subnet-b",
     "ECS_SECURITY_GROUPS": "sg-a",
     "ECS_ASSIGN_PUBLIC_IP": "true",
@@ -110,7 +110,7 @@ class EcsBotLauncherTest(TestCase):
         self.bot.settings = {"voice_agent_settings": {"url": "https://example.com/agent", "reserve_resources": True}}
         self.bot.save()
 
-        with patch.dict(os.environ, {"ECS_WEBPAGE_STREAMER_TASK_DEFINITION": ""}):
+        with patch.dict(os.environ, {"ECS_TASK_DEFINITION_WEBPAGE_STREAMER": ""}):
             result = self.launcher.launch(self.bot)
 
         self.assertTrue(result.is_failed)

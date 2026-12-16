@@ -38,7 +38,7 @@ def bot_task_definition():
 
 def webpage_streamer_task_definition():
     """The task definition for bots with a webpage streamer sidecar, or None if there isn't one."""
-    return os.getenv("ECS_WEBPAGE_STREAMER_TASK_DEFINITION") or None
+    return os.getenv("ECS_TASK_DEFINITION_WEBPAGE_STREAMER") or None
 
 
 def bot_selector_task_definition(selector: str):
