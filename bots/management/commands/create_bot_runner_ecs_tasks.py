@@ -11,7 +11,6 @@ from bots.bot_launchers.bot_runner_ecs_task_assigner import (
     resolve_task_definition,
 )
 from bots.bot_launchers.bot_runner_pool_manager import BotRunnerPoolManager
-from bots.bot_launchers.ecs_bot_launcher import bot_runner_ecs_task_pools
 from bots.bot_launchers.ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_POOL_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_runner_pool_task_definition, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag
 
 logger = logging.getLogger(__name__)
@@ -39,7 +38,7 @@ class Command(BotRunnerPoolManager):
         logger.info("Initialized ECS client for cluster %s", self.cluster)
 
     def _bot_runner_pools(self) -> list[str]:
-        return bot_runner_ecs_task_pools()
+        return list(configured_bot_runner_pools())
 
     def _pool_size_limits(self, pool: str, opts) -> tuple[int, int]:
         bot_runner_pool = configured_bot_runner_pools()[pool]

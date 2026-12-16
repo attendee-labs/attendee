@@ -31,12 +31,6 @@ def ecs_bot_launch_rules() -> list[BotLaunchRule]:
     return rules
 
 
-def bot_runner_ecs_task_pools() -> list[str]:
-    """The names of the pools for the pool manager to keep, from BOT_RUNNER_POOLS."""
-    ecs_bot_launch_rules()
-    return list(configured_bot_runner_pools())
-
-
 class EcsBotLauncher(BotLauncher):
     """Runs the bot as an ECS task on Fargate.
 

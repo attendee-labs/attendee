@@ -15,7 +15,7 @@ from django.test import TestCase, override_settings
 from bots.bot_launchers.bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner, assignment_key, idle_runners_key, register_idle_runner
 from bots.bot_launchers.bot_runner_pool_launch_counts import bot_runner_pool_launch_counts_redis_key, get_bot_runner_pool_launch_counts
 from bots.bot_launchers.bot_runner_pool_manager import BotRunnerPoolSizer
-from bots.bot_launchers.ecs_bot_launcher import EcsBotLauncher
+from bots.bot_launchers.ecs_bot_launcher import EcsBotLauncher, ecs_bot_launch_rules
 from bots.bot_launchers.ecs_utils import task_tag
 from bots.launch_bot_utils import launch_bot
 from bots.management.commands.create_bot_runner_ecs_tasks import Command as CreateBotRunnerEcsTasksCommand
@@ -337,7 +337,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         self.assertEqual(get_bot_runner_pool_launch_counts("voice"), {"not_assigned": 1})
         self.assertEqual(get_bot_runner_pool_launch_counts("main"), {})
 
-    def test_invalid_bot_runner_pools_are_errors(self):
+    def test_rules_must_use_valid_declared_pools(self):
         self._use_rules()
         cases = {
             "used but not declared": pools_env(audio=None),
@@ -345,7 +345,7 @@ class BotRunnerEcsTaskPoolTest(TestCase):
         }
         for case, env in cases.items():
             with self.subTest(case=case), patch.dict(os.environ, env), self.assertRaises(ImproperlyConfigured):
-                CreateBotRunnerEcsTasksCommand()._bot_runner_pools()
+                ecs_bot_launch_rules()
 
     def test_bots_with_a_webpage_streamer_get_a_dedicated_task(self):
         self._start_registered_runners(1)
