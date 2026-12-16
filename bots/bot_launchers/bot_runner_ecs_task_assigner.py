@@ -12,32 +12,17 @@ ECS has neither, so both go through Redis:
   only that runner reads.
 - A runner that finds itself removed from the set and isn't sent a bot exits, so that it can't be claimed and then left idle.
 
-Bot launch rules (see bots.bot_launchers.bot_launch_rules) send bots to pools by name. Pools are declared with:
-
-    BOT_RUNNER_POOL_NAMES=meet_streamer,audio
-    BOT_RUNNER_POOL_MEET_STREAMER_ECS_TASK_DEFINITION=webpage_streamer
-    BOT_RUNNER_POOL_MEET_STREAMER_MIN_SIZE=1
-    BOT_RUNNER_POOL_MEET_STREAMER_MAX_SIZE=10
-    ...
-
-A pool's runners start from the task definition with that name (see ecs_utils.ecs_task_definition), so pick one that
-has what the bots the rules send there need: e.g. the webpage streamer sidecar. Without BOT_LAUNCH_RULES there is just
-the default pool, of runners from ECS_TASK_DEFINITION, for unscheduled bots without a webpage streamer when
-USE_BOT_RUNNER_POOL is "true". Runner tasks are tagged with their pool, and each pool has its own idle sets.
-
-The pools are kept at the right size by the create_bot_runner_ecs_tasks command.
+Each pool's runners start from its task definition (see ecs_utils.declared_bot_runner_pools), are tagged with their
+pool, and have their own idle sets. The pools are kept at the right size by the create_bot_runner_ecs_tasks command.
 """
 
 import logging
-import os
 
 import redis
 from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured
 
-from .bot_launch_rules import BotLaunchRule, BotMatcher, configured_bot_launch_rules, parse_name
-from .bot_runner_pool_launch_counts import DEFAULT_BOT_RUNNER_POOL, record_bot_runner_pool_launch
-from .ecs_utils import BOT_ID_TAG_KEY, DEFAULT_ECS_TASK_DEFINITION, describe_tasks, ecs_cluster, ecs_task_definition
+from .bot_runner_pool_launch_counts import record_bot_runner_pool_launch
+from .ecs_utils import BOT_ID_TAG_KEY, bot_runner_pool_task_definition, describe_tasks, ecs_cluster
 
 logger = logging.getLogger(__name__)
 
@@ -79,69 +64,6 @@ return 0
 _REGISTER_SCRIPT = """
 return redis.call('ZADD', KEYS[1], 'NX', tonumber(redis.call('TIME')[1]), ARGV[1])
 """
-
-
-def _declared_bot_runner_pools() -> dict[str, str]:
-    """The pools from BOT_RUNNER_POOL_NAMES, each mapped to the name of the task definition its runners start from.
-    Raises ImproperlyConfigured if any of them is invalid."""
-    pools = {}
-    for name in [name.strip() for name in os.getenv("BOT_RUNNER_POOL_NAMES", "").split(",") if name.strip()]:
-        pool = parse_name(name, "BOT_RUNNER_POOL_NAMES")
-        if pool == DEFAULT_BOT_RUNNER_POOL:
-            raise ImproperlyConfigured(f"BOT_RUNNER_POOL_NAMES can't declare {DEFAULT_BOT_RUNNER_POOL!r}, which is only used without BOT_LAUNCH_RULES")
-        if pool in pools:
-            raise ImproperlyConfigured(f"BOT_RUNNER_POOL_NAMES lists {pool} more than once")
-        env_var = f"BOT_RUNNER_POOL_{pool.upper()}_ECS_TASK_DEFINITION"
-        if not os.getenv(env_var):
-            raise ImproperlyConfigured(f"{env_var} must be set, because BOT_RUNNER_POOL_NAMES lists {pool}")
-        pools[pool] = parse_name(os.getenv(env_var), env_var)
-    return pools
-
-
-def _default_ecs_bot_launch_rules() -> list[BotLaunchRule]:
-    # The default pool's runners start from ECS_TASK_DEFINITION, which has no webpage streamer sidecar
-    pool_rules = [BotLaunchRule(BotMatcher({"has_webpage_streamer": (False,), "is_scheduled": (False,)}), bot_runner_pool=DEFAULT_BOT_RUNNER_POOL)] if os.getenv("USE_BOT_RUNNER_POOL", "false") == "true" else []
-    return pool_rules + [
-        BotLaunchRule(BotMatcher({"has_webpage_streamer": (True,)}), ecs_task_definition="webpage_streamer"),
-        BotLaunchRule(BotMatcher({}), ecs_task_definition=DEFAULT_ECS_TASK_DEFINITION),
-    ]
-
-
-def ecs_bot_launch_rules() -> list[BotLaunchRule]:
-    """The bot launch rules for ECS: BOT_LAUNCH_RULES, or without it, rules that launch bots as before rules existed.
-    Raises ImproperlyConfigured if they, or the pools they use, are invalid."""
-    rules = configured_bot_launch_rules()
-    if rules is None:
-        if os.getenv("BOT_RUNNER_POOL_NAMES", "").strip():
-            raise ImproperlyConfigured("BOT_RUNNER_POOL_NAMES needs BOT_LAUNCH_RULES, which send bots to the pools")
-        return _default_ecs_bot_launch_rules()
-
-    declared_pools = _declared_bot_runner_pools()
-    used_pools = {rule.bot_runner_pool for rule in rules if rule.bot_runner_pool is not None}
-    for pool in used_pools - set(declared_pools):
-        raise ImproperlyConfigured(f"BOT_LAUNCH_RULES uses bot runner pool {pool}, which isn't in BOT_RUNNER_POOL_NAMES")
-    for pool in set(declared_pools) - used_pools:
-        # It would be kept full of runners that no bot is ever sent to
-        raise ImproperlyConfigured(f"BOT_RUNNER_POOL_NAMES lists {pool}, which no rule in BOT_LAUNCH_RULES uses")
-    return rules
-
-
-def bot_runner_ecs_task_pools() -> list[str]:
-    """The pools for the pool manager to keep: the declared ones, or without BOT_LAUNCH_RULES, the default pool."""
-    ecs_bot_launch_rules()
-    if configured_bot_launch_rules() is None:
-        return [DEFAULT_BOT_RUNNER_POOL]
-    return list(_declared_bot_runner_pools())
-
-
-def bot_runner_pool_task_definition(pool: str) -> str:
-    """The task definition the pool's runner tasks are started from."""
-    if pool == DEFAULT_BOT_RUNNER_POOL:
-        return ecs_task_definition(DEFAULT_ECS_TASK_DEFINITION)
-    task_definition_name = _declared_bot_runner_pools().get(pool)
-    if task_definition_name is None:
-        raise ImproperlyConfigured(f"Bot runner pool {pool} is not in BOT_RUNNER_POOL_NAMES")
-    return ecs_task_definition(task_definition_name)
 
 
 def bot_runner_command(pool: str) -> list[str]:

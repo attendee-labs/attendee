@@ -8,6 +8,9 @@ import os
 import boto3
 from django.core.exceptions import ImproperlyConfigured
 
+from .bot_launch_rules import parse_name
+from .bot_runner_pool_launch_counts import DEFAULT_BOT_RUNNER_POOL
+
 # describe_tasks accepts at most this many task ARNs per call
 DESCRIBE_TASKS_BATCH_SIZE = 100
 
@@ -46,6 +49,43 @@ def ecs_task_definition(name: str) -> str:
     if not task_definition:
         raise ImproperlyConfigured(f"{env_var} must be set to launch bots via ECS with task definition {name}")
     return task_definition
+
+
+def declared_bot_runner_pools() -> dict[str, str]:
+    """The pools from BOT_RUNNER_POOL_NAMES, each mapped to the name of the task definition its runners start from.
+    Raises ImproperlyConfigured if any of them is invalid. Bot launch rules send bots to them by name:
+
+        BOT_RUNNER_POOL_NAMES=meet_streamer,audio
+        BOT_RUNNER_POOL_MEET_STREAMER_ECS_TASK_DEFINITION=webpage_streamer
+        BOT_RUNNER_POOL_MEET_STREAMER_MIN_SIZE=1
+        BOT_RUNNER_POOL_MEET_STREAMER_MAX_SIZE=10
+        ...
+
+    A pool's runners start from the task definition with that name, so pick one that has what the bots the rules send
+    there need: e.g. the webpage streamer sidecar. Without BOT_LAUNCH_RULES there is just the default pool.
+    """
+    pools = {}
+    for name in [name.strip() for name in os.getenv("BOT_RUNNER_POOL_NAMES", "").split(",") if name.strip()]:
+        pool = parse_name(name, "BOT_RUNNER_POOL_NAMES")
+        if pool == DEFAULT_BOT_RUNNER_POOL:
+            raise ImproperlyConfigured(f"BOT_RUNNER_POOL_NAMES can't declare {DEFAULT_BOT_RUNNER_POOL!r}, which is only used without BOT_LAUNCH_RULES")
+        if pool in pools:
+            raise ImproperlyConfigured(f"BOT_RUNNER_POOL_NAMES lists {pool} more than once")
+        env_var = f"BOT_RUNNER_POOL_{pool.upper()}_ECS_TASK_DEFINITION"
+        if not os.getenv(env_var):
+            raise ImproperlyConfigured(f"{env_var} must be set, because BOT_RUNNER_POOL_NAMES lists {pool}")
+        pools[pool] = parse_name(os.getenv(env_var), env_var)
+    return pools
+
+
+def bot_runner_pool_task_definition(pool: str) -> str:
+    """The task definition the pool's runner tasks are started from."""
+    if pool == DEFAULT_BOT_RUNNER_POOL:
+        return ecs_task_definition(DEFAULT_ECS_TASK_DEFINITION)
+    task_definition_name = declared_bot_runner_pools().get(pool)
+    if task_definition_name is None:
+        raise ImproperlyConfigured(f"Bot runner pool {pool} is not in BOT_RUNNER_POOL_NAMES")
+    return ecs_task_definition(task_definition_name)
 
 
 def run_bot_tasks(client, cluster, *, task_definition, command, started_by, count=1, tags=None):
