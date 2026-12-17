@@ -18,6 +18,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from attendee.sentry import init_sentry
+from bots.bot_launchers import get_launcher_class
 
 load_dotenv()
 
@@ -209,17 +210,40 @@ CELERY_TASK_ROUTES = {
     },
 }
 
-# One of "celery", "kubernetes" or "docker-compose-multi-host"
+# Where new bots are launched. Each method has a launcher in bots/bot_launchers.
+SUPPORTED_LAUNCH_BOT_METHODS = ("celery", "kubernetes", "docker-compose-multi-host", "ecs")
 LAUNCH_BOT_METHOD = os.getenv("LAUNCH_BOT_METHOD", "celery")
+if LAUNCH_BOT_METHOD not in SUPPORTED_LAUNCH_BOT_METHODS:
+    # Unsupported values have always meant celery
+    LAUNCH_BOT_METHOD = "celery"
 
-if LAUNCH_BOT_METHOD != "kubernetes" and LAUNCH_BOT_METHOD != "docker-compose-multi-host":
+# Optional second method, for migrating between methods. New bots are only launched with LAUNCH_BOT_METHOD,
+# but bots that may still be running under this method are found, inspected and terminated here too.
+ALTERNATE_LAUNCH_BOT_METHOD = os.getenv("ALTERNATE_LAUNCH_BOT_METHOD") or None
+if ALTERNATE_LAUNCH_BOT_METHOD not in SUPPORTED_LAUNCH_BOT_METHODS:
+    ALTERNATE_LAUNCH_BOT_METHOD = None
+
+if "celery" in (LAUNCH_BOT_METHOD, ALTERNATE_LAUNCH_BOT_METHOD):
     # This setting means that each celery worker process will be recreated after each task.
     # Needed because latest Zoom SDK has segfault issue unless we recreate the process after each bot.
     CELERY_WORKER_MAX_TASKS_PER_CHILD = 1
 
-IS_A_BOT_POD = os.getenv("IS_A_BOT_POD", "false") == "true"
+# How the bot running in this process was launched. Internal: each launcher except Celery sets it on the processes it
+# launches, and operators never set it. Use bots.bot_launchers.launcher_for_this_bot() rather than reading it.
+# Bot pods created by versions before this setting existed only set IS_A_BOT_POD, so treat those as Kubernetes bots.
+_default_launch_bot_method_for_this_bot = "kubernetes" if os.getenv("IS_A_BOT_POD", "false") == "true" else "celery"
+LAUNCH_BOT_METHOD_FOR_THIS_BOT = os.getenv("LAUNCH_BOT_METHOD_FOR_THIS_BOT", _default_launch_bot_method_for_this_bot)
 
-if IS_A_BOT_POD and os.getenv("CONSERVE_BOT_POD_REDIS_CONNECTIONS", "false") == "true":
+# Settings load before launchers can be called, so read what we need here from the launcher class.
+_launcher_class_for_this_bot = get_launcher_class(LAUNCH_BOT_METHOD_FOR_THIS_BOT)
+
+# Fail at startup, rather than at each launch after the bot was created, if the configuration for launching bots is
+# invalid. Bot containers that a launcher started (they have LAUNCH_BOT_METHOD_FOR_THIS_BOT set) don't launch bots, so
+# they don't check it: otherwise a bad configuration would also stop bots, and bot runners, from starting.
+if not os.getenv("LAUNCH_BOT_METHOD_FOR_THIS_BOT"):
+    get_launcher_class(LAUNCH_BOT_METHOD)().validate_configuration()
+
+if _launcher_class_for_this_bot.supports_conserving_redis_connections and os.getenv("CONSERVE_BOT_POD_REDIS_CONNECTIONS", "false") == "true":
     # Setting this to 1 means that bot pods keep one celery broker pool connection alive for the duration of the bot.
     # Note: this results in 2 underlying Redis connections (one for commands, one for pub/sub).
     # Setting this to 0 means that no dedicated redis connection is created.
@@ -281,7 +305,7 @@ LOG_HANDLERS = {
     },
 }
 
-if IS_A_BOT_POD and SAVE_BOT_LOGS_TO_DASHBOARD:
+if _launcher_class_for_this_bot.supports_saving_bot_logs_to_dashboard and SAVE_BOT_LOGS_TO_DASHBOARD:
     LOG_HANDLERS["bot_pod_log_file"] = {
         "class": "logging.handlers.RotatingFileHandler",
         "filename": BOT_POD_LOG_FILE_PATH,

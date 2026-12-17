@@ -2,13 +2,11 @@ import logging
 import signal
 import time
 
-from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import connection, models
 from django.utils import timezone
-from kubernetes import client, config
 
-from bots.k8s_utils import find_bot_pod
+from bots.bot_launchers import enabled_launchers, primary_launcher
 from bots.launch_bot_utils import launch_bot
 from bots.models import Bot, BotEventTypes, BotStates
 
@@ -36,13 +34,10 @@ class Command(BaseCommand):
         self._keep_running = False
 
     def handle(self, *args, **opts):
-        # Initialize kubernetes client
-        try:
-            config.load_incluster_config()
-        except config.ConfigException:
-            config.load_kube_config()
-        self.v1 = client.CoreV1Api()
-        self.namespace = settings.BOT_POD_NAMESPACE
+        launcher = primary_launcher()
+        if not launcher.supports_relaunch:
+            logger.error("Bots launched via %s cannot be relaunched, so not correcting failed bot launches", launcher.method)
+            return
 
         # Trap SIGINT / SIGTERM so Kubernetes or Heroku can stop the container cleanly
         signal.signal(signal.SIGINT, self._graceful_exit)
@@ -78,26 +73,17 @@ class Command(BaseCommand):
 
         logger.info("Correct failed bot launches daemon exited")
 
-    def bot_pod_is_active(self, bot) -> bool:
-        try:
-            logger.info(f"Checking if bot {bot.object_id} has an active pod...")
-            pod = find_bot_pod(self.v1, self.namespace, bot)
-            if pod is None:
-                return False
-            pod_name = pod.metadata.name
-            # Log all the info about the pod
-            logger.info(f"Pod {pod_name} phase: {pod.status.phase}")
-            # Return that it is active if pod is not in succeeded or failed phase
-            if pod.status.phase not in ["Succeeded", "Failed"]:
-                return True
-            # Otherwise it is in one of these phases, but it needs to be deleted
-            self.v1.delete_namespaced_pod(name=pod_name, namespace=self.namespace, grace_period_seconds=5)
-            logger.info(f"Deleted pod so that it can be re-launched: {pod_name}")
-            return False
-        except client.ApiException as e:
-            if e.status == 404:
-                return False
-            raise
+    def bot_is_running(self, bot) -> bool:
+        logger.info(f"Checking if bot {bot.object_id} is running...")
+        return any(launcher.is_running(bot) for launcher in enabled_launchers())
+
+    def relaunch_bot(self, bot):
+        # Clear away what is left of the failed launch (e.g. a pod that already exited) before launching again. Only
+        # finished infrastructure is removed, so a copy of the bot that started since bot_is_running is left alone.
+        # If that fails, the bot is skipped until the next cycle, rather than launched into a conflict.
+        for launcher in enabled_launchers():
+            launcher.clean_up_finished(bot)
+        launch_bot(bot)
 
     def _correct_failed_bot_launches(self):
         logger.info("Looking for bots created in last 5 minutes that failed to launch...")
@@ -122,8 +108,8 @@ class Command(BaseCommand):
             # Re-launch each bot
             for bot in problem_non_scheduled_bots:
                 try:
-                    if self.bot_pod_is_active(bot):
-                        logger.info(f"Bot {bot.object_id} already has a pod, skipping re-launch")
+                    if self.bot_is_running(bot):
+                        logger.info(f"Bot {bot.object_id} is already running, skipping re-launch")
                         continue
                     if bot.should_launch_webpage_streamer():
                         logger.info(f"Bot {bot.object_id} should launch a webpage streamer, skipping re-launch")
@@ -136,14 +122,14 @@ class Command(BaseCommand):
                         logger.info(f"Bot {bot.object_id} has already had a bot action taken, skipping re-launch")
                         continue
                     logger.info(f"Re-launching non-scheduled bot {bot.object_id} that failed to launch")
-                    launch_bot(bot)
+                    self.relaunch_bot(bot)
                 except Exception as e:
                     logger.error(f"Failed to re-launch non-scheduled bot {bot.object_id}: {str(e)}")
 
             for bot in problem_scheduled_bots:
                 try:
-                    if self.bot_pod_is_active(bot):
-                        logger.info(f"Bot {bot.object_id} already has a pod, skipping re-launch")
+                    if self.bot_is_running(bot):
+                        logger.info(f"Bot {bot.object_id} is already running, skipping re-launch")
                         continue
                     if bot.should_launch_webpage_streamer():
                         logger.info(f"Bot {bot.object_id} should launch a webpage streamer, skipping re-launch")
@@ -153,7 +139,7 @@ class Command(BaseCommand):
                         logger.info(f"Bot {bot.object_id} is not in STAGED state, skipping re-launch")
                         continue
                     logger.info(f"Re-launching scheduled bot {bot.object_id} that failed to launch")
-                    launch_bot(bot)
+                    self.relaunch_bot(bot)
                 except Exception as e:
                     logger.error(f"Failed to re-launch scheduled bot {bot.object_id}: {str(e)}")
 

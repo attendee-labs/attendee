@@ -3,7 +3,6 @@ import threading
 import time
 
 import requests
-from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
@@ -88,11 +87,8 @@ class WebpageStreamerManager:
         self.cleaned_up = True
 
     def streaming_service_hostname(self):
-        # If we're running in k8s, the streaming service will be on another pod which is addressable using via a per-pod service
-        if settings.LAUNCH_BOT_METHOD == "kubernetes":
-            return f"{self.webpage_streamer_service_hostname}"
-        # Otherwise the streaming service will be running in a separate docker compose service, so we address it using the service name
-        return "attendee-webpage-streamer-local"
+        # Where the streaming service runs depends on how the bot was launched, so the bot controller resolves this via its launcher
+        return self.webpage_streamer_service_hostname
 
     def update_webrtc_connection(self, url):
         # Start and update do the same thing, so we can use the same endpoint

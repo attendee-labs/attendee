@@ -127,10 +127,18 @@ This document lists all supported environment variables for the Attendee applica
 | `SYNC_CALENDAR_CELERY_QUEUE` | String | `celery` | Celery queue name for calendar synchronization. |
 | `LAUNCH_SCHEDULED_BOT_CELERY_QUEUE` | String | `celery` | Celery queue name for launching scheduled bots. |
 | `DELIVER_WEBHOOK_CELERY_QUEUE` | String | `celery` | Celery queue name for webhook delivery. |
-| `LAUNCH_BOT_METHOD` | String | `kubernetes` | Method to launch bots: `kubernetes` or `docker-compose-multi-host`. |
-| `IS_A_BOT_POD` | Boolean | `false` | Set to `true` when running as a bot pod worker. |
-| `CONSERVE_BOT_POD_REDIS_CONNECTIONS` | Boolean | `false` | When `true` and `IS_A_BOT_POD` is `true`, reuse Redis connections to reduce connection count. |
-| `BOT_POD_CELERY_BROKER_POOL_LIMIT` | Integer | `1` | Celery broker pool limit for bot pods. Set to `0` to create/close connections per task. |
+| `LAUNCH_BOT_METHOD` | String | `celery` | Method to launch new bots: `celery`, `kubernetes`, `docker-compose-multi-host` or `ecs`. Any other value means `celery`. |
+| `ALTERNATE_LAUNCH_BOT_METHOD` | String | (None) | A second launch method, for migrating between methods. New bots are only launched with `LAUNCH_BOT_METHOD`, but bots still running under this method are found, cleaned up and terminated too. Ignored if it isn't one of the supported methods or equals `LAUNCH_BOT_METHOD`. |
+| `ECS_CLUSTER` | String | (None) | ECS cluster to run bot tasks in. Required for the `ecs` launch method. Bot tasks are tagged when they start, so the app's IAM role needs `ecs:TagResource` as well as `ecs:RunTask`. |
+| `ECS_TASK_DEFINITION` | String | (None) | Task definition (family, family:revision or ARN) for bot tasks. Required for the `ecs` launch method. The bot container must be essential. If bots reserve voice agent resources, it must also run the webpage streamer as a sidecar container, which the bot reaches at `localhost`. |
+| `ECS_BOT_CONTAINER_NAME` | String | `bot` | Name of the bot container in the ECS task definitions. |
+| `ECS_SUBNETS` | String | (None) | Comma-separated subnet IDs for bot tasks. |
+| `ECS_SECURITY_GROUPS` | String | (None) | Comma-separated security group IDs for bot tasks. |
+| `ECS_ASSIGN_PUBLIC_IP` | Boolean | `false` | Give bot tasks a public IP. Only supported on Fargate. |
+| `ECS_LAUNCH_TYPE` | String | `FARGATE` | Launch type for bot tasks: `FARGATE` or `EC2`. Task definitions must use the `awsvpc` network mode either way. |
+| `ECS_CAPACITY_PROVIDER` | String | (None) | Capacity provider to run bot tasks on, e.g. `FARGATE_SPOT` or an Auto Scaling group's capacity provider. Use it instead of `ECS_LAUNCH_TYPE`: setting both is an error. |
+| `CONSERVE_BOT_POD_REDIS_CONNECTIONS` | Boolean | `false` | When `true`, bots running in their own process (a Kubernetes pod or an ECS task) reuse Redis connections to reduce connection count. |
+| `BOT_POD_CELERY_BROKER_POOL_LIMIT` | Integer | `1` | Celery broker pool limit for bots running in their own process, when `CONSERVE_BOT_POD_REDIS_CONNECTIONS` is enabled. Set to `0` to create/close connections per task. |
 
 ---
 
@@ -185,7 +193,7 @@ This document lists all supported environment variables for the Attendee applica
 |----------|------|---------|-------------|
 | `ATTENDEE_LOG_LEVEL` | String | `INFO` | Application log level: `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`. |
 | `ATTENDEE_LOG_FORMAT` | String | (None) | Log format type: use `json` for JSON structured logs or leave empty for plain text. When `None`, default formatter is used. |
-| `SAVE_BOT_LOGS_TO_DASHBOARD` | Boolean | `false` | When `true` and `IS_A_BOT_POD` is `true`, the bot pod writes its application logs to a file and attaches them to the bot's last event as a debug file, viewable in the dashboard. |
+| `SAVE_BOT_LOGS_TO_DASHBOARD` | Boolean | `false` | When `true`, bots running in their own process (a Kubernetes pod or an ECS task) write their application logs to a file and attach them to the bot's last event as a debug file, viewable in the dashboard. |
 | `BOT_POD_LOG_FILE_PATH` | String | `/tmp/bot_pod_logs.log` | Path the bot pod writes its application logs to when `SAVE_BOT_LOGS_TO_DASHBOARD` is enabled. |
 | `BOT_POD_LOG_FILE_MAX_BYTES` | Integer | `26214400` | Maximum size of the saved bot pod log file. Once reached, the oldest logs are dropped. |
 

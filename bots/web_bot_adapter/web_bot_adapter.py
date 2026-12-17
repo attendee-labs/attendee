@@ -116,6 +116,7 @@ class WebBotAdapter(BotAdapter):
         self.first_buffer_timestamp_ms_offset = time.time() * 1000
         self.media_sending_enable_timestamp_ms = None
         self.last_domain_allow_list_violation_check_time = time.time()
+        self.last_domain_allow_list_violation_check_detected_block = False
         self.domains_seen_by_domain_allow_list_listener = set()
         self.domains_seen_by_domain_allow_list_listener_where_navigation_failed = set()
         self.domains_seen_by_domain_allow_list_listener_where_domain_was_not_in_allow_list = set()
@@ -1398,15 +1399,25 @@ class WebBotAdapter(BotAdapter):
             return
         if self.joined_at:
             return
-        if time.time() - self.last_domain_allow_list_violation_check_time < 30:
+        check_interval_seconds = 5 if self.last_domain_allow_list_violation_check_detected_block else 30
+        if time.time() - self.last_domain_allow_list_violation_check_time < check_interval_seconds:
             return
 
         self.last_domain_allow_list_violation_check_time = time.time()
 
-        if self.top_level_page_is_blocked_by_chrome_policy(driver=self.driver):
-            url = self.driver.current_url
-            logger.error(f"Domain allow list violation detected: {url}")
-            raise Exception(f"Domain allow list violation detected: {self.domain_for_history_entry_url(url)}")
+        if not self.top_level_page_is_blocked_by_chrome_policy(driver=self.driver):
+            self.last_domain_allow_list_violation_check_detected_block = False
+            return
+
+        url = self.driver.current_url
+        # The block page can be transient (e.g. a redirect through a blocked domain), so only fail if the bot is stuck on it across two consecutive checks
+        if not self.last_domain_allow_list_violation_check_detected_block:
+            self.last_domain_allow_list_violation_check_detected_block = True
+            logger.warning(f"Domain allow list block page detected, will fail if still present on next check: {url}")
+            return
+
+        logger.error(f"Domain allow list violation detected: {url}")
+        raise Exception(f"Domain allow list violation detected: {self.domain_for_history_entry_url(url)}")
 
     def check_auto_leave_conditions(self) -> None:
         if self.left_meeting:

@@ -1,7 +1,7 @@
 import threading
 from unittest.mock import MagicMock, patch
 
-from django.test import TestCase, override_settings
+from django.test import TestCase
 
 from bots.bot_controller.webpage_streamer_manager import WebpageStreamerManager
 
@@ -45,11 +45,10 @@ class TestWebpageStreamerManagerInit(TestCase):
 
 
 class TestWebpageStreamerManagerStreamingServiceHostname(TestCase):
-    """Tests for streaming_service_hostname method."""
+    """Tests for streaming_service_hostname method. The hostname for each launch method is tested in test_bot_launchers."""
 
-    def _create_manager(self):
-        """Helper to create a manager with mock callbacks."""
-        return WebpageStreamerManager(
+    def test_returns_hostname_it_was_given(self):
+        manager = WebpageStreamerManager(
             is_bot_ready_for_webpage_streamer_callback=MagicMock(),
             get_peer_connection_offer_callback=MagicMock(),
             start_peer_connection_callback=MagicMock(),
@@ -58,27 +57,7 @@ class TestWebpageStreamerManagerStreamingServiceHostname(TestCase):
             on_message_that_webpage_streamer_connection_can_start_callback=MagicMock(),
             webpage_streamer_service_hostname="k8s-service-hostname",
         )
-
-    @override_settings(LAUNCH_BOT_METHOD="kubernetes")
-    def test_returns_service_hostname_in_kubernetes(self):
-        """Test that streaming_service_hostname returns the service hostname in k8s."""
-        manager = self._create_manager()
-        result = manager.streaming_service_hostname()
-        self.assertEqual(result, "k8s-service-hostname")
-
-    @override_settings(LAUNCH_BOT_METHOD="docker")
-    def test_returns_local_hostname_in_docker(self):
-        """Test that streaming_service_hostname returns local hostname in docker."""
-        manager = self._create_manager()
-        result = manager.streaming_service_hostname()
-        self.assertEqual(result, "attendee-webpage-streamer-local")
-
-    @override_settings(LAUNCH_BOT_METHOD="celery")
-    def test_returns_local_hostname_in_celery(self):
-        """Test that streaming_service_hostname returns local hostname with the default celery launch method."""
-        manager = self._create_manager()
-        result = manager.streaming_service_hostname()
-        self.assertEqual(result, "attendee-webpage-streamer-local")
+        self.assertEqual(manager.streaming_service_hostname(), "k8s-service-hostname")
 
 
 class TestWebpageStreamerManagerUpdate(TestCase):

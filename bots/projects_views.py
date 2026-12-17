@@ -557,7 +557,9 @@ class CreateCredentialsView(LoginRequiredMixin, ProjectUrlContextMixin, View):
             return get_partial_for_credential_type(credential.credential_type, request, context)
 
         except Exception as e:
-            return HttpResponse(str(e), status=400)
+            error_id = str(uuid.uuid4())
+            logger.error(f"Error updating credentials (error_id={error_id}): {e}")
+            return HttpResponse(f"Error updating credentials. Error ID: {error_id}", status=400)
 
 
 class DeleteCredentialsView(LoginRequiredMixin, ProjectUrlContextMixin, View):
@@ -1524,7 +1526,9 @@ class CheckoutSuccessView(LoginRequiredMixin, ProjectUrlContextMixin, View):
         try:
             checkout_session = stripe.checkout.Session.retrieve(session_id, api_key=os.getenv("STRIPE_SECRET_KEY"))
         except Exception as e:
-            return HttpResponse(f"Error retrieving session details: {e}", status=400)
+            error_id = str(uuid.uuid4())
+            logger.error(f"Error retrieving checkout session {session_id} (error_id={error_id}): {e}")
+            return HttpResponse(f"Error retrieving session details. Error ID: {error_id}", status=400)
 
         process_checkout_session_completed(checkout_session)
 
@@ -1600,7 +1604,9 @@ class CreateBotView(LoginRequiredMixin, ProjectUrlContextMixin, View):
 
             return HttpResponse("ok", status=200)
         except Exception as e:
-            return HttpResponse(str(e), status=400)
+            error_id = str(uuid.uuid4())
+            logger.error(f"Error creating bot (error_id={error_id}): {e}")
+            return HttpResponse(f"Error creating bot. Error ID: {error_id}", status=400)
 
 
 class CreateProjectView(AdminRequiredMixin, View):

@@ -19,6 +19,7 @@ from drf_spectacular.utils import (
 from rest_framework import serializers
 
 from .automatic_leave_configuration import AutomaticLeaveConfiguration
+from .bot_launchers import primary_launcher
 from .bot_pod_creator.bot_pod_creator import fetch_bot_pod_spec
 from .models import (
     AsyncTranscription,
@@ -640,8 +641,8 @@ class BotValidationMixin:
         if view not in [RecordingViews.SPEAKER_VIEW, RecordingViews.GALLERY_VIEW, RecordingViews.SPEAKER_VIEW_NO_SIDEBAR, None]:
             raise serializers.ValidationError({"view": "View must be speaker_view or gallery_view or speaker_view_no_sidebar"})
 
-        # You can only reserve additional storage if you're using Kubernetes to launch the bot
-        if value.get("reserve_additional_storage") and settings.LAUNCH_BOT_METHOD != "kubernetes":
+        # You can only reserve additional storage if the bot's launcher supports it
+        if value.get("reserve_additional_storage") and not primary_launcher().supports_additional_storage:
             raise serializers.ValidationError({"reserve_additional_storage": "Not supported unless using Kubernetes"})
 
         return value

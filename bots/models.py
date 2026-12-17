@@ -1123,6 +1123,11 @@ class Bot(models.Model):
     def k8s_pod_cmd(self):
         return ["python", "manage.py", "run_bot", "--botid", str(self.id)]
 
+    def meeting_type(self):
+        from bots.meeting_url_utils import meeting_type_from_url
+
+        return meeting_type_from_url(self.meeting_url)
+
     def cpu_request(self):
         from bots.meeting_url_utils import meeting_type_from_url
 

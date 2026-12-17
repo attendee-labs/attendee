@@ -65,6 +65,8 @@ def run_bot_in_ephemeral_container(self, bot_id: int):
             "XDG_RUNTIME_DIR",  # Each container has its own runtime dir
         }
         env_vars = {k: v for k, v in env_vars.items() if k not in vars_to_exclude}
+        # So that the bot knows how it was launched. See bots.bot_launchers.launcher_for_this_bot
+        env_vars["LAUNCH_BOT_METHOD_FOR_THIS_BOT"] = "docker-compose-multi-host"
 
         # Resource limits per bot (configurable)
         mem_limit = os.getenv("BOT_MEMORY_LIMIT", "2g")  # 2GB default

@@ -290,8 +290,8 @@ class BotPodCreator:
                             )
                         ],
                         env=[
-                            # Env var so that the bot pod can know that it is a bot pod
-                            client.V1EnvVar(name="IS_A_BOT_POD", value="true"),
+                            # So that the bot knows how it was launched. See bots.bot_launchers.launcher_for_this_bot
+                            client.V1EnvVar(name="LAUNCH_BOT_METHOD_FOR_THIS_BOT", value="kubernetes"),
                         ],
                         security_context = self.get_bot_container_security_context(),
                         volume_mounts=self.get_bot_container_volume_mounts(),

@@ -711,7 +711,7 @@ class GoogleMeetUIMethods:
             wait_time_seconds=6,
         )
         logger.info("Clicking the more options button...")
-        self.click_element(more_options_button, "more_options_button")
+        self.click_element_and_handle_blocking_elements(more_options_button, "more_options_button")
 
         logger.info("Waiting for the settings list item...")
         settings_list_item = self.locate_element(
@@ -720,7 +720,7 @@ class GoogleMeetUIMethods:
             wait_time_seconds=6,
         )
         logger.info("Clicking the settings list item...")
-        self.click_element(settings_list_item, "settings_list_item")
+        self.click_element_and_handle_blocking_elements(settings_list_item, "settings_list_item")
 
         logger.info("Waiting for the reactions tab...")
         self.locate_element(
@@ -1399,7 +1399,7 @@ class GoogleMeetUIMethods:
             wait_time_seconds=6,
         )
         logger.info("Clicking the more options button...")
-        self.click_element(more_options_button, "more_options_button")
+        self.click_element_and_handle_blocking_elements(more_options_button, "more_options_button")
 
         logger.info("Waiting for the settings list item...")
         settings_list_item = self.locate_element(
@@ -1408,7 +1408,7 @@ class GoogleMeetUIMethods:
             wait_time_seconds=6,
         )
         logger.info("Clicking the settings list item...")
-        self.click_element(settings_list_item, "settings_list_item")
+        self.click_element_and_handle_blocking_elements(settings_list_item, "settings_list_item")
 
         logger.info("Waiting for the captions button")
         self.locate_element(
