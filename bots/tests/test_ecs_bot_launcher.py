@@ -64,6 +64,8 @@ class EcsBotLauncherTest(TestCase):
                 "taskDefinition": task_definition,
                 "count": 1,
                 "startedBy": self.bot.object_id,
+                "tags": [{"key": "attendee-bot-id", "value": self.bot.object_id}],
+                "propagateTags": "TASK_DEFINITION",
                 "networkConfiguration": {"awsvpcConfiguration": {"subnets": ["subnet-a", "subnet-b"], "securityGroups": ["sg-a"], "assignPublicIp": "ENABLED"}},
                 "overrides": {
                     "containerOverrides": [

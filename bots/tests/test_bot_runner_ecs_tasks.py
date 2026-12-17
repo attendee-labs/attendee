@@ -600,6 +600,7 @@ class BotRunnerEcsTaskRequestShapesTest(TestCase):
                 "networkConfiguration": ANY,
                 "overrides": {"containerOverrides": [{"name": "bot", "command": ["python", "manage.py", "wait_for_bot_runner_ecs_task_assignment", "--pool", POOL], "environment": [{"name": "LAUNCH_BOT_METHOD_FOR_THIS_BOT", "value": "ecs"}]}]},
                 "tags": [{"key": "attendee-bot-runner-pool", "value": POOL}],
+                "propagateTags": "TASK_DEFINITION",
             },
         )
 

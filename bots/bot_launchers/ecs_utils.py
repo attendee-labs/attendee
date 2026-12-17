@@ -76,17 +76,20 @@ def ecs_task_placement() -> dict:
     return {"launchType": launch_type}
 
 
-def run_ecs_tasks(client, cluster, *, task_definition, command, started_by, count=1, tags=None):
+def run_ecs_tasks(client, cluster, *, task_definition, command, started_by, tags, count=1):
     """Call RunTask with our network configuration and task placement, running command in the bot container. Starts
-    both dedicated bot tasks and bot runner tasks. Returns the run_task response."""
-    extra = {"tags": tags} if tags else {}
+    both dedicated bot tasks and bot runner tasks. Returns the run_task response.
+
+    Tasks get the given tags, plus the task definition's own tags (e.g. for cost allocation). Tagging a task when it
+    starts needs ecs:TagResource as well as ecs:RunTask."""
     return client.run_task(
-        **extra,
         **ecs_task_placement(),
         cluster=cluster,
         taskDefinition=task_definition,
         count=count,
         startedBy=started_by,
+        tags=tags,
+        propagateTags="TASK_DEFINITION",
         networkConfiguration={
             "awsvpcConfiguration": {
                 "subnets": _comma_separated(os.getenv("ECS_SUBNETS")),

@@ -62,8 +62,11 @@ class EcsBotLauncher(BotLauncher):
 
     In the task definitions, the bot container must be essential, so the task (and its sidecar) stops when the bot exits.
 
-    The bot runner pool also needs ecs:DescribeTaskDefinition and ecs:TagResource, and the create_bot_runner_ecs_tasks
-    command running to keep the pools filled.
+    Tasks are tagged when they start, so launching needs ecs:TagResource as well as ecs:RunTask. Every bot's task has
+    the bot ID tag: dedicated tasks from the start, and bot runner tasks once a bot is assigned to them.
+
+    The bot runner pool also needs ecs:DescribeTaskDefinition, and the create_bot_runner_ecs_tasks command running to
+    keep the pools filled.
     """
 
     method = "ecs"
@@ -135,7 +138,7 @@ class EcsBotLauncher(BotLauncher):
         client = self._client()
         for attempt in range(RUN_TASK_RETRIES + 1):
             try:
-                response = run_ecs_tasks(client, cluster, task_definition=task_definition, command=bot.k8s_pod_cmd(), started_by=self._started_by(bot))
+                response = run_ecs_tasks(client, cluster, task_definition=task_definition, command=bot.k8s_pod_cmd(), started_by=self._started_by(bot), tags=[{"key": BOT_ID_TAG_KEY, "value": bot.object_id}])
             except (ClientError, ParamValidationError, NoCredentialsError) as e:
                 # ECS answered and refused, or the request was never sent, so no task was started
                 logger.error(f"Bot {bot.object_id} ({bot.id}) failed to launch via ECS: {e}")
