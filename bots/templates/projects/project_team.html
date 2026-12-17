@@ -100,6 +100,7 @@
                               data-user-email="{{ user.email }}"
                               data-user-role="{{ user.role }}"
                               data-user-active="{{ user.is_active|yesno:'true,false' }}"
+                              data-user-active-api-key-count="{{ user.active_api_key_count }}"
                               {% if user.role != 'admin' %}data-user-project-access="{% for access in user.project_accesses.all %}{{ access.project.object_id }}{% if not forloop.last %},{% endif %}{% endfor %}"
                               data-user-recording-access="{% for access in user.project_accesses.all %}{% if access.can_view_recording_content %}{{ access.project.object_id }},{% endif %}{% endfor %}"
                               data-user-apikey-access="{% for access in user.project_accesses.all %}{% if access.can_manage_api_keys %}{{ access.project.object_id }},{% endif %}{% endfor %}"{% endif %}
@@ -260,6 +261,11 @@
             <div id="editProjectSelectionError" class="text-danger d-none" style="font-size: 0.875em;">
               Please select at least one project.
             </div>
+          </div>
+
+          <div id="editApiKeyWarning" class="alert alert-warning d-none" role="alert">
+            <i class="bi bi-exclamation-triangle me-1"></i>
+            <span id="editApiKeyWarningText"></span>
           </div>
 
           <div id="editError" class="alert alert-danger d-none" role="alert"></div>
@@ -498,7 +504,11 @@
         const editActiveSpinner = editActiveBtn.querySelector('.spinner-border');
         const editUserActiveInput = document.getElementById('editUserActiveInput');
         
+        const editApiKeyWarning = document.getElementById('editApiKeyWarning');
+        const editApiKeyWarningText = document.getElementById('editApiKeyWarningText');
+        
         let currentUserActive = false; // Track current user active status
+        let currentUserActiveApiKeyCount = 0; // Active API keys created by the user being edited
         
         // The nested permission checkboxes are only meaningful for a project the user can access
         function syncEditNestedToggle(projectCheckbox, checkboxId, wrapperId) {
@@ -542,8 +552,14 @@
         }
         
         function updateActiveButton() {
+            const willDisableApiKeys = currentUserActive && currentUserActiveApiKeyCount > 0;
+            editApiKeyWarning.classList.toggle('d-none', !willDisableApiKeys);
+            if (willDisableApiKeys) {
+                const keysText = currentUserActiveApiKeyCount === 1 ? '1 active API key' : `${currentUserActiveApiKeyCount} active API keys`;
+                editApiKeyWarningText.textContent = `This user created ${keysText}. Disabling the user will also disable ${currentUserActiveApiKeyCount === 1 ? 'that key' : 'those keys'}, and any requests made with ${currentUserActiveApiKeyCount === 1 ? 'it' : 'them'} will fail. Reactivating the user will not re-enable ${currentUserActiveApiKeyCount === 1 ? 'it' : 'them'}.`;
+            }
             if (currentUserActive) {
-                editActiveButtonText.textContent = 'Disable';
+                editActiveButtonText.textContent = willDisableApiKeys ? 'Disable user and API keys' : 'Disable';
                 editActiveBtn.className = 'btn btn-danger';
             } else {
                 editActiveButtonText.textContent = 'Activate';
@@ -672,6 +688,7 @@
                 
                 // Store current user active status
                 currentUserActive = userActive;
+                currentUserActiveApiKeyCount = parseInt(this.dataset.userActiveApiKeyCount || '0', 10) || 0;
                 
                 // Populate modal with user data
                 document.getElementById('editUserObjectId').value = userObjectId;

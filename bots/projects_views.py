@@ -298,7 +298,7 @@ class ProjectApiKeysView(LoginRequiredMixin, ProjectUrlContextMixin, View):
         if not user_can_manage_api_keys(request.user, project):
             raise PermissionDenied
         context = self.get_project_context(object_id, project)
-        context["api_keys"] = ApiKey.objects.filter(project=project).order_by("-created_at")
+        context["api_keys"] = ApiKey.objects.filter(project=project).select_related("created_by").order_by("-created_at")
         return render(request, "projects/project_api_keys.html", context)
 
 
@@ -312,7 +312,7 @@ class CreateApiKeyView(LoginRequiredMixin, View):
         if not name:
             return HttpResponse("Name is required", status=400)
 
-        api_key_instance, api_key = ApiKey.create(project=project, name=name)
+        api_key_instance, api_key = ApiKey.create(project=project, name=name, created_by=request.user)
 
         # Render the success modal content
         return render(
@@ -327,7 +327,7 @@ class DeleteApiKeyView(LoginRequiredMixin, ProjectUrlContextMixin, View):
         api_key = get_api_key_for_user(user=request.user, api_key_object_id=key_object_id)
         api_key.delete()
         context = self.get_project_context(object_id, api_key.project)
-        context["api_keys"] = ApiKey.objects.filter(project=api_key.project).order_by("-created_at")
+        context["api_keys"] = ApiKey.objects.filter(project=api_key.project).select_related("created_by").order_by("-created_at")
         return render(request, "projects/project_api_keys.html", context)
 
 
@@ -1190,7 +1190,7 @@ class ProjectTeamView(AdminRequiredMixin, ProjectUrlContextMixin, View):
         project = get_project_for_user(user=request.user, project_object_id=object_id)
 
         # Get all users in the organization with invited_by data and their project access
-        users = request.user.organization.users.select_related("invited_by").prefetch_related("project_accesses__project").order_by("-is_active", "id")
+        users = request.user.organization.users.select_related("invited_by").prefetch_related("project_accesses__project").annotate(active_api_key_count=models.Count("created_api_keys", filter=models.Q(created_api_keys__disabled_at__isnull=True))).order_by("-is_active", "id")
 
         context = self.get_project_context(object_id, project)
         context["users"] = users
@@ -1235,6 +1235,12 @@ class EditUserView(AdminRequiredMixin, ProjectUrlContextMixin, View):
                 user_role = UserRole.ADMIN if is_admin else UserRole.REGULAR_USER
                 user_to_edit.role = user_role
 
+                # Disabling a user also disables the API keys they created
+                disabled_api_key_count = 0
+                if user_to_edit.is_active and not is_active:
+                    now = timezone.now()
+                    disabled_api_key_count = ApiKey.objects.filter(created_by=user_to_edit, disabled_at__isnull=True).update(disabled_at=now, updated_at=now)
+
                 # Update user active status
                 user_to_edit.is_active = is_active
 
@@ -1265,7 +1271,10 @@ class EditUserView(AdminRequiredMixin, ProjectUrlContextMixin, View):
                 # Return success response
                 status_text = "active" if is_active else "disabled"
                 role_text = "administrator" if is_admin else "regular user"
-                return HttpResponse(f"User {user_to_edit.email} has been updated successfully. Role: {role_text}, Status: {status_text}.", status=200)
+                message = f"User {user_to_edit.email} has been updated successfully. Role: {role_text}, Status: {status_text}."
+                if disabled_api_key_count:
+                    message += f" Disabled {disabled_api_key_count} API key{'s' if disabled_api_key_count != 1 else ''} created by this user."
+                return HttpResponse(message, status=200)
 
         except Exception as e:
             logger.error(f"Error updating user: {str(e)}")
