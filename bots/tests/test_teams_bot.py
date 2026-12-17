@@ -2274,6 +2274,23 @@ class TestTeamsBot(TransactionTestCase):
             # Reset the last check time so the check runs immediately
             controller.adapter.last_domain_allow_list_violation_check_time = 0
 
+            # A single sighting of the block page could be transient, so the first check doesn't raise
+            self.assertIsNone(controller.adapter.check_domain_allow_list_violation())
+            self.assertTrue(controller.adapter.last_domain_allow_list_violation_check_detected_block)
+
+            # If the page goes away before the next check, the state is reset
+            mock_driver.execute_cdp_cmd.side_effect = None
+            mock_driver.execute_cdp_cmd.return_value = {}
+            controller.adapter.last_domain_allow_list_violation_check_time = 0
+            self.assertIsNone(controller.adapter.check_domain_allow_list_violation())
+            self.assertFalse(controller.adapter.last_domain_allow_list_violation_check_detected_block)
+
+            # Seeing the block page on two consecutive checks means the bot is stuck
+            mock_driver.execute_cdp_cmd.side_effect = execute_cdp_cmd_side_effect
+            controller.adapter.last_domain_allow_list_violation_check_time = 0
+            self.assertIsNone(controller.adapter.check_domain_allow_list_violation())
+            controller.adapter.last_domain_allow_list_violation_check_time = 0
+
             # While the bot is still joining, check_domain_allow_list_violation raises an exception
             with self.assertRaises(Exception) as context:
                 controller.adapter.check_domain_allow_list_violation()

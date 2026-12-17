@@ -168,7 +168,7 @@ class TeamsUIMethods:
                 logger.info("Name input found")
                 display_name_homoglyphized = homoglyphize_keywords_in_string(
                     self.display_name,
-                    keywords=["notetaker"],
+                    keywords=["notetaker", "bot"],
                 )
                 display_name_homoglyphized_and_characters_removed = remove_characters_from_string(display_name_homoglyphized, characters="()")
                 display_name_homoglyphized_and_characters_removed_and_truncated = truncate_string_with_ellipsis(display_name_homoglyphized_and_characters_removed, max_length=50)
