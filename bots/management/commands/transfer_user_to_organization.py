@@ -2,19 +2,34 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from accounts.models import Organization, User, UserRole
-from bots.models import ApiKey, ProjectAccess
+from bots.models import ApiKey, Project, ProjectAccess
 
 
 class Command(BaseCommand):
-    help = "Move a user to a different organization. Deletes the API keys they created and their project access outside the new organization."
+    help = "Move a user to a different organization with a new role and project access. Deletes the API keys they created outside the new organization."
 
     def add_arguments(self, parser):
         parser.add_argument("--user", required=True, help="The user's email address or object ID (usr_...).")
         parser.add_argument("--organization-id", required=True, type=int, help="ID of the organization to move the user to.")
+        parser.add_argument("--role", required=True, choices=[UserRole.ADMIN, UserRole.REGULAR_USER], help="The user's role in the new organization.")
+        parser.add_argument(
+            "--project",
+            action="append",
+            default=[],
+            dest="project_object_ids",
+            help="Object ID of a project in the new organization to give the user access to. Repeat for several projects. Required for regular users.",
+        )
         parser.add_argument("--dry-run", action="store_true", help="Show what would change without changing anything.")
 
     def handle(self, *args, **options):
         dry_run = options["dry_run"]
+        role = options["role"]
+        project_object_ids = list(dict.fromkeys(options["project_object_ids"]))
+
+        if role == UserRole.REGULAR_USER and not project_object_ids:
+            raise CommandError("A regular user needs access to at least one project in the new organization. Pass --project.")
+        if role == UserRole.ADMIN and project_object_ids:
+            raise CommandError("Admins can access every project in their organization, so --project can't be used with --role admin.")
 
         with transaction.atomic():
             user = self.get_user(options["user"])
@@ -27,30 +42,41 @@ class Command(BaseCommand):
             if old_organization.id == new_organization.id:
                 raise CommandError(f"{user.email} is already in organization {new_organization.id} ({new_organization.name}).")
 
-            # API keys and project access only make sense inside the user's own organization
+            new_projects = list(Project.objects.filter(organization=new_organization, object_id__in=project_object_ids).order_by("name"))
+            missing_project_object_ids = set(project_object_ids) - {project.object_id for project in new_projects}
+            if missing_project_object_ids:
+                raise CommandError(f"These projects aren't in organization {new_organization.id}: {', '.join(sorted(missing_project_object_ids))}")
+
+            # API keys only make sense inside the user's own organization
             api_keys = ApiKey.objects.filter(created_by=user).exclude(project__organization=new_organization).select_related("project").order_by("project__name", "name")
-            project_accesses = ProjectAccess.objects.filter(user=user).exclude(project__organization=new_organization).select_related("project").order_by("project__name")
+            old_project_accesses = ProjectAccess.objects.filter(user=user).select_related("project").order_by("project__name")
 
             prefix = "[dry run] Would move" if dry_run else "Moving"
-            self.stdout.write(f"{prefix} {user.email} from organization {old_organization.id} ({old_organization.name}) to organization {new_organization.id} ({new_organization.name}).")
+            self.stdout.write(f"{prefix} {user.email} from organization {old_organization.id} ({old_organization.name}) to organization {new_organization.id} ({new_organization.name}) as {UserRole(role).label}.")
             self.stdout.write(f"API keys to delete: {len(api_keys)}")
             for api_key in api_keys:
                 self.stdout.write(f"  {api_key.object_id}  {api_key.name}  (project: {api_key.project.name})")
-            self.stdout.write(f"Project access to remove: {len(project_accesses)}")
-            for project_access in project_accesses:
+            self.stdout.write(f"Project access to remove: {len(old_project_accesses)}")
+            for project_access in old_project_accesses:
                 self.stdout.write(f"  {project_access.project.name}")
+            if new_projects:
+                self.stdout.write(f"Project access to grant: {len(new_projects)}")
+                for project in new_projects:
+                    self.stdout.write(f"  {project.name}")
 
             if dry_run:
                 return
 
             api_keys.delete()
-            project_accesses.delete()
+            # Same rules as editing a user on the team page: admins have no project access rows
+            old_project_accesses.delete()
+            for project in new_projects:
+                ProjectAccess.objects.create(project=project, user=user)
             user.organization = new_organization
-            user.save(update_fields=["organization"])
+            user.role = role
+            user.save(update_fields=["organization", "role"])
 
         self.stdout.write(self.style.SUCCESS(f"Moved {user.email} to organization {new_organization.id} ({new_organization.name})."))
-        if user.role == UserRole.REGULAR_USER and not ProjectAccess.objects.filter(user=user).exists():
-            self.stdout.write(self.style.WARNING(f"{user.email} is a regular user with no project access in the new organization. An admin there needs to give them access to a project."))
 
     def get_user(self, identifier):
         if identifier.startswith(User.OBJECT_ID_PREFIX):
