@@ -10,7 +10,7 @@ from django.core.exceptions import ImproperlyConfigured
 from .bot_launch_rules import BotLaunchRule, BotMatcher, configured_bot_launch_rules, configured_bot_runner_pools
 from .bot_launcher import BotLauncher, BotTerminationError, LaunchResult
 from .bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner
-from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, DEFAULT_ECS_TASK_DEFINITION, describe_tasks, ecs_client, ecs_cluster, ecs_task_definition, ecs_task_definition_env_var, list_task_arns, run_bot_tasks, task_tag
+from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, DEFAULT_ECS_TASK_DEFINITION, describe_tasks, ecs_client, ecs_cluster, ecs_task_definition, ecs_task_definition_env_var, ecs_task_placement, list_task_arns, run_bot_tasks, task_tag
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +38,7 @@ def ecs_bot_launch_rules() -> list[BotLaunchRule]:
 
 
 class EcsBotLauncher(BotLauncher):
-    """Runs the bot as an ECS task on Fargate.
+    """Runs the bot as an ECS task, on Fargate by default.
 
     Each task is started with startedBy set to the bot's object ID, which is how we find it again. Bots can instead be
     assigned to an idle bot runner task from a pool: see bot_runner_ecs_task_assigner. Those are found by the bot ID tag
@@ -56,7 +56,9 @@ class EcsBotLauncher(BotLauncher):
         ECS_BOT_CONTAINER_NAME: name of the bot container in those task definitions (default "bot")
         ECS_SUBNETS: comma-separated subnet IDs for the task's network interface
         ECS_SECURITY_GROUPS: comma-separated security group IDs for the task's network interface
-        ECS_ASSIGN_PUBLIC_IP: "true" to give tasks a public IP (default "false")
+        ECS_ASSIGN_PUBLIC_IP: "true" to give tasks a public IP (default "false"). Fargate only.
+        ECS_LAUNCH_TYPE: FARGATE (the default) or EC2
+        ECS_CAPACITY_PROVIDER: capacity provider to run tasks on, instead of a launch type
 
     In the task definitions, the bot container must be essential, so the task (and its sidecar) stops when the bot exits.
 
@@ -74,6 +76,7 @@ class EcsBotLauncher(BotLauncher):
 
     def validate_configuration(self) -> None:
         ecs_cluster()
+        ecs_task_placement()
         ecs_bot_launch_rules()
         # A pool without its task definition can't start runners, nor replace or stop the ones it has. A task
         # definition that only rules use is left to fail the bots that reach those rules.
@@ -130,6 +133,7 @@ class EcsBotLauncher(BotLauncher):
 
         # Resolve configuration first, so a configuration error isn't mistaken for a launch with an unknown outcome
         cluster = ecs_cluster()
+        ecs_task_placement()
         client = self._client()
         for attempt in range(RUN_TASK_RETRIES + 1):
             try:

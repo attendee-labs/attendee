@@ -134,7 +134,9 @@ This document lists all supported environment variables for the Attendee applica
 | `ECS_BOT_CONTAINER_NAME` | String | `bot` | Name of the bot container in the ECS task definitions. |
 | `ECS_SUBNETS` | String | (None) | Comma-separated subnet IDs for bot tasks. |
 | `ECS_SECURITY_GROUPS` | String | (None) | Comma-separated security group IDs for bot tasks. |
-| `ECS_ASSIGN_PUBLIC_IP` | Boolean | `false` | Give bot tasks a public IP. |
+| `ECS_ASSIGN_PUBLIC_IP` | Boolean | `false` | Give bot tasks a public IP. Only supported on Fargate. |
+| `ECS_LAUNCH_TYPE` | String | `FARGATE` | Launch type for bot tasks: `FARGATE` or `EC2`. Task definitions must use the `awsvpc` network mode either way. |
+| `ECS_CAPACITY_PROVIDER` | String | (None) | Capacity provider to run bot tasks on, e.g. `FARGATE_SPOT` or an Auto Scaling group's capacity provider. Use it instead of `ECS_LAUNCH_TYPE`: setting both is an error. |
 | `CONSERVE_BOT_POD_REDIS_CONNECTIONS` | Boolean | `false` | When `true`, bots running in their own process (a Kubernetes pod or an ECS task) reuse Redis connections to reduce connection count. |
 | `BOT_POD_CELERY_BROKER_POOL_LIMIT` | Integer | `1` | Celery broker pool limit for bots running in their own process, when `CONSERVE_BOT_POD_REDIS_CONNECTIONS` is enabled. Set to `0` to create/close connections per task. |
 

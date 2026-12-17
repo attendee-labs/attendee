@@ -8,6 +8,7 @@ from unittest.mock import patch
 import boto3
 from botocore.exceptions import NoCredentialsError, ReadTimeoutError
 from botocore.stub import ANY, Stubber
+from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase, override_settings
 
 from bots.bot_launchers import launcher_for_this_bot
@@ -53,14 +54,14 @@ class EcsBotLauncherTest(TestCase):
 
         self.launcher = EcsBotLauncher()
 
-    def _expect_run_task(self, task_definition="attendee-bot:7", response=None):
+    def _expect_run_task(self, task_definition="attendee-bot:7", response=None, placement=None):
         self.stubber.add_response(
             "run_task",
             response if response is not None else {"tasks": [{"taskArn": TASK_ARN}], "failures": []},
             {
+                **(placement or {"launchType": "FARGATE"}),
                 "cluster": CLUSTER,
                 "taskDefinition": task_definition,
-                "launchType": "FARGATE",
                 "count": 1,
                 "startedBy": self.bot.object_id,
                 "networkConfiguration": {"awsvpcConfiguration": {"subnets": ["subnet-a", "subnet-b"], "securityGroups": ["sg-a"], "assignPublicIp": "ENABLED"}},
@@ -220,6 +221,25 @@ class EcsBotLauncherTest(TestCase):
         self.assertTrue(self.launcher.launch(self.bot).is_failed)
         self.stubber.assert_no_pending_responses()
         sleep.assert_not_called()
+
+    def test_tasks_can_run_on_ec2_or_a_capacity_provider(self):
+        cases = [
+            ({"ECS_LAUNCH_TYPE": "ec2"}, {"launchType": "EC2"}),
+            ({"ECS_CAPACITY_PROVIDER": "FARGATE_SPOT"}, {"capacityProviderStrategy": [{"capacityProvider": "FARGATE_SPOT", "weight": 1}]}),
+        ]
+        for env, placement in cases:
+            with self.subTest(env=env), patch.dict(os.environ, env):
+                self._expect_run_task(placement=placement)
+                self.assertEqual(self.launcher.launch(self.bot).outcome, "launched")
+                self.stubber.assert_no_pending_responses()
+
+    def test_invalid_task_placement_is_a_configuration_error(self):
+        for env in ({"ECS_LAUNCH_TYPE": "EXTERNAL"}, {"ECS_LAUNCH_TYPE": "EC2", "ECS_CAPACITY_PROVIDER": "FARGATE_SPOT"}):
+            with self.subTest(env=env), patch.dict(os.environ, env):
+                with self.assertRaises(ImproperlyConfigured):
+                    self.launcher.validate_configuration()
+                # Nothing is sent to ECS
+                self.assertIn("configuration_error", self.launcher.launch(self.bot).details)
 
     def test_launch_refused_by_ecs_fails(self):
         self.stubber.add_client_error("run_task", service_error_code="InvalidParameterException", service_message="No Fargate configuration exists")
