@@ -631,10 +631,17 @@
             if (!currentUserActive || editRoleToggle.checked) {
                 return [];
             }
-            return currentUserApiKeys.filter(apiKey => {
+            // Each deleted key notes whether the user loses the project or only the API key permission there
+            return currentUserApiKeys.flatMap(apiKey => {
                 const projectCheckbox = document.getElementById(`edit_project_${apiKey.project_object_id}`);
                 const apiKeyCheckbox = document.getElementById(`edit_apikey_${apiKey.project_object_id}`);
-                return !projectCheckbox || !projectCheckbox.checked || (apiKeyCheckbox && !apiKeyCheckbox.checked);
+                if (!projectCheckbox || !projectCheckbox.checked) {
+                    return [{ ...apiKey, projectRemoved: true }];
+                }
+                if (apiKeyCheckbox && !apiKeyCheckbox.checked) {
+                    return [{ ...apiKey, projectRemoved: false }];
+                }
+                return [];
             });
         }
         
@@ -884,14 +891,24 @@
             const deletedApiKeys = getApiKeysDeletedOnSave();
             if (deletedApiKeys.length > 0) {
                 const single = deletedApiKeys.length === 1;
-                const singleProject = new Set(deletedApiKeys.map(apiKey => apiKey.project_object_id)).size === 1;
+                const projects = new Set(deletedApiKeys.map(apiKey => apiKey.project_object_id)).size === 1 ? 'project' : 'projects';
                 const userEmail = document.getElementById('editUserEmail').textContent;
+                const anyProjectRemoved = deletedApiKeys.some(apiKey => apiKey.projectRemoved);
+                const anyPermissionRemoved = deletedApiKeys.some(apiKey => !apiKey.projectRemoved);
+                let change;
+                if (anyProjectRemoved && anyPermissionRemoved) {
+                    change = `These changes remove ${userEmail} from the ${projects} below or remove their permission to manage API keys there.`;
+                } else if (anyProjectRemoved) {
+                    change = `These changes remove ${userEmail} from the ${projects} below.`;
+                } else {
+                    change = `These changes remove the permission for ${userEmail} to manage API keys in the ${projects} below.`;
+                }
                 confirmApiKeyDeletion({
                     title: `Save changes and delete ${apiKeyCountText(deletedApiKeys)}?`,
-                    message: `These changes remove ${userEmail} from the ${singleProject ? 'project' : 'projects'} below. ` + (single
+                    message: `${change} ` + (single
                         ? 'The API key they created there will be permanently deleted, and anything still using this key will stop working.'
                         : 'The API keys they created there will be permanently deleted, and anything still using them will stop working.'),
-                    note: "To keep a key, go back and leave its project selected. Deleted keys can't be restored, even if you give access back later.",
+                    note: "Deleted keys can't be restored, even if you give access back later.",
                     apiKeys: deletedApiKeys,
                     cancelLabel: 'Back to editing',
                     confirmLabel: 'Save changes and delete keys',
