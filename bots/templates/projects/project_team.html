@@ -309,10 +309,12 @@
             <tbody id="confirmApiKeyDeletionTableBody"></tbody>
           </table>
         </div>
+        <label for="confirmApiKeyDeletionInput" class="form-label mt-3">Type <strong>delete keys</strong> to confirm.</label>
+        <input type="text" class="form-control" id="confirmApiKeyDeletionInput" autocomplete="off" spellcheck="false">
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-        <button type="button" class="btn btn-danger" id="confirmApiKeyDeletionBtn"></button>
+        <button type="button" class="btn btn-danger" id="confirmApiKeyDeletionBtn" disabled></button>
       </div>
     </div>
   </div>
@@ -547,6 +549,8 @@
         const confirmApiKeyDeletionText = document.getElementById('confirmApiKeyDeletionText');
         const confirmApiKeyDeletionTableBody = document.getElementById('confirmApiKeyDeletionTableBody');
         const confirmApiKeyDeletionBtn = document.getElementById('confirmApiKeyDeletionBtn');
+        const confirmApiKeyDeletionInput = document.getElementById('confirmApiKeyDeletionInput');
+        const API_KEY_DELETION_CONFIRMATION_PHRASE = 'delete keys';
         let onApiKeyDeletionConfirmed = null;
         
         function describeApiKeys(apiKeys) {
@@ -570,11 +574,39 @@
                 return row;
             }));
             confirmApiKeyDeletionBtn.textContent = confirmLabel;
+            confirmApiKeyDeletionInput.value = '';
+            updateApiKeyDeletionConfirmButton();
             onApiKeyDeletionConfirmed = onConfirm;
             confirmApiKeyDeletionModal.show();
         }
         
+        // The confirm button stays disabled until the confirmation phrase is typed
+        function apiKeyDeletionPhraseTyped() {
+            return confirmApiKeyDeletionInput.value.trim().toLowerCase() === API_KEY_DELETION_CONFIRMATION_PHRASE;
+        }
+        
+        function updateApiKeyDeletionConfirmButton() {
+            confirmApiKeyDeletionBtn.disabled = !apiKeyDeletionPhraseTyped();
+        }
+        
+        confirmApiKeyDeletionInput.addEventListener('input', updateApiKeyDeletionConfirmButton);
+        confirmApiKeyDeletionInput.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                if (apiKeyDeletionPhraseTyped()) {
+                    confirmApiKeyDeletionBtn.click();
+                }
+            }
+        });
+        
+        confirmApiKeyDeletionModalElement.addEventListener('shown.bs.modal', function() {
+            confirmApiKeyDeletionInput.focus();
+        });
+        
         confirmApiKeyDeletionBtn.addEventListener('click', function() {
+            if (!apiKeyDeletionPhraseTyped()) {
+                return;
+            }
             const onConfirm = onApiKeyDeletionConfirmed;
             onApiKeyDeletionConfirmed = null;
             confirmApiKeyDeletionModal.hide();
