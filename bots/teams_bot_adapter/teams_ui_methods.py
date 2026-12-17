@@ -12,7 +12,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 from bots.models import RecordingViews
 from bots.utils import homoglyphize_keywords_in_string, remove_characters_from_string, truncate_string_with_ellipsis
-from bots.web_bot_adapter.ui_methods import UiBlockedByCaptchaException, UiCouldNotClickElementException, UiCouldNotJoinMeetingWaitingRoomTimeoutException, UiCouldNotLocateElementException, UiLoginAttemptFailedException, UiLoginRequiredException, UiMeetingNotFoundException, UiRequestToJoinDeniedException, UiRetryableException, UiRetryableExpectedException
+from bots.web_bot_adapter.ui_methods import UiBlockedByCaptchaException, UiCouldNotClickElementException, UiCouldNotJoinMeetingWaitingRoomTimeoutException, UiCouldNotLocateElementException, UiLoginAttemptFailedException, UiLoginRequiredException, UiMeetingNotFoundException, UiRequestToJoinDeniedException, UiRetryableException, UiRetryableExpectedException, UiUnsupportedMeetingTypeException
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +20,21 @@ logger = logging.getLogger(__name__)
 class UiTeamsBlockingUsException(UiRetryableExpectedException):
     def __init__(self, message, step=None, inner_exception=None):
         super().__init__(message, step, inner_exception)
+
+
+# Meeting types where the bot does not get the normal meeting UI, so it cannot record them. Values of callManager.getMeetingType() in the chromedriver payload.
+TEAMS_UNSUPPORTED_MEETING_TYPES = ("town_hall", "live_event")
+
+# Meeting type reported when Teams refuses the join because the meeting is streaming enabled, but has not told the bot which
+# kind of meeting it is. Town halls are streaming enabled meetings.
+TEAMS_STREAMING_MEETING_TYPE = "streaming_meeting"
+
+# Teams can fill in the meeting details, which tell us the meeting type, a moment after it refuses the join. How long to wait for them.
+TEAMS_MEETING_TYPE_AFTER_JOIN_REFUSAL_WAIT_SECONDS = 3
+
+# How long the meeting must have been seen as an unsupported type, without the meeting UI appearing, before we give up.
+# A bot that joins one of these as a presenter gets the normal meeting UI, and this gives that UI time to load.
+TEAMS_UNSUPPORTED_MEETING_TYPE_GRACE_SECONDS = 10
 
 
 class UiWaitingRoomTransitionFailedException(UiRetryableException):
@@ -176,6 +191,7 @@ class TeamsUIMethods:
                 name_input.send_keys(display_name_homoglyphized_and_characters_removed_and_truncated)
                 return
             except TimeoutException as e:
+                self.raise_if_streaming_meeting_join_refused("name_input")
                 self.look_for_microsoft_login_form_element("name_input")
                 self.look_for_invalid_url_element("name_input")
 
@@ -343,6 +359,105 @@ class TeamsUIMethods:
             self.meeting_uuid = None
             raise UiTeamsBlockingUsException("Meeting ended but we should retry", step)
 
+    def get_meeting_type(self):
+        # Callers run inside join loops that turn any exception into a failed join, so this must not raise.
+        try:
+            return self.driver.execute_script("return window.callManager?.getMeetingType();")
+        except Exception as e:
+            logger.info(f"Unknown error occurred in get_meeting_type. Exception type = {type(e)}")
+            return None
+
+    def get_streaming_meeting_join_refusal(self):
+        # Set by the adapter when the chromedriver payload gets a conversation end message saying Teams refused the join
+        reason = getattr(self, "failed_to_join_reason", None)
+        if isinstance(reason, dict) and reason.get("method") == "streaming_meeting_join_refused":
+            return reason
+
+        # Teams does not always send that message, so also look at the result of the join request in the call's telemetry.
+        # Callers run inside join loops that turn any exception into a failed join, so this must not raise.
+        try:
+            join_failure = self.driver.execute_script("return window.callManager?.getJoinFailure();")
+        except Exception as e:
+            logger.info(f"Unknown error occurred in get_streaming_meeting_join_refusal. Exception type = {type(e)}")
+            return None
+
+        if not isinstance(join_failure, dict):
+            return None
+
+        # Log each join failure once, so failures we don't handle can be looked into
+        if join_failure != getattr(self, "last_logged_join_failure", None):
+            self.last_logged_join_failure = join_failure
+            logger.info(f"Teams join failed: code {join_failure.get('code')}, sub code {join_failure.get('subCode')}, phrase {join_failure.get('phrase')}")
+
+        if not join_failure.get("isStreamingMeetingJoinRefused"):
+            return None
+        return join_failure
+
+    def raise_if_streaming_meeting_join_refused(self, step):
+        # Teams refused the join because the meeting is streaming enabled. The call is over, so there is nothing to wait for.
+        reason = self.get_streaming_meeting_join_refusal()
+        if not reason:
+            return
+
+        meeting_type = self.get_meeting_type()
+        waited_since = time.time()
+        while meeting_type not in TEAMS_UNSUPPORTED_MEETING_TYPES and time.time() - waited_since < TEAMS_MEETING_TYPE_AFTER_JOIN_REFUSAL_WAIT_SECONDS:
+            time.sleep(0.5)
+            meeting_type = self.get_meeting_type()
+        if meeting_type not in TEAMS_UNSUPPORTED_MEETING_TYPES:
+            meeting_type = TEAMS_STREAMING_MEETING_TYPE
+        logger.info(f"Teams refused the join with sub code {reason.get('subCode')} ({reason.get('phrase')}). Meeting type is {meeting_type}, which is not supported.")
+        self.leave_unsupported_meeting(meeting_type, reason.get("subCode"), step, call_has_ended=True)
+
+    def check_if_meeting_type_is_unsupported(self, step):
+        # Town halls and live events show attendees a different UI than a normal meeting, or refuse anonymous joins
+        # outright. The elements we wait for never appear, so stop here instead of waiting for them until we time out.
+        self.raise_if_streaming_meeting_join_refused(step)
+
+        meeting_type = self.get_meeting_type()
+        if meeting_type not in TEAMS_UNSUPPORTED_MEETING_TYPES:
+            self.unsupported_meeting_type_first_seen_at = None
+            return
+
+        # A presenter can be held in the lobby, and is let into the normal meeting UI from there
+        if self.is_call_state_in_lobby():
+            return
+
+        first_seen_at = getattr(self, "unsupported_meeting_type_first_seen_at", None)
+        if first_seen_at is None:
+            logger.info(f"Meeting type is {meeting_type}, which is not supported. Waiting {TEAMS_UNSUPPORTED_MEETING_TYPE_GRACE_SECONDS} seconds to see if the meeting UI appears anyway...")
+            self.unsupported_meeting_type_first_seen_at = time.time()
+            return
+
+        if time.time() - first_seen_at < TEAMS_UNSUPPORTED_MEETING_TYPE_GRACE_SECONDS:
+            return
+
+        self.leave_unsupported_meeting(meeting_type, None, step, call_has_ended=self.is_call_state_disconnected())
+
+    def is_call_state_disconnected(self):
+        # Callers run inside join loops that turn any exception into a failed join, so this must not raise.
+        try:
+            # Value of callManager.getCallState() in the chromedriver payload: Disconnected.
+            return self.driver.execute_script("return window.callManager?.getCallState();") == 7
+        except Exception as e:
+            logger.info(f"Unknown error occurred in is_call_state_disconnected. Exception type = {type(e)}")
+            return False
+
+    def leave_unsupported_meeting(self, meeting_type, join_failure_sub_code, step, call_has_ended):
+        # Take a screenshot to show what the bot saw instead of the meeting UI
+        self.send_screenshot_and_mhtml_file_message()
+
+        # There is no leave button once the call has ended
+        if not call_has_ended:
+            try:
+                self.click_leave_button()
+            except Exception:
+                logger.info("Error clicking leave button, but not a fatal error")
+
+        self.abort_join_attempt()
+        logger.info(f"Meeting type is {meeting_type}, which is not supported. Raising UiUnsupportedMeetingTypeException")
+        raise UiUnsupportedMeetingTypeException(f"Meeting type {meeting_type} is not supported", step, meeting_type=meeting_type, join_failure_sub_code=join_failure_sub_code)
+
     def disable_retry_join_on_meeting_end(self):
         self.driver.execute_script("window.connectionStateManager?.disableRetryJoinOnMeetingEnd()")
 
@@ -387,6 +502,7 @@ class TeamsUIMethods:
                 self.look_for_denied_your_request_element("click_show_more_button")
                 self.look_for_we_could_not_connect_you_element("click_show_more_button")
                 self.check_if_meeting_ended_but_we_should_retry("click_show_more_button")
+                self.check_if_meeting_type_is_unsupported("click_show_more_button")
 
                 self.check_if_in_waiting_room()
                 self.check_if_waiting_room_timeout_exceeded(waiting_room_timeout_started_at, "click_show_more_button")
@@ -551,6 +667,18 @@ class TeamsUIMethods:
 
     # Returns nothing if succeeded, raises an exception if failed
     def attempt_to_join_meeting(self):
+        self.failed_to_join_reason = None
+        try:
+            self.join_meeting()
+        except UiUnsupportedMeetingTypeException:
+            raise
+        except Exception:
+            # Teams can refuse the join while the bot is still in the pre-join screen, and then a later step fails.
+            # Report the refusal instead of the step that failed.
+            self.raise_if_streaming_meeting_join_refused("attempt_to_join_meeting")
+            raise
+
+    def join_meeting(self):
         threading.Thread(target=self.monitor_for_disable_light_experience_redirect, daemon=True).start()
 
         if self.teams_bot_login_is_available and self.teams_bot_login_should_be_used:

@@ -74,6 +74,7 @@ class TeamsBotAdapter(WebBotAdapter, TeamsUIMethods):
         self.modify_dom_for_video_recording = modify_dom_for_video_recording
         self.teams_bot_identification_credentials = teams_bot_identification_credentials
         self.should_log_network_requests = False
+        self.failed_to_join_reason = None
         self.had_disable_light_experience_redirect = False
 
     def should_retry_joining_meeting_that_requires_login_by_logging_in(self):
@@ -211,6 +212,10 @@ class TeamsBotAdapter(WebBotAdapter, TeamsUIMethods):
         if self.bot_is_signed_in():
             return 35
         return 15
+
+    def subclass_specific_handle_failed_to_join(self, reason):
+        # The join flow turns this into the exception that reports it to the controller
+        self.failed_to_join_reason = reason
 
     def subclass_specific_after_bot_joined_meeting(self):
         self.after_bot_can_record_meeting()

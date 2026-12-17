@@ -34,7 +34,7 @@ from bots.utils import half_ceil, mask_url_query_param_values, scale_i420
 from .debug_screen_recorder import DebugScreenRecorder
 from .livekit_websocket_bridge import LiveKitWebsocketBridge
 from .navigation_config import get_platform_domain_allowlist, get_platform_selector
-from .ui_methods import UiAuthorizedUserNotInMeetingTimeoutExceededException, UiBlockedByCaptchaException, UiCouldNotJoinMeetingWaitingForHostException, UiCouldNotJoinMeetingWaitingRoomTimeoutException, UiIncorrectPasswordException, UiInfinitelyRetryableException, UiLoginAttemptFailedException, UiLoginRequiredException, UiMeetingNotFoundException, UiRequestToJoinDeniedException, UiRetryableException, UiRetryableExpectedException
+from .ui_methods import UiAuthorizedUserNotInMeetingTimeoutExceededException, UiBlockedByCaptchaException, UiCouldNotJoinMeetingWaitingForHostException, UiCouldNotJoinMeetingWaitingRoomTimeoutException, UiIncorrectPasswordException, UiInfinitelyRetryableException, UiLoginAttemptFailedException, UiLoginRequiredException, UiMeetingNotFoundException, UiRequestToJoinDeniedException, UiRetryableException, UiRetryableExpectedException, UiUnsupportedMeetingTypeException
 
 logger = logging.getLogger(__name__)
 
@@ -724,6 +724,15 @@ class WebBotAdapter(BotAdapter):
             }
         )
 
+    def send_unsupported_meeting_type_message(self, meeting_type, join_failure_sub_code=None):
+        self.send_message_callback(
+            {
+                "message": self.Messages.UNSUPPORTED_MEETING_TYPE,
+                "meeting_type": meeting_type,
+                "join_failure_sub_code": join_failure_sub_code,
+            }
+        )
+
     def send_debug_screenshot_message(self, step, exception, inner_exception):
         screenshot_path, mhtml_file_path, current_time = self.capture_screenshot_and_mhtml_file()
 
@@ -1132,6 +1141,10 @@ class WebBotAdapter(BotAdapter):
 
             except UiBlockedByCaptchaException:
                 self.send_blocked_by_captcha_message()
+                return
+
+            except UiUnsupportedMeetingTypeException as e:
+                self.send_unsupported_meeting_type_message(e.meeting_type, e.join_failure_sub_code)
                 return
 
             except UiAuthorizedUserNotInMeetingTimeoutExceededException:

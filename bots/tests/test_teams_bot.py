@@ -2839,6 +2839,47 @@ class TestTeamsBot(TransactionTestCase):
             },
         )
 
+    def test_unsupported_meeting_type_records_specific_event_subtype(self):
+        """When the adapter reports a meeting type the bot cannot record, like a town hall, the bot ends with a dedicated could not join sub type."""
+        controller = BotController(self.bot.id)
+
+        # Prevent expensive cleanup behavior (uploads, process-kill watchdog, etc.)
+        controller.cleanup = MagicMock()
+
+        controller.take_action_based_on_message_from_adapter(
+            {
+                "message": BotAdapter.Messages.UNSUPPORTED_MEETING_TYPE,
+                "meeting_type": "town_hall",
+            }
+        )
+
+        self.bot.refresh_from_db()
+        last_event = self.bot.bot_events.order_by("-created_at").first()
+        self.assertEqual(self.bot.state, BotStates.FATAL_ERROR)
+        self.assertEqual(last_event.event_type, BotEventTypes.COULD_NOT_JOIN)
+        self.assertEqual(last_event.event_sub_type, BotEventSubTypes.COULD_NOT_JOIN_MEETING_UNSUPPORTED_MEETING_TYPE)
+        self.assertEqual(last_event.metadata.get("meeting_type"), "town_hall")
+        self.assertNotIn("join_failure_sub_code", last_event.metadata)
+        controller.cleanup.assert_called_once()
+
+    def test_unsupported_meeting_type_event_includes_join_failure_sub_code(self):
+        """When Teams refused the join, its sub code is kept so API users can see why."""
+        controller = BotController(self.bot.id)
+        controller.cleanup = MagicMock()
+
+        controller.take_action_based_on_message_from_adapter(
+            {
+                "message": BotAdapter.Messages.UNSUPPORTED_MEETING_TYPE,
+                "meeting_type": "streaming_meeting",
+                "join_failure_sub_code": 5120,
+            }
+        )
+
+        last_event = self.bot.bot_events.order_by("-created_at").first()
+        self.assertEqual(last_event.event_sub_type, BotEventSubTypes.COULD_NOT_JOIN_MEETING_UNSUPPORTED_MEETING_TYPE)
+        self.assertEqual(last_event.metadata.get("meeting_type"), "streaming_meeting")
+        self.assertEqual(last_event.metadata.get("join_failure_sub_code"), 5120)
+
     def test_remover_metadata_for_a_participant_the_bot_never_saw(self):
         """A participant with no record, as when the bot is denied from the lobby, reports what the meeting told us and nulls for the rest."""
         controller = BotController(self.bot.id)

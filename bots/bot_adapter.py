@@ -24,6 +24,7 @@ class BotAdapter:
         LOGIN_ATTEMPT_FAILED = "Login attempt failed"
         COULD_NOT_CONNECT_TO_MEETING = "Could not connect to meeting"
         BLOCKED_BY_CAPTCHA = "Blocked by captcha"
+        UNSUPPORTED_MEETING_TYPE = "Unsupported meeting type"
         JOINING_BREAKOUT_ROOM = "Joining breakout room"
         LEAVING_BREAKOUT_ROOM = "Leaving breakout room"
         WEBINAR_BOT_PROMOTED_TO_PANELIST = "Webinar bot promoted to panelist"

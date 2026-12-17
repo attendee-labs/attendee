@@ -39,6 +39,14 @@ class UiBlockedByCaptchaException(UiException):
         super().__init__(message, step, inner_exception)
 
 
+# When this exception is raised, the bot will stop running and log that the meeting is of a type it cannot record
+class UiUnsupportedMeetingTypeException(UiException):
+    def __init__(self, message, step=None, inner_exception=None, meeting_type=None, join_failure_sub_code=None):
+        self.meeting_type = meeting_type
+        self.join_failure_sub_code = join_failure_sub_code
+        super().__init__(message, step, inner_exception)
+
+
 class UiRetryableException(UiException):
     def __init__(self, message, step=None, inner_exception=None):
         super().__init__(message, step, inner_exception)
