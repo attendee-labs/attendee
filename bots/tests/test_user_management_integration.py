@@ -539,7 +539,7 @@ class UserManagementIntegrationTest(TransactionTestCase):
         self.assertEqual(users_by_email["regular@example.com"].api_key_count, 0)
         self.assertContains(response, 'data-user-api-key-count="2"')
         self.assertContains(response, f'data-user-api-key-counts-by-project="{self.project1.object_id}:1,{self.project2.object_id}:1"')
-        self.assertContains(response, 'id="editApiKeyWarning"')
+        self.assertContains(response, 'id="confirmApiKeyDeletionModal"')
 
     def test_api_keys_page_shows_creator(self):
         ApiKey.create(project=self.project1, name="Target key", created_by=self.target_user)

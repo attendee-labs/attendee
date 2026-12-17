@@ -9,6 +9,14 @@
     height: 0.85em;
     margin-top: 0.3em;
   }
+
+  /* The API key deletion confirmation opens on top of the edit user modal */
+  #confirmApiKeyDeletionModal {
+    z-index: 1065;
+  }
+  .modal-backdrop ~ .modal-backdrop {
+    z-index: 1060;
+  }
 </style>
 
 <div class="container mt-4">
@@ -264,16 +272,6 @@
             </div>
           </div>
 
-          <div id="editApiKeyAccessWarning" class="alert alert-warning d-none" role="alert">
-            <i class="bi bi-exclamation-triangle me-1"></i>
-            <span id="editApiKeyAccessWarningText"></span>
-          </div>
-
-          <div id="editApiKeyWarning" class="alert alert-warning d-none" role="alert">
-            <i class="bi bi-exclamation-triangle me-1"></i>
-            <span id="editApiKeyWarningText"></span>
-          </div>
-
           <div id="editError" class="alert alert-danger d-none" role="alert"></div>
         </div>
         <div class="modal-footer">
@@ -284,10 +282,29 @@
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
           <button type="submit" class="btn btn-primary" id="editSubmitBtn">
             <span class="spinner-border spinner-border-sm d-none" role="status" aria-hidden="true"></span>
-            <span id="editSubmitButtonText">Save Changes</span>
+            Save Changes
           </button>
         </div>
       </form>
+    </div>
+  </div>
+</div>
+
+<!-- Confirms an edit that deletes the user's API keys -->
+<div class="modal fade" id="confirmApiKeyDeletionModal" tabindex="-1" aria-labelledby="confirmApiKeyDeletionModalLabel" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="confirmApiKeyDeletionModalLabel">Delete API keys?</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="mb-0" id="confirmApiKeyDeletionText"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-danger" id="confirmApiKeyDeletionBtn"></button>
+      </div>
     </div>
   </div>
 </div>
@@ -510,39 +527,65 @@
         const editActiveSpinner = editActiveBtn.querySelector('.spinner-border');
         const editUserActiveInput = document.getElementById('editUserActiveInput');
         
-        const editApiKeyWarning = document.getElementById('editApiKeyWarning');
-        const editApiKeyWarningText = document.getElementById('editApiKeyWarningText');
-        
         let currentUserActive = false; // Track current user active status
-        const editApiKeyAccessWarning = document.getElementById('editApiKeyAccessWarning');
-        const editApiKeyAccessWarningText = document.getElementById('editApiKeyAccessWarningText');
-        const editSubmitButtonText = document.getElementById('editSubmitButtonText');
-        
         let currentUserApiKeyCount = 0; // API keys created by the user being edited
         let currentUserApiKeyCountsByProject = {}; // Project object ID -> API keys the user created there
         
+        const confirmApiKeyDeletionModalElement = document.getElementById('confirmApiKeyDeletionModal');
+        const confirmApiKeyDeletionModal = bootstrap.Modal.getOrCreateInstance(confirmApiKeyDeletionModalElement);
+        const confirmApiKeyDeletionText = document.getElementById('confirmApiKeyDeletionText');
+        const confirmApiKeyDeletionBtn = document.getElementById('confirmApiKeyDeletionBtn');
+        let onApiKeyDeletionConfirmed = null;
+        
+        function describeApiKeys(count) {
+            const single = count === 1;
+            return {
+                keys: single ? '1 API key' : `${count} API keys`,
+                them: single ? 'it' : 'them',
+            };
+        }
+        
+        // Asks before an action that deletes the user's API keys, then runs it
+        function confirmApiKeyDeletion(message, confirmLabel, onConfirm) {
+            confirmApiKeyDeletionText.textContent = message;
+            confirmApiKeyDeletionBtn.textContent = confirmLabel;
+            onApiKeyDeletionConfirmed = onConfirm;
+            confirmApiKeyDeletionModal.show();
+        }
+        
+        confirmApiKeyDeletionBtn.addEventListener('click', function() {
+            const onConfirm = onApiKeyDeletionConfirmed;
+            onApiKeyDeletionConfirmed = null;
+            confirmApiKeyDeletionModal.hide();
+            if (onConfirm) {
+                onConfirm();
+            }
+        });
+        
+        confirmApiKeyDeletionModalElement.addEventListener('hidden.bs.modal', function() {
+            onApiKeyDeletionConfirmed = null;
+            // Closing a stacked modal unlocks page scrolling, but the edit user modal is still open
+            if (document.getElementById('editUserModal').classList.contains('show')) {
+                document.body.classList.add('modal-open');
+            }
+        });
+        
         // Saving deletes the user's API keys in every project where they can no longer manage API keys
-        function updateApiKeyAccessWarning() {
-            const projectsLosingKeys = [];
-            let deletedKeyCount = 0;
+        function getApiKeysDeletedOnSave() {
+            const projectNames = [];
+            let count = 0;
             if (currentUserActive && !editRoleToggle.checked) {
-                Object.entries(currentUserApiKeyCountsByProject).forEach(([projectId, count]) => {
+                Object.entries(currentUserApiKeyCountsByProject).forEach(([projectId, projectKeyCount]) => {
                     const projectCheckbox = document.getElementById(`edit_project_${projectId}`);
                     const apiKeyCheckbox = document.getElementById(`edit_apikey_${projectId}`);
                     if (!projectCheckbox || !projectCheckbox.checked || (apiKeyCheckbox && !apiKeyCheckbox.checked)) {
                         const projectLabel = document.querySelector(`label[for="edit_project_${projectId}"]`);
-                        projectsLosingKeys.push(projectLabel ? projectLabel.textContent.trim() : 'another project');
-                        deletedKeyCount += count;
+                        projectNames.push(projectLabel ? projectLabel.textContent.trim() : 'another project');
+                        count += projectKeyCount;
                     }
                 });
             }
-            editApiKeyAccessWarning.classList.toggle('d-none', deletedKeyCount === 0);
-            if (deletedKeyCount > 0) {
-                const single = deletedKeyCount === 1;
-                const keysText = single ? '1 API key' : `${deletedKeyCount} API keys`;
-                editApiKeyAccessWarningText.textContent = `Saving will permanently delete ${keysText} this user created in ${projectsLosingKeys.join(', ')}, because they will no longer be able to manage API keys there. Any requests made with ${single ? 'it' : 'them'} will fail.`;
-            }
-            editSubmitButtonText.textContent = deletedKeyCount > 0 ? 'Save and delete API keys' : 'Save Changes';
+            return { count, projectNames };
         }
         
         // The nested permission checkboxes are only meaningful for a project the user can access
@@ -587,15 +630,8 @@
         }
         
         function updateActiveButton() {
-            const willDeleteApiKeys = currentUserActive && currentUserApiKeyCount > 0;
-            editApiKeyWarning.classList.toggle('d-none', !willDeleteApiKeys);
-            if (willDeleteApiKeys) {
-                const single = currentUserApiKeyCount === 1;
-                const keysText = single ? '1 API key' : `${currentUserApiKeyCount} API keys`;
-                editApiKeyWarningText.textContent = `This user created ${keysText}. Disabling the user will permanently delete ${single ? 'that key' : 'those keys'}, and any requests made with ${single ? 'it' : 'them'} will fail. This cannot be undone.`;
-            }
             if (currentUserActive) {
-                editActiveButtonText.textContent = willDeleteApiKeys ? 'Disable user and delete API keys' : 'Disable';
+                editActiveButtonText.textContent = 'Disable';
                 editActiveBtn.className = 'btn btn-danger';
             } else {
                 editActiveButtonText.textContent = 'Activate';
@@ -619,22 +655,14 @@
         }
         
         // Handle role toggle changes
-        editRoleToggle.addEventListener('change', function() {
-            updateEditRoleUI();
-            updateApiKeyAccessWarning();
-        });
+        editRoleToggle.addEventListener('change', updateEditRoleUI);
         
         // Handle project selection changes for validation
         editProjectCheckboxes.forEach(checkbox => {
             checkbox.addEventListener('change', function() {
                 syncEditProjectPermissionToggles(checkbox);
                 validateEditProjectSelection();
-                updateApiKeyAccessWarning();
             });
-        });
-        
-        document.querySelectorAll('.edit-api-key-checkbox').forEach(checkbox => {
-            checkbox.addEventListener('change', updateApiKeyAccessWarning);
         });
         
         function hideEditInlineError() {
@@ -676,6 +704,19 @@
                 return;
             }
             
+            if (currentUserActive && currentUserApiKeyCount > 0) {
+                const { keys, them } = describeApiKeys(currentUserApiKeyCount);
+                confirmApiKeyDeletion(
+                    `This user created ${keys}. Disabling the user will permanently delete ${them}, and any requests made with ${them} will fail. This cannot be undone.`,
+                    'Disable and delete API keys',
+                    toggleUserActive
+                );
+                return;
+            }
+            toggleUserActive();
+        });
+        
+        function toggleUserActive() {
             setActiveLoading(true);
             
             // Set the active status to the opposite of current status
@@ -717,7 +758,7 @@
                 console.error('Error:', error);
                 showEditInlineError('An unexpected error occurred. Please try again.');
             });
-        });
+        }
         
         // Handle edit button clicks
         document.querySelectorAll('.edit-user-btn').forEach(button => {
@@ -773,7 +814,6 @@
                     });
                 }
                 syncAllEditProjectPermissionToggles();
-                updateApiKeyAccessWarning();
                 
                 hideEditInlineError();
             });
@@ -789,6 +829,20 @@
                 return;
             }
             
+            const deletedApiKeys = getApiKeysDeletedOnSave();
+            if (deletedApiKeys.count > 0) {
+                const { keys, them } = describeApiKeys(deletedApiKeys.count);
+                confirmApiKeyDeletion(
+                    `Saving will permanently delete ${keys} this user created in ${deletedApiKeys.projectNames.join(', ')}, because they will no longer be able to manage API keys there. Any requests made with ${them} will fail. This cannot be undone.`,
+                    'Save and delete API keys',
+                    saveUser
+                );
+                return;
+            }
+            saveUser();
+        });
+        
+        function saveUser() {
             setEditLoading(true);
             
             // For normal save, ensure the hidden input has the current active status
@@ -830,7 +884,7 @@
                 console.error('Error:', error);
                 showEditInlineError('An unexpected error occurred. Please try again.');
             });
-        });
+        }
         
         // Hide alerts when edit modal is opened
         document.getElementById('editUserModal').addEventListener('show.bs.modal', function() {
