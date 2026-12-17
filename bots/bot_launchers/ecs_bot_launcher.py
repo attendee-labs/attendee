@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+import random
+import time
 
 from botocore.exceptions import ClientError, NoCredentialsError, ParamValidationError
 from django.core.exceptions import ImproperlyConfigured
@@ -11,6 +13,13 @@ from .bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner
 from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, DEFAULT_ECS_TASK_DEFINITION, describe_tasks, ecs_client, ecs_cluster, ecs_task_definition, ecs_task_definition_env_var, list_task_arns, run_bot_tasks, task_tag
 
 logger = logging.getLogger(__name__)
+
+# RunTask can answer successfully without starting the task, listing why in failures. These reasons are capacity
+# shortages, which usually clear up within seconds: Fargate has no capacity, or no EC2 instance has the CPU or memory
+# free. Throttling and server errors are retried by boto3 itself.
+RETRYABLE_RUN_TASK_FAILURE_REASONS = ("Capacity is unavailable at this time", "RESOURCE:CPU", "RESOURCE:MEMORY")
+RUN_TASK_RETRIES = 3
+RUN_TASK_RETRY_BASE_DELAY_SECONDS = 1
 
 
 # Without BOT_LAUNCH_RULES, every bot gets a task from ECS_TASK_DEFINITION
@@ -119,25 +128,32 @@ class EcsBotLauncher(BotLauncher):
         # Resolve configuration first, so a configuration error isn't mistaken for a launch with an unknown outcome
         cluster = ecs_cluster()
         client = self._client()
-        try:
-            response = run_bot_tasks(client, cluster, task_definition=task_definition, command=bot.k8s_pod_cmd(), started_by=self._started_by(bot))
-        except (ClientError, ParamValidationError, NoCredentialsError) as e:
-            # ECS answered and refused, or the request was never sent, so no task was started
-            logger.error(f"Bot {bot.object_id} ({bot.id}) failed to launch via ECS: {e}")
-            return LaunchResult.failed(run_task_error=str(e))
-        except Exception as e:
-            # No answer from ECS (e.g. a timeout), so a task may or may not have started
-            logger.error(f"Bot {bot.object_id} ({bot.id}) may or may not have launched via ECS: {e}")
-            return LaunchResult.outcome_unknown(run_task_error=str(e))
+        for attempt in range(RUN_TASK_RETRIES + 1):
+            try:
+                response = run_bot_tasks(client, cluster, task_definition=task_definition, command=bot.k8s_pod_cmd(), started_by=self._started_by(bot))
+            except (ClientError, ParamValidationError, NoCredentialsError) as e:
+                # ECS answered and refused, or the request was never sent, so no task was started
+                logger.error(f"Bot {bot.object_id} ({bot.id}) failed to launch via ECS: {e}")
+                return LaunchResult.failed(run_task_error=str(e))
+            except Exception as e:
+                # No answer from ECS (e.g. a timeout), so a task may or may not have started
+                logger.error(f"Bot {bot.object_id} ({bot.id}) may or may not have launched via ECS: {e}")
+                return LaunchResult.outcome_unknown(run_task_error=str(e))
 
-        task_arns = [task["taskArn"] for task in response.get("tasks", [])]
-        failures = _json_safe(response.get("failures", []))
-        if not task_arns:
-            logger.error(f"Bot {bot.object_id} ({bot.id}) failed to launch via ECS: {failures}")
-            return LaunchResult.failed(run_task_failures=failures)
+            task_arns = [task["taskArn"] for task in response.get("tasks", [])]
+            if task_arns:
+                logger.info(f"Bot {bot.object_id} ({bot.id}) launched via ECS: {task_arns}")
+                return LaunchResult.launched(task_arns=task_arns)
 
-        logger.info(f"Bot {bot.object_id} ({bot.id}) launched via ECS: {task_arns}")
-        return LaunchResult.launched(task_arns=task_arns)
+            failures = _json_safe(response.get("failures", []))
+            if attempt == RUN_TASK_RETRIES or not _are_retryable(failures):
+                logger.error(f"Bot {bot.object_id} ({bot.id}) failed to launch via ECS: {failures}")
+                return LaunchResult.failed(run_task_failures=failures)
+
+            # No task was started, so trying again can't start a second one
+            delay = RUN_TASK_RETRY_BASE_DELAY_SECONDS * 2**attempt + random.uniform(0, 1)
+            logger.warning(f"Bot {bot.object_id} ({bot.id}) couldn't be placed on ECS (attempt {attempt + 1} of {RUN_TASK_RETRIES + 1}), retrying in {delay:.1f}s: {failures}")
+            time.sleep(delay)
 
     def is_running(self, bot) -> bool:
         # A task that is stopping still counts until it has stopped, like a pod that is being deleted
@@ -195,6 +211,10 @@ class EcsBotLauncher(BotLauncher):
         tasks = describe_tasks(client, cluster, list_task_arns(client, cluster, started_by=self._started_by(bot)))
         runner_tasks = describe_tasks(client, cluster, list_task_arns(client, cluster, started_by=BOT_RUNNER_STARTED_BY), include_tags=True)
         return tasks + [task for task in runner_tasks if task_tag(task, BOT_ID_TAG_KEY) == bot.object_id]
+
+
+def _are_retryable(failures) -> bool:
+    return bool(failures) and all(any(reason in (failure.get("reason") or "") for reason in RETRYABLE_RUN_TASK_FAILURE_REASONS) for failure in failures)
 
 
 def _summarize_task(task):

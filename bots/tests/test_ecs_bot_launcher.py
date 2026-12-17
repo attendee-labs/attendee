@@ -168,7 +168,7 @@ class EcsBotLauncherTest(TestCase):
 
     @override_settings(LAUNCH_BOT_METHOD="ecs", STORE_INFRASTRUCTURE_INFORMATION_IN_BOT_EVENT_METADATA=True)
     def test_launch_bot_records_run_task_failures(self):
-        failures = [{"arn": "arn:aws:ecs:us-east-1:123456789012:container-instance/x", "reason": "RESOURCE:CPU"}]
+        failures = [{"arn": "arn:aws:ecs:us-east-1:123456789012:container-instance/x", "reason": "ATTRIBUTE"}]
         self._expect_run_task(response={"tasks": [], "failures": failures})
         BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
 
@@ -180,6 +180,45 @@ class EcsBotLauncherTest(TestCase):
         event = self.bot.bot_events.get(event_type=BotEventTypes.FATAL_ERROR)
         self.assertEqual(event.event_sub_type, BotEventSubTypes.FATAL_ERROR_BOT_NOT_LAUNCHED)
         self.assertEqual(json.loads(event.metadata["run_task_failures"]), failures)
+
+    @patch("bots.bot_launchers.ecs_bot_launcher.time.sleep")
+    def test_launch_retries_capacity_shortages(self, sleep):
+        no_capacity = {"tasks": [], "failures": [{"arn": "arn:aws:ecs:us-east-1:123456789012:task-definition/attendee-bot:7", "reason": "Capacity is unavailable at this time. Please try again later or in a different availability zone"}]}
+        no_memory = {"tasks": [], "failures": [{"arn": "arn:aws:ecs:us-east-1:123456789012:container-instance/x", "reason": "RESOURCE:MEMORY"}]}
+        self._expect_run_task(response=no_capacity)
+        self._expect_run_task(response=no_memory)
+        self._expect_run_task()
+
+        result = self.launcher.launch(self.bot)
+
+        self.assertEqual(result.outcome, result.LAUNCHED)
+        self.stubber.assert_no_pending_responses()
+        self.assertEqual(sleep.call_count, 2)
+        # Exponential backoff, with up to a second of jitter
+        self.assertTrue(1 <= sleep.call_args_list[0].args[0] <= 2 and 2 <= sleep.call_args_list[1].args[0] <= 3)
+
+    @patch("bots.bot_launchers.ecs_bot_launcher.time.sleep")
+    def test_launch_fails_if_capacity_stays_short(self, sleep):
+        failures = [{"arn": "arn:aws:ecs:us-east-1:123456789012:container-instance/x", "reason": "RESOURCE:CPU"}]
+        for _ in range(4):
+            self._expect_run_task(response={"tasks": [], "failures": failures})
+
+        result = self.launcher.launch(self.bot)
+
+        self.assertTrue(result.is_failed)
+        self.assertEqual(result.details, {"run_task_failures": failures})
+        self.stubber.assert_no_pending_responses()
+        self.assertEqual(sleep.call_count, 3)
+
+    @patch("bots.bot_launchers.ecs_bot_launcher.time.sleep")
+    def test_launch_does_not_retry_other_placement_failures(self, sleep):
+        # A mix of a capacity shortage and something retrying won't fix
+        failures = [{"reason": "RESOURCE:CPU"}, {"reason": "ATTRIBUTE"}]
+        self._expect_run_task(response={"tasks": [], "failures": failures})
+
+        self.assertTrue(self.launcher.launch(self.bot).is_failed)
+        self.stubber.assert_no_pending_responses()
+        sleep.assert_not_called()
 
     def test_launch_refused_by_ecs_fails(self):
         self.stubber.add_client_error("run_task", service_error_code="InvalidParameterException", service_message="No Fargate configuration exists")
