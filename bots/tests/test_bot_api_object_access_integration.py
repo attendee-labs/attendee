@@ -524,6 +524,28 @@ class BotApiObjectAccessIntegrationTest(TransactionTestCase):
         response = self._make_authenticated_request("GET", f"/api/v1/bots/{self.bot_b.object_id}/participants", self.api_key_a_plain)
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_participants_include_bot(self):
+        """The bot's own participant is hidden by default and returned with include_bot=true"""
+        bot_participant = Participant.objects.create(bot=self.bot_a, uuid="spaces/abc/devices/360", full_name="Bot A", is_the_bot=True)
+        url = f"/api/v1/bots/{self.bot_a.object_id}/participants"
+
+        def uuids(response):
+            body = response.json()
+            results = body.get("results", body) if isinstance(body, dict) else body
+            return {p["uuid"]: p["is_the_bot"] for p in results}
+
+        for suffix in ("", "?include_bot=false"):
+            response = self._make_authenticated_request("GET", url + suffix, self.api_key_a_plain)
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertEqual(uuids(response), {"participant_a_uuid": False})
+
+        response = self._make_authenticated_request("GET", url + "?include_bot=true", self.api_key_a_plain)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(uuids(response), {"participant_a_uuid": False, bot_participant.uuid: True})
+
+        response = self._make_authenticated_request("GET", url + "?include_bot=yes", self.api_key_a_plain)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
     # Test for cross-project object access protection
     def test_cross_project_object_protection(self):
         """Test that objects from one project cannot be accessed via API key from another project"""

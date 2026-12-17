@@ -762,6 +762,12 @@ paths:
             value: par_xxxxxxxxxxx
             summary: Participant ID Example
       - in: query
+        name: include_bot
+        schema:
+          type: boolean
+        description: Also return the bot's own participant record(s), marked with
+          is_the_bot=true. Defaults to false.
+      - in: query
         name: is_host
         schema:
           type: boolean
@@ -3676,9 +3682,12 @@ components:
           nullable: true
         is_host:
           type: boolean
+        is_the_bot:
+          type: boolean
       required:
       - id
       - is_host
+      - is_the_bot
       - name
       - user_uuid
       - uuid
