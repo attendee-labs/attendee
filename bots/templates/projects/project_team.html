@@ -314,7 +314,7 @@
         <input type="text" class="form-control" id="confirmApiKeyDeletionInput" autocomplete="off" spellcheck="false">
       </div>
       <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" id="confirmApiKeyDeletionCancelBtn">Cancel</button>
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
         <button type="button" class="btn btn-danger" id="confirmApiKeyDeletionBtn" disabled></button>
       </div>
     </div>
@@ -554,7 +554,6 @@
         const API_KEY_DELETION_CONFIRMATION_PHRASE = 'delete keys';
         const confirmApiKeyDeletionTitle = document.getElementById('confirmApiKeyDeletionModalLabel');
         const confirmApiKeyDeletionNote = document.getElementById('confirmApiKeyDeletionNote');
-        const confirmApiKeyDeletionCancelBtn = document.getElementById('confirmApiKeyDeletionCancelBtn');
         let onApiKeyDeletionConfirmed = null;
         
         function apiKeyCountText(apiKeys) {
@@ -562,11 +561,10 @@
         }
         
         // Asks before an action that deletes the listed API keys, then runs it
-        function confirmApiKeyDeletion({ title, message, note, apiKeys, cancelLabel, confirmLabel, onConfirm }) {
+        function confirmApiKeyDeletion({ title, message, note, apiKeys, confirmLabel, onConfirm }) {
             confirmApiKeyDeletionTitle.textContent = title;
             confirmApiKeyDeletionText.textContent = message;
             confirmApiKeyDeletionNote.textContent = note;
-            confirmApiKeyDeletionCancelBtn.textContent = cancelLabel;
             confirmApiKeyDeletionTableBody.replaceChildren(...apiKeys.map(apiKey => {
                 const row = document.createElement('tr');
                 [apiKey.name, apiKey.project_name].forEach(value => {
@@ -771,7 +769,6 @@
                         : `Disabling ${userEmail} also permanently deletes the API keys they created. Anything still using these keys will stop working.`,
                     note: "Deleted keys can't be restored, even if you re-enable this user.",
                     apiKeys: currentUserApiKeys,
-                    cancelLabel: 'Cancel',
                     confirmLabel: 'Disable user and delete keys',
                     onConfirm: toggleUserActive,
                 });
@@ -910,7 +907,6 @@
                         : 'The API keys they created there will be permanently deleted, and anything still using them will stop working.'),
                     note: "Deleted keys can't be restored, even if you give access back later.",
                     apiKeys: deletedApiKeys,
-                    cancelLabel: 'Back to editing',
                     confirmLabel: 'Save changes and delete keys',
                     onConfirm: saveUser,
                 });
