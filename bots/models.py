@@ -598,7 +598,6 @@ class ProjectAccess(models.Model):
 class ApiKey(models.Model):
     name = models.CharField(max_length=255)
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="api_keys")
-    # Null for keys created before this field existed. A user's keys are deleted along with them.
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, blank=True, related_name="created_api_keys")
 
     OBJECT_ID_PREFIX = "key_"
@@ -617,7 +616,7 @@ class ApiKey(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     @classmethod
-    def create(cls, project, name, created_by=None):
+    def create(cls, project, name, created_by):
         # Generate a random API key (you might want to adjust the length)
         api_key = get_random_string(length=32)
         # Create hash of the API key

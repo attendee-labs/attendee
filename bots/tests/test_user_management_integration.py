@@ -460,7 +460,7 @@ class UserManagementIntegrationTest(TransactionTestCase):
         disabled_target_key.disabled_at = timezone.now()
         disabled_target_key.save()
         other_user_key, _ = ApiKey.create(project=self.project1, name="Admin key", created_by=self.admin_user)
-        unknown_creator_key, _ = ApiKey.create(project=self.project1, name="Legacy key")
+        unknown_creator_key, _ = ApiKey.create(project=self.project1, name="Legacy key", created_by=None)
 
         self.client.force_login(self.admin_user)
         response = self._post_edit_target_user(is_active=False)
@@ -529,7 +529,7 @@ class UserManagementIntegrationTest(TransactionTestCase):
     def test_team_page_lists_api_keys_for_confirmation(self):
         ApiKey.create(project=self.project1, name="Target key", created_by=self.target_user)
         ApiKey.create(project=self.project2, name="Target key 2", created_by=self.target_user)
-        ApiKey.create(project=self.project1, name="Legacy key")
+        ApiKey.create(project=self.project1, name="Legacy key", created_by=None)
 
         self.client.force_login(self.admin_user)
         response = self.client.get(reverse("projects:project-team", kwargs={"object_id": self.project1.object_id}))
@@ -549,7 +549,7 @@ class UserManagementIntegrationTest(TransactionTestCase):
 
     def test_api_keys_page_shows_creator(self):
         ApiKey.create(project=self.project1, name="Target key", created_by=self.target_user)
-        ApiKey.create(project=self.project1, name="Legacy key")
+        ApiKey.create(project=self.project1, name="Legacy key", created_by=None)
 
         self.client.force_login(self.admin_user)
         response = self.client.get(reverse("projects:project-api-keys", kwargs={"object_id": self.project1.object_id}))

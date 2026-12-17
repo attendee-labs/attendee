@@ -318,7 +318,7 @@ class TestBotDataDeletion(TransactionTestCase):
     def test_delete_transcript_deletes_specific_bot_utterances_only(self):
         """Test that DELETE /transcript only deletes utterances for the specified bot"""
         # Create API key for the project
-        api_key, api_key_plain = ApiKey.create(project=self.project, name="Test API Key")
+        api_key, api_key_plain = ApiKey.create(project=self.project, name="Test API Key", created_by=None)
 
         # Set recordings as default recordings (required by the endpoint)
         self.recording1.is_default_recording = True
@@ -366,7 +366,7 @@ class TestBotDataDeletion(TransactionTestCase):
 
     def test_delete_audio_chunks_deletes_specific_bot_audio_chunks_only(self):
         """Test that DELETE /audio_chunks only deletes audio chunks for the specified bot"""
-        _, api_key_plain = ApiKey.create(project=self.project, name="Test API Key")
+        _, api_key_plain = ApiKey.create(project=self.project, name="Test API Key", created_by=None)
         self._set_default_recordings()
 
         response = self._delete_audio_chunks(self.bot1, api_key_plain)
@@ -389,7 +389,7 @@ class TestBotDataDeletion(TransactionTestCase):
 
     def test_delete_audio_chunks_does_not_delete_remote_files(self):
         """Test that DELETE /audio_chunks deletes remotely stored chunk rows without deleting the files, like delete_data does"""
-        _, api_key_plain = ApiKey.create(project=self.project, name="Test API Key")
+        _, api_key_plain = ApiKey.create(project=self.project, name="Test API Key", created_by=None)
         self._set_default_recordings()
 
         AudioChunk.objects.create(recording=self.recording1, participant=self.participant1, audio_blob=b"", is_blob_stored_remotely=True, audio_blob_remote_file="audio_chunks/bot1_chunk.pcm", timestamp_ms=2000, duration_ms=500, sample_rate=16000)
@@ -402,7 +402,7 @@ class TestBotDataDeletion(TransactionTestCase):
 
     def test_delete_audio_chunks_does_not_load_audio_blobs(self):
         """Test that DELETE /audio_chunks never selects the audio chunk audio_blob column"""
-        _, api_key_plain = ApiKey.create(project=self.project, name="Test API Key")
+        _, api_key_plain = ApiKey.create(project=self.project, name="Test API Key", created_by=None)
         self._set_default_recordings()
 
         for i in range(5):
@@ -419,7 +419,7 @@ class TestBotDataDeletion(TransactionTestCase):
 
     def test_delete_audio_chunks_without_default_recording_returns_404(self):
         """Test that DELETE /audio_chunks returns 404 if the bot has no default recording"""
-        _, api_key_plain = ApiKey.create(project=self.project, name="Test API Key")
+        _, api_key_plain = ApiKey.create(project=self.project, name="Test API Key", created_by=None)
 
         response = self._delete_audio_chunks(self.bot1, api_key_plain)
 
@@ -429,7 +429,7 @@ class TestBotDataDeletion(TransactionTestCase):
     def test_delete_audio_chunks_for_other_project_bot_returns_404(self):
         """Test that DELETE /audio_chunks returns 404 for a bot in another project"""
         other_project = Project.objects.create(organization=self.organization, name="Other Project")
-        _, other_api_key_plain = ApiKey.create(project=other_project, name="Other API Key")
+        _, other_api_key_plain = ApiKey.create(project=other_project, name="Other API Key", created_by=None)
         self._set_default_recordings()
 
         response = self._delete_audio_chunks(self.bot1, other_api_key_plain)
