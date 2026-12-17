@@ -13,6 +13,7 @@ class CeleryBotLauncher(BotLauncher):
     """
 
     method = "celery"
+    supports_relaunch_after_bot_stops_itself = True
 
     def launch(self, bot, *, allow_bot_runner_pool: bool = True) -> LaunchResult:
         from bots.tasks.run_bot_task import run_bot
