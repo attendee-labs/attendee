@@ -41,6 +41,7 @@ class Command(BaseCommand):
             old_organization = user.organization
             if old_organization.id == new_organization.id:
                 raise CommandError(f"{user.email} is already in organization {new_organization.id} ({new_organization.name}).")
+            self.check_old_organization_keeps_an_admin(user, old_organization)
 
             new_projects = list(Project.objects.filter(organization=new_organization, object_id__in=project_object_ids).order_by("name"))
             missing_project_object_ids = set(project_object_ids) - {project.object_id for project in new_projects}
@@ -77,6 +78,18 @@ class Command(BaseCommand):
             user.save(update_fields=["organization", "role"])
 
         self.stdout.write(self.style.SUCCESS(f"Moved {user.email} to organization {new_organization.id} ({new_organization.name})."))
+
+    def check_old_organization_keeps_an_admin(self, user, old_organization):
+        if not user.is_active or user.role != UserRole.ADMIN:
+            return
+        other_active_users = old_organization.users.filter(is_active=True).exclude(id=user.id)
+        if other_active_users.filter(role=UserRole.ADMIN).exists():
+            return
+        # Leaving the organization without an admin only matters if someone is left behind or autopay can still charge
+        if other_active_users.exists():
+            raise CommandError(f"{user.email} is the last active admin of organization {old_organization.id} ({old_organization.name}), which still has other active users. Make one of them an admin first.")
+        if old_organization.autopay_enabled:
+            raise CommandError(f"{user.email} is the last active admin of organization {old_organization.id} ({old_organization.name}), which has autopay enabled. Turn off autopay for that organization first.")
 
     def get_user(self, identifier):
         if identifier.startswith(User.OBJECT_ID_PREFIX):

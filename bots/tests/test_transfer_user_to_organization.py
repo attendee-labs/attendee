@@ -53,14 +53,75 @@ class TransferUserToOrganizationCommandTest(TestCase):
         self.assertFalse(ProjectAccess.objects.filter(user=self.user).exists())
         self.assertFalse(ApiKey.objects.filter(id=self.user_key.id).exists())
 
-    def test_admin_in_old_organization_can_become_regular_user(self):
+    def make_mover_admin(self):
         self.user.role = UserRole.ADMIN
         self.user.save()
+
+    def test_admin_in_old_organization_can_become_regular_user(self):
+        self.make_mover_admin()
+        self.other_user.role = UserRole.ADMIN
+        self.other_user.save()
 
         self.run_command(*self.move_args("--role", "regular_user", "--project", self.new_project.object_id))
 
         self.user.refresh_from_db()
         self.assertEqual(self.user.role, UserRole.REGULAR_USER)
+
+    def test_refuses_to_move_last_admin_when_other_users_remain(self):
+        self.make_mover_admin()
+
+        with self.assertRaisesMessage(CommandError, "Make one of them an admin first"):
+            self.run_command(*self.move_args("--role", "admin"))
+
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.organization, self.old_organization)
+        self.assertTrue(ApiKey.objects.filter(id=self.user_key.id).exists())
+
+    def test_inactive_admins_do_not_count_as_remaining_admins(self):
+        self.make_mover_admin()
+        self.other_user.role = UserRole.ADMIN
+        self.other_user.is_active = False
+        self.other_user.save()
+        self.old_organization.autopay_enabled = True
+        self.old_organization.save()
+
+        with self.assertRaisesMessage(CommandError, "Turn off autopay"):
+            self.run_command(*self.move_args("--role", "admin"))
+
+    def test_refuses_to_move_last_admin_when_autopay_is_enabled(self):
+        self.make_mover_admin()
+        self.other_user.is_active = False
+        self.other_user.save()
+        self.old_organization.autopay_enabled = True
+        self.old_organization.save()
+
+        with self.assertRaisesMessage(CommandError, "Turn off autopay"):
+            self.run_command(*self.move_args("--role", "admin"))
+
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.organization, self.old_organization)
+
+    def test_moves_last_admin_out_of_otherwise_empty_organization_without_autopay(self):
+        self.make_mover_admin()
+        self.other_user.is_active = False
+        self.other_user.save()
+
+        self.run_command(*self.move_args("--role", "admin"))
+
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.organization, self.new_organization)
+
+    def test_moves_admin_when_another_active_admin_remains(self):
+        self.make_mover_admin()
+        self.other_user.role = UserRole.ADMIN
+        self.other_user.save()
+        self.old_organization.autopay_enabled = True
+        self.old_organization.save()
+
+        self.run_command(*self.move_args("--role", "admin"))
+
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.organization, self.new_organization)
 
     def test_regular_user_needs_a_project(self):
         with self.assertRaisesMessage(CommandError, "needs access to at least one project"):
