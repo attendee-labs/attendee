@@ -99,6 +99,8 @@ class GetLauncherTest(BotLauncherTestCase):
         for launcher in (docker_launcher, celery):
             self.assertFalse(launcher.supports_additional_storage or launcher.supports_relaunch or launcher.supports_saving_bot_logs_to_dashboard or launcher.supports_conserving_redis_connections)
             self.assertTrue(launcher.shuts_down_static_file_servers_after_an_hour)
+        self.assertTrue(kubernetes.supports_relaunch_after_bot_stops_itself and celery.supports_relaunch_after_bot_stops_itself)
+        self.assertFalse(docker_launcher.supports_relaunch_after_bot_stops_itself)
 
     def test_webpage_streamer_hostname(self):
         self.assertEqual(KubernetesBotLauncher().webpage_streamer_hostname(self.bot), self.bot.k8s_webpage_streamer_service_hostname())

@@ -55,6 +55,8 @@ class BotLauncher(ABC):
     # still running and terminate reliably stops it, so a second copy will not run alongside the first.
     supports_relaunch = False
 
+    supports_relaunch_after_bot_stops_itself = False
+
     # Whether bots launched this way can save their logs to the dashboard (see SAVE_BOT_LOGS_TO_DASHBOARD).
     # Read when settings load, to set up the log file.
     supports_saving_bot_logs_to_dashboard = False

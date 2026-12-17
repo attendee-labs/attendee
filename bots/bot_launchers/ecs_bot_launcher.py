@@ -71,6 +71,7 @@ class EcsBotLauncher(BotLauncher):
 
     method = "ecs"
     supports_relaunch = True
+    supports_relaunch_after_bot_stops_itself = True
     supports_saving_bot_logs_to_dashboard = True
     supports_conserving_redis_connections = True
     shuts_down_static_file_servers_after_an_hour = False
