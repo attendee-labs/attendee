@@ -58,16 +58,38 @@ def bot_runner_pool_task_definition(pool: str) -> str:
     return ecs_task_definition(bot_runner_pool.ecs_task_definition)
 
 
-def run_bot_tasks(client, cluster, *, task_definition, command, started_by, count=1, tags=None):
-    """Start bot containers on Fargate. Returns the run_task response."""
-    extra = {"tags": tags} if tags else {}
+ECS_LAUNCH_TYPES = ("FARGATE", "EC2")
+
+
+def ecs_task_placement() -> dict:
+    """Where bot tasks run: on the capacity provider ECS_CAPACITY_PROVIDER if it is set, otherwise with the launch
+    type ECS_LAUNCH_TYPE (default FARGATE). RunTask takes one or the other. Raises ImproperlyConfigured if invalid."""
+    capacity_provider = os.getenv("ECS_CAPACITY_PROVIDER")
+    launch_type = os.getenv("ECS_LAUNCH_TYPE")
+    if capacity_provider and launch_type:
+        raise ImproperlyConfigured("Set either ECS_CAPACITY_PROVIDER or ECS_LAUNCH_TYPE, not both")
+    if capacity_provider:
+        return {"capacityProviderStrategy": [{"capacityProvider": capacity_provider, "weight": 1}]}
+    launch_type = (launch_type or "FARGATE").upper()
+    if launch_type not in ECS_LAUNCH_TYPES:
+        raise ImproperlyConfigured(f"ECS_LAUNCH_TYPE must be one of {', '.join(ECS_LAUNCH_TYPES)}, not {launch_type}")
+    return {"launchType": launch_type}
+
+
+def run_ecs_tasks(client, cluster, *, task_definition, command, started_by, tags, count=1):
+    """Call RunTask with our network configuration and task placement, running command in the bot container. Starts
+    both dedicated bot tasks and bot runner tasks. Returns the run_task response.
+
+    Tasks get the given tags, plus the task definition's own tags (e.g. for cost allocation). Tagging a task when it
+    starts needs ecs:TagResource as well as ecs:RunTask."""
     return client.run_task(
-        **extra,
+        **ecs_task_placement(),
         cluster=cluster,
         taskDefinition=task_definition,
-        launchType="FARGATE",
         count=count,
         startedBy=started_by,
+        tags=tags,
+        propagateTags="TASK_DEFINITION",
         networkConfiguration={
             "awsvpcConfiguration": {
                 "subnets": _comma_separated(os.getenv("ECS_SUBNETS")),

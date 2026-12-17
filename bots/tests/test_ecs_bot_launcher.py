@@ -8,6 +8,7 @@ from unittest.mock import patch
 import boto3
 from botocore.exceptions import NoCredentialsError, ReadTimeoutError
 from botocore.stub import ANY, Stubber
+from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase, override_settings
 
 from bots.bot_launchers import launcher_for_this_bot
@@ -15,6 +16,7 @@ from bots.bot_launchers.bot_launcher import BotTerminationError
 from bots.bot_launchers.ecs_bot_launcher import EcsBotLauncher
 from bots.launch_bot_utils import launch_bot
 from bots.models import Bot, BotEventManager, BotEventSubTypes, BotEventTypes, BotStates, Organization, Project
+from bots.tasks.restart_bot_pod_task import restart_bot_pod
 
 CLUSTER = "attendee-bots"
 TASK_ARN = "arn:aws:ecs:us-east-1:123456789012:task/attendee-bots/0123456789abcdef"
@@ -52,16 +54,18 @@ class EcsBotLauncherTest(TestCase):
 
         self.launcher = EcsBotLauncher()
 
-    def _expect_run_task(self, task_definition="attendee-bot:7", response=None):
+    def _expect_run_task(self, task_definition="attendee-bot:7", response=None, placement=None):
         self.stubber.add_response(
             "run_task",
             response if response is not None else {"tasks": [{"taskArn": TASK_ARN}], "failures": []},
             {
+                **(placement or {"launchType": "FARGATE"}),
                 "cluster": CLUSTER,
                 "taskDefinition": task_definition,
-                "launchType": "FARGATE",
                 "count": 1,
                 "startedBy": self.bot.object_id,
+                "tags": [{"key": "attendee-bot-id", "value": self.bot.object_id}],
+                "propagateTags": "TASK_DEFINITION",
                 "networkConfiguration": {"awsvpcConfiguration": {"subnets": ["subnet-a", "subnet-b"], "securityGroups": ["sg-a"], "assignPublicIp": "ENABLED"}},
                 "overrides": {
                     "containerOverrides": [
@@ -168,7 +172,7 @@ class EcsBotLauncherTest(TestCase):
 
     @override_settings(LAUNCH_BOT_METHOD="ecs", STORE_INFRASTRUCTURE_INFORMATION_IN_BOT_EVENT_METADATA=True)
     def test_launch_bot_records_run_task_failures(self):
-        failures = [{"arn": "arn:aws:ecs:us-east-1:123456789012:container-instance/x", "reason": "RESOURCE:CPU"}]
+        failures = [{"arn": "arn:aws:ecs:us-east-1:123456789012:container-instance/x", "reason": "ATTRIBUTE"}]
         self._expect_run_task(response={"tasks": [], "failures": failures})
         BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
 
@@ -180,6 +184,64 @@ class EcsBotLauncherTest(TestCase):
         event = self.bot.bot_events.get(event_type=BotEventTypes.FATAL_ERROR)
         self.assertEqual(event.event_sub_type, BotEventSubTypes.FATAL_ERROR_BOT_NOT_LAUNCHED)
         self.assertEqual(json.loads(event.metadata["run_task_failures"]), failures)
+
+    @patch("bots.bot_launchers.ecs_bot_launcher.time.sleep")
+    def test_launch_retries_capacity_shortages(self, sleep):
+        no_capacity = {"tasks": [], "failures": [{"arn": "arn:aws:ecs:us-east-1:123456789012:task-definition/attendee-bot:7", "reason": "Capacity is unavailable at this time. Please try again later or in a different availability zone"}]}
+        no_memory = {"tasks": [], "failures": [{"arn": "arn:aws:ecs:us-east-1:123456789012:container-instance/x", "reason": "RESOURCE:MEMORY"}]}
+        self._expect_run_task(response=no_capacity)
+        self._expect_run_task(response=no_memory)
+        self._expect_run_task()
+
+        result = self.launcher.launch(self.bot)
+
+        self.assertEqual(result.outcome, result.LAUNCHED)
+        self.stubber.assert_no_pending_responses()
+        self.assertEqual(sleep.call_count, 2)
+        # Exponential backoff, with up to a second of jitter
+        self.assertTrue(1 <= sleep.call_args_list[0].args[0] <= 2 and 2 <= sleep.call_args_list[1].args[0] <= 3)
+
+    @patch("bots.bot_launchers.ecs_bot_launcher.time.sleep")
+    def test_launch_fails_if_capacity_stays_short(self, sleep):
+        failures = [{"arn": "arn:aws:ecs:us-east-1:123456789012:container-instance/x", "reason": "RESOURCE:CPU"}]
+        for _ in range(4):
+            self._expect_run_task(response={"tasks": [], "failures": failures})
+
+        result = self.launcher.launch(self.bot)
+
+        self.assertTrue(result.is_failed)
+        self.assertEqual(result.details, {"run_task_failures": failures})
+        self.stubber.assert_no_pending_responses()
+        self.assertEqual(sleep.call_count, 3)
+
+    @patch("bots.bot_launchers.ecs_bot_launcher.time.sleep")
+    def test_launch_does_not_retry_other_placement_failures(self, sleep):
+        # A mix of a capacity shortage and something retrying won't fix
+        failures = [{"reason": "RESOURCE:CPU"}, {"reason": "ATTRIBUTE"}]
+        self._expect_run_task(response={"tasks": [], "failures": failures})
+
+        self.assertTrue(self.launcher.launch(self.bot).is_failed)
+        self.stubber.assert_no_pending_responses()
+        sleep.assert_not_called()
+
+    def test_tasks_can_run_on_ec2_or_a_capacity_provider(self):
+        cases = [
+            ({"ECS_LAUNCH_TYPE": "ec2"}, {"launchType": "EC2"}),
+            ({"ECS_CAPACITY_PROVIDER": "FARGATE_SPOT"}, {"capacityProviderStrategy": [{"capacityProvider": "FARGATE_SPOT", "weight": 1}]}),
+        ]
+        for env, placement in cases:
+            with self.subTest(env=env), patch.dict(os.environ, env):
+                self._expect_run_task(placement=placement)
+                self.assertEqual(self.launcher.launch(self.bot).outcome, "launched")
+                self.stubber.assert_no_pending_responses()
+
+    def test_invalid_task_placement_is_a_configuration_error(self):
+        for env in ({"ECS_LAUNCH_TYPE": "EXTERNAL"}, {"ECS_LAUNCH_TYPE": "EC2", "ECS_CAPACITY_PROVIDER": "FARGATE_SPOT"}):
+            with self.subTest(env=env), patch.dict(os.environ, env):
+                with self.assertRaises(ImproperlyConfigured):
+                    self.launcher.validate_configuration()
+                # Nothing is sent to ECS
+                self.assertIn("configuration_error", self.launcher.launch(self.bot).details)
 
     def test_launch_refused_by_ecs_fails(self):
         self.stubber.add_client_error("run_task", service_error_code="InvalidParameterException", service_message="No Fargate configuration exists")
@@ -227,6 +289,22 @@ class EcsBotLauncherTest(TestCase):
         self.launcher.terminate(self.bot, graceful=True)
 
         self.stubber.assert_no_pending_responses()
+
+    @override_settings(LAUNCH_BOT_METHOD="ecs", ALTERNATE_LAUNCH_BOT_METHOD=None)
+    @patch("bots.tasks.restart_bot_pod_task.time.sleep")
+    def test_restart_waits_for_the_old_task_to_stop_then_launches_a_new_one(self, sleep):
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+        self._expect_find_tasks(running_arns=[TASK_ARN], tasks=[{"taskArn": TASK_ARN, "lastStatus": "RUNNING", "desiredStatus": "RUNNING"}])
+        self.stubber.add_response("stop_task", {"task": {"taskArn": TASK_ARN}}, {"cluster": CLUSTER, "task": TASK_ARN, "reason": ANY})
+        # Once stopped, the old task only shows up under desired status STOPPED while it shuts down
+        self._expect_find_tasks(stopped_arns=[TASK_ARN], tasks=[{"taskArn": TASK_ARN, "lastStatus": "DEACTIVATING", "desiredStatus": "STOPPED"}])
+        self._expect_find_tasks(stopped_arns=[TASK_ARN], tasks=[{"taskArn": TASK_ARN, "lastStatus": "STOPPED", "desiredStatus": "STOPPED"}])
+        self._expect_run_task()
+
+        restart_bot_pod(self.bot.id)
+
+        self.stubber.assert_no_pending_responses()
+        sleep.assert_called_once()
 
     def test_finds_the_bot_runner_task_assigned_to_the_bot(self):
         runner_tasks = [
@@ -315,5 +393,5 @@ class EcsBotLauncherTest(TestCase):
         self.assertTrue(launcher.supports_saving_bot_logs_to_dashboard)
         self.assertTrue(launcher.supports_conserving_redis_connections)
         self.assertFalse(launcher.shuts_down_static_file_servers_after_an_hour)
-        self.assertFalse(launcher.supports_relaunch)
+        self.assertTrue(launcher.supports_relaunch)
         self.assertFalse(launcher.supports_additional_storage)
