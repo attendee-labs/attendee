@@ -1190,7 +1190,7 @@ class ProjectTeamView(AdminRequiredMixin, ProjectUrlContextMixin, View):
         project = get_project_for_user(user=request.user, project_object_id=object_id)
 
         # Get all users in the organization with invited_by data and their project access
-        users = request.user.organization.users.select_related("invited_by").prefetch_related("project_accesses__project").annotate(active_api_key_count=models.Count("created_api_keys", filter=models.Q(created_api_keys__disabled_at__isnull=True))).order_by("-is_active", "id")
+        users = request.user.organization.users.select_related("invited_by").prefetch_related("project_accesses__project").annotate(api_key_count=models.Count("created_api_keys")).order_by("-is_active", "id")
 
         context = self.get_project_context(object_id, project)
         context["users"] = users
@@ -1235,11 +1235,10 @@ class EditUserView(AdminRequiredMixin, ProjectUrlContextMixin, View):
                 user_role = UserRole.ADMIN if is_admin else UserRole.REGULAR_USER
                 user_to_edit.role = user_role
 
-                # Disabling a user also disables the API keys they created
-                disabled_api_key_count = 0
+                # Disabling a user also deletes the API keys they created
+                deleted_api_key_count = 0
                 if user_to_edit.is_active and not is_active:
-                    now = timezone.now()
-                    disabled_api_key_count = ApiKey.objects.filter(created_by=user_to_edit, disabled_at__isnull=True).update(disabled_at=now, updated_at=now)
+                    deleted_api_key_count, _ = ApiKey.objects.filter(created_by=user_to_edit).delete()
 
                 # Update user active status
                 user_to_edit.is_active = is_active
@@ -1272,8 +1271,8 @@ class EditUserView(AdminRequiredMixin, ProjectUrlContextMixin, View):
                 status_text = "active" if is_active else "disabled"
                 role_text = "administrator" if is_admin else "regular user"
                 message = f"User {user_to_edit.email} has been updated successfully. Role: {role_text}, Status: {status_text}."
-                if disabled_api_key_count:
-                    message += f" Disabled {disabled_api_key_count} API key{'s' if disabled_api_key_count != 1 else ''} created by this user."
+                if deleted_api_key_count:
+                    message += f" Deleted {deleted_api_key_count} API key{'s' if deleted_api_key_count != 1 else ''} created by this user."
                 return HttpResponse(message, status=200)
 
         except Exception as e:

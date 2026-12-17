@@ -60,7 +60,6 @@
                         <th>Name</th>
                         <th>Created</th>
                         <th>Created By</th>
-                        <th>Status</th>
                         <th>Actions</th>
                     </tr>
                 </thead>
@@ -70,13 +69,6 @@
                         <td>{{ key.name }}</td>
                         <td>{{ key.created_at|date:"M d, Y H:i" }}</td>
                         <td>{% if key.created_by %}{{ key.created_by.email }}{% else %}<span class="text-muted">-</span>{% endif %}</td>
-                        <td>
-                            {% if key.is_active %}
-                                <span class="badge bg-success">Active</span>
-                            {% else %}
-                                <span class="badge bg-secondary" title="Disabled {{ key.disabled_at|date:'M d, Y H:i' }}">Disabled</span>
-                            {% endif %}
-                        </td>
                         <td>
                             <button class="btn btn-danger btn-sm"
                                     data-bs-toggle="modal" 
