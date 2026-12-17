@@ -69,8 +69,7 @@ class UserManagementIntegrationTest(TransactionTestCase):
 
         # Verify success
         self.assertEqual(response.status_code, 200)
-        self.assertIn("User target@example.com has been updated successfully", response.content.decode())
-        self.assertIn("Role: administrator", response.content.decode())
+        self.assertEqual(response.content.decode(), "User updated successfully")
 
         # Verify user role was updated
         self.target_user.refresh_from_db()
@@ -108,8 +107,7 @@ class UserManagementIntegrationTest(TransactionTestCase):
 
         # Verify success
         self.assertEqual(response.status_code, 200)
-        self.assertIn("User target@example.com has been updated successfully", response.content.decode())
-        self.assertIn("Role: regular user", response.content.decode())
+        self.assertEqual(response.content.decode(), "User updated successfully")
 
         # Verify user role was updated
         self.target_user.refresh_from_db()
@@ -144,8 +142,7 @@ class UserManagementIntegrationTest(TransactionTestCase):
 
         # Verify success
         self.assertEqual(response.status_code, 200)
-        self.assertIn("User target@example.com has been updated successfully", response.content.decode())
-        self.assertIn("Status: disabled", response.content.decode())
+        self.assertEqual(response.content.decode(), "User updated successfully")
 
         # Verify user was deactivated
         self.target_user.refresh_from_db()
@@ -176,8 +173,7 @@ class UserManagementIntegrationTest(TransactionTestCase):
 
         # Verify success
         self.assertEqual(response.status_code, 200)
-        self.assertIn("User target@example.com has been updated successfully", response.content.decode())
-        self.assertIn("Status: active", response.content.decode())
+        self.assertEqual(response.content.decode(), "User updated successfully")
 
         # Verify user was reactivated
         self.target_user.refresh_from_db()
@@ -466,7 +462,6 @@ class UserManagementIntegrationTest(TransactionTestCase):
         response = self._post_edit_target_user(is_active=False)
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn("Deleted 3 API keys created by this user.", response.content.decode())
         self.assertFalse(ApiKey.objects.filter(created_by=self.target_user).exists())
         self.assertEqual(set(ApiKey.objects.values_list("id", flat=True)), {other_user_key.id, unknown_creator_key.id})
 
@@ -477,7 +472,6 @@ class UserManagementIntegrationTest(TransactionTestCase):
         response = self._post_edit_target_user(is_active=True)
 
         self.assertEqual(response.status_code, 200)
-        self.assertNotIn("API key", response.content.decode())
         self.assertTrue(ApiKey.objects.filter(id=target_key.id).exists())
 
     def test_removing_project_access_deletes_api_keys_in_that_project(self):
@@ -489,7 +483,6 @@ class UserManagementIntegrationTest(TransactionTestCase):
         response = self._post_edit_target_user(is_active=True, project_ids=[self.project1.object_id])
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn("Deleted 1 API key created by this user.", response.content.decode())
         self.assertEqual(set(ApiKey.objects.values_list("id", flat=True)), {kept_key.id, other_user_key.id})
 
     @override_settings(ENABLE_GRANULAR_PERMISSIONS=True)

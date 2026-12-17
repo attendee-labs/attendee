@@ -1283,15 +1283,10 @@ class EditUserView(AdminRequiredMixin, ProjectUrlContextMixin, View):
                     # The project accesses were rewritten above, so this reflects the new permissions
                     api_key_project_ids = ProjectAccess.objects.filter(user=user_to_edit, can_manage_api_keys=True).values("project_id")
                     api_keys_to_delete = api_keys_to_delete.exclude(project_id__in=api_key_project_ids)
-                deleted_api_key_count, _ = api_keys_to_delete.delete()
+                api_keys_to_delete.delete()
 
                 # Return success response
-                status_text = "active" if is_active else "disabled"
-                role_text = "administrator" if is_admin else "regular user"
-                message = f"User {user_to_edit.email} has been updated successfully. Role: {role_text}, Status: {status_text}."
-                if deleted_api_key_count:
-                    message += f" Deleted {deleted_api_key_count} API key{'s' if deleted_api_key_count != 1 else ''} created by this user."
-                return HttpResponse(message, status=200)
+                return HttpResponse("User updated successfully", status=200)
 
         except Exception as e:
             logger.error(f"Error updating user: {str(e)}")
