@@ -1190,7 +1190,17 @@ class ProjectTeamView(AdminRequiredMixin, ProjectUrlContextMixin, View):
         project = get_project_for_user(user=request.user, project_object_id=object_id)
 
         # Get all users in the organization with invited_by data and their project access
-        users = request.user.organization.users.select_related("invited_by").prefetch_related("project_accesses__project").annotate(api_key_count=models.Count("created_api_keys")).order_by("-is_active", "id")
+        users = list(request.user.organization.users.select_related("invited_by").prefetch_related("project_accesses__project").order_by("-is_active", "id"))
+
+        # How many API keys each user created in each project, so the edit modal can warn
+        # before a change deletes them
+        api_key_counts = {}
+        for row in ApiKey.objects.filter(project__organization=request.user.organization, created_by__isnull=False).values("created_by_id", "project__object_id").annotate(count=models.Count("id")).order_by("created_by_id", "project_id"):
+            api_key_counts.setdefault(row["created_by_id"], {})[row["project__object_id"]] = row["count"]
+        for user in users:
+            counts_by_project = api_key_counts.get(user.id, {})
+            user.api_key_count = sum(counts_by_project.values())
+            user.api_key_counts_by_project = ",".join(f"{project_object_id}:{count}" for project_object_id, count in counts_by_project.items())
 
         context = self.get_project_context(object_id, project)
         context["users"] = users
@@ -1235,11 +1245,6 @@ class EditUserView(AdminRequiredMixin, ProjectUrlContextMixin, View):
                 user_role = UserRole.ADMIN if is_admin else UserRole.REGULAR_USER
                 user_to_edit.role = user_role
 
-                # Disabling a user also deletes the API keys they created
-                deleted_api_key_count = 0
-                if user_to_edit.is_active and not is_active:
-                    deleted_api_key_count, _ = ApiKey.objects.filter(created_by=user_to_edit).delete()
-
                 # Update user active status
                 user_to_edit.is_active = is_active
 
@@ -1266,6 +1271,17 @@ class EditUserView(AdminRequiredMixin, ProjectUrlContextMixin, View):
                     # If user is now admin, remove all project access entries
                     # since admins have access to all projects
                     ProjectAccess.objects.filter(user=user_to_edit).delete()
+
+                # A user's API keys only survive where the user could still create them: delete them all
+                # when the user is disabled, and those in projects where the user can no longer manage API keys
+                api_keys_to_delete = ApiKey.objects.filter(created_by=user_to_edit)
+                if is_active and is_admin:
+                    api_keys_to_delete = api_keys_to_delete.none()
+                elif is_active:
+                    # The project accesses were rewritten above, so this reflects the new permissions
+                    api_key_project_ids = ProjectAccess.objects.filter(user=user_to_edit, can_manage_api_keys=True).values("project_id")
+                    api_keys_to_delete = api_keys_to_delete.exclude(project_id__in=api_key_project_ids)
+                deleted_api_key_count, _ = api_keys_to_delete.delete()
 
                 # Return success response
                 status_text = "active" if is_active else "disabled"

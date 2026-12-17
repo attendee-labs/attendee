@@ -101,6 +101,7 @@
                               data-user-role="{{ user.role }}"
                               data-user-active="{{ user.is_active|yesno:'true,false' }}"
                               data-user-api-key-count="{{ user.api_key_count }}"
+                              data-user-api-key-counts-by-project="{{ user.api_key_counts_by_project }}"
                               {% if user.role != 'admin' %}data-user-project-access="{% for access in user.project_accesses.all %}{{ access.project.object_id }}{% if not forloop.last %},{% endif %}{% endfor %}"
                               data-user-recording-access="{% for access in user.project_accesses.all %}{% if access.can_view_recording_content %}{{ access.project.object_id }},{% endif %}{% endfor %}"
                               data-user-apikey-access="{% for access in user.project_accesses.all %}{% if access.can_manage_api_keys %}{{ access.project.object_id }},{% endif %}{% endfor %}"{% endif %}
@@ -263,6 +264,11 @@
             </div>
           </div>
 
+          <div id="editApiKeyAccessWarning" class="alert alert-warning d-none" role="alert">
+            <i class="bi bi-exclamation-triangle me-1"></i>
+            <span id="editApiKeyAccessWarningText"></span>
+          </div>
+
           <div id="editApiKeyWarning" class="alert alert-warning d-none" role="alert">
             <i class="bi bi-exclamation-triangle me-1"></i>
             <span id="editApiKeyWarningText"></span>
@@ -278,7 +284,7 @@
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
           <button type="submit" class="btn btn-primary" id="editSubmitBtn">
             <span class="spinner-border spinner-border-sm d-none" role="status" aria-hidden="true"></span>
-            Save Changes
+            <span id="editSubmitButtonText">Save Changes</span>
           </button>
         </div>
       </form>
@@ -508,7 +514,36 @@
         const editApiKeyWarningText = document.getElementById('editApiKeyWarningText');
         
         let currentUserActive = false; // Track current user active status
+        const editApiKeyAccessWarning = document.getElementById('editApiKeyAccessWarning');
+        const editApiKeyAccessWarningText = document.getElementById('editApiKeyAccessWarningText');
+        const editSubmitButtonText = document.getElementById('editSubmitButtonText');
+        
         let currentUserApiKeyCount = 0; // API keys created by the user being edited
+        let currentUserApiKeyCountsByProject = {}; // Project object ID -> API keys the user created there
+        
+        // Saving deletes the user's API keys in every project where they can no longer manage API keys
+        function updateApiKeyAccessWarning() {
+            const projectsLosingKeys = [];
+            let deletedKeyCount = 0;
+            if (currentUserActive && !editRoleToggle.checked) {
+                Object.entries(currentUserApiKeyCountsByProject).forEach(([projectId, count]) => {
+                    const projectCheckbox = document.getElementById(`edit_project_${projectId}`);
+                    const apiKeyCheckbox = document.getElementById(`edit_apikey_${projectId}`);
+                    if (!projectCheckbox || !projectCheckbox.checked || (apiKeyCheckbox && !apiKeyCheckbox.checked)) {
+                        const projectLabel = document.querySelector(`label[for="edit_project_${projectId}"]`);
+                        projectsLosingKeys.push(projectLabel ? projectLabel.textContent.trim() : 'another project');
+                        deletedKeyCount += count;
+                    }
+                });
+            }
+            editApiKeyAccessWarning.classList.toggle('d-none', deletedKeyCount === 0);
+            if (deletedKeyCount > 0) {
+                const single = deletedKeyCount === 1;
+                const keysText = single ? '1 API key' : `${deletedKeyCount} API keys`;
+                editApiKeyAccessWarningText.textContent = `Saving will permanently delete ${keysText} this user created in ${projectsLosingKeys.join(', ')}, because they will no longer be able to manage API keys there. Any requests made with ${single ? 'it' : 'them'} will fail.`;
+            }
+            editSubmitButtonText.textContent = deletedKeyCount > 0 ? 'Save and delete API keys' : 'Save Changes';
+        }
         
         // The nested permission checkboxes are only meaningful for a project the user can access
         function syncEditNestedToggle(projectCheckbox, checkboxId, wrapperId) {
@@ -584,14 +619,22 @@
         }
         
         // Handle role toggle changes
-        editRoleToggle.addEventListener('change', updateEditRoleUI);
+        editRoleToggle.addEventListener('change', function() {
+            updateEditRoleUI();
+            updateApiKeyAccessWarning();
+        });
         
         // Handle project selection changes for validation
         editProjectCheckboxes.forEach(checkbox => {
             checkbox.addEventListener('change', function() {
                 syncEditProjectPermissionToggles(checkbox);
                 validateEditProjectSelection();
+                updateApiKeyAccessWarning();
             });
+        });
+        
+        document.querySelectorAll('.edit-api-key-checkbox').forEach(checkbox => {
+            checkbox.addEventListener('change', updateApiKeyAccessWarning);
         });
         
         function hideEditInlineError() {
@@ -690,6 +733,11 @@
                 // Store current user active status
                 currentUserActive = userActive;
                 currentUserApiKeyCount = parseInt(this.dataset.userApiKeyCount || '0', 10) || 0;
+                currentUserApiKeyCountsByProject = {};
+                (this.dataset.userApiKeyCountsByProject || '').split(',').filter(entry => entry).forEach(entry => {
+                    const [projectId, count] = entry.split(':');
+                    currentUserApiKeyCountsByProject[projectId] = parseInt(count, 10) || 0;
+                });
                 
                 // Populate modal with user data
                 document.getElementById('editUserObjectId').value = userObjectId;
@@ -725,6 +773,7 @@
                     });
                 }
                 syncAllEditProjectPermissionToggles();
+                updateApiKeyAccessWarning();
                 
                 hideEditInlineError();
             });
