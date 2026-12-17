@@ -526,19 +526,25 @@ class UserManagementIntegrationTest(TransactionTestCase):
 
         self.assertEqual(list(ApiKey.objects.values_list("id", flat=True)), [other_user_key.id])
 
-    def test_team_page_includes_api_key_count_for_warning(self):
+    def test_team_page_lists_api_keys_for_confirmation(self):
         ApiKey.create(project=self.project1, name="Target key", created_by=self.target_user)
         ApiKey.create(project=self.project2, name="Target key 2", created_by=self.target_user)
+        ApiKey.create(project=self.project1, name="Legacy key")
 
         self.client.force_login(self.admin_user)
         response = self.client.get(reverse("projects:project-team", kwargs={"object_id": self.project1.object_id}))
 
         self.assertEqual(response.status_code, 200)
-        users_by_email = {user.email: user for user in response.context["users"]}
-        self.assertEqual(users_by_email["target@example.com"].api_key_count, 2)
-        self.assertEqual(users_by_email["regular@example.com"].api_key_count, 0)
-        self.assertContains(response, 'data-user-api-key-count="2"')
-        self.assertContains(response, f'data-user-api-key-counts-by-project="{self.project1.object_id}:1,{self.project2.object_id}:1"')
+        self.assertEqual(
+            response.context["api_keys_by_user"],
+            {
+                self.target_user.object_id: [
+                    {"name": "Target key", "project_object_id": self.project1.object_id, "project_name": "Test Project 1"},
+                    {"name": "Target key 2", "project_object_id": self.project2.object_id, "project_name": "Test Project 2"},
+                ]
+            },
+        )
+        self.assertContains(response, 'id="apiKeysByUser"')
         self.assertContains(response, 'id="confirmApiKeyDeletionModal"')
 
     def test_api_keys_page_shows_creator(self):

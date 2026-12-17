@@ -108,8 +108,6 @@
                               data-user-email="{{ user.email }}"
                               data-user-role="{{ user.role }}"
                               data-user-active="{{ user.is_active|yesno:'true,false' }}"
-                              data-user-api-key-count="{{ user.api_key_count }}"
-                              data-user-api-key-counts-by-project="{{ user.api_key_counts_by_project }}"
                               {% if user.role != 'admin' %}data-user-project-access="{% for access in user.project_accesses.all %}{{ access.project.object_id }}{% if not forloop.last %},{% endif %}{% endfor %}"
                               data-user-recording-access="{% for access in user.project_accesses.all %}{% if access.can_view_recording_content %}{{ access.project.object_id }},{% endif %}{% endfor %}"
                               data-user-apikey-access="{% for access in user.project_accesses.all %}{% if access.can_manage_api_keys %}{{ access.project.object_id }},{% endif %}{% endfor %}"{% endif %}
@@ -299,7 +297,18 @@
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body">
-        <p class="mb-0" id="confirmApiKeyDeletionText"></p>
+        <p id="confirmApiKeyDeletionText"></p>
+        <div class="table-responsive" style="max-height: 300px; overflow-y: auto;">
+          <table class="table table-sm mb-0">
+            <thead>
+              <tr>
+                <th>Key</th>
+                <th>Project</th>
+              </tr>
+            </thead>
+            <tbody id="confirmApiKeyDeletionTableBody"></tbody>
+          </table>
+        </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
@@ -308,6 +317,8 @@
     </div>
   </div>
 </div>
+
+{{ api_keys_by_user|json_script:"apiKeysByUser" }}
 
 <script>
     function initializeInviteForm() {
@@ -528,26 +539,36 @@
         const editUserActiveInput = document.getElementById('editUserActiveInput');
         
         let currentUserActive = false; // Track current user active status
-        let currentUserApiKeyCount = 0; // API keys created by the user being edited
-        let currentUserApiKeyCountsByProject = {}; // Project object ID -> API keys the user created there
+        const apiKeysByUser = JSON.parse(document.getElementById('apiKeysByUser').textContent);
+        let currentUserApiKeys = []; // API keys created by the user being edited
         
         const confirmApiKeyDeletionModalElement = document.getElementById('confirmApiKeyDeletionModal');
         const confirmApiKeyDeletionModal = bootstrap.Modal.getOrCreateInstance(confirmApiKeyDeletionModalElement);
         const confirmApiKeyDeletionText = document.getElementById('confirmApiKeyDeletionText');
+        const confirmApiKeyDeletionTableBody = document.getElementById('confirmApiKeyDeletionTableBody');
         const confirmApiKeyDeletionBtn = document.getElementById('confirmApiKeyDeletionBtn');
         let onApiKeyDeletionConfirmed = null;
         
-        function describeApiKeys(count) {
-            const single = count === 1;
+        function describeApiKeys(apiKeys) {
+            const single = apiKeys.length === 1;
             return {
-                keys: single ? '1 API key' : `${count} API keys`,
+                keys: single ? 'this API key' : `these ${apiKeys.length} API keys`,
                 them: single ? 'it' : 'them',
             };
         }
         
-        // Asks before an action that deletes the user's API keys, then runs it
-        function confirmApiKeyDeletion(message, confirmLabel, onConfirm) {
+        // Asks before an action that deletes the listed API keys, then runs it
+        function confirmApiKeyDeletion(message, apiKeys, confirmLabel, onConfirm) {
             confirmApiKeyDeletionText.textContent = message;
+            confirmApiKeyDeletionTableBody.replaceChildren(...apiKeys.map(apiKey => {
+                const row = document.createElement('tr');
+                [apiKey.name, apiKey.project_name].forEach(value => {
+                    const cell = document.createElement('td');
+                    cell.textContent = value;
+                    row.appendChild(cell);
+                });
+                return row;
+            }));
             confirmApiKeyDeletionBtn.textContent = confirmLabel;
             onApiKeyDeletionConfirmed = onConfirm;
             confirmApiKeyDeletionModal.show();
@@ -572,20 +593,14 @@
         
         // Saving deletes the user's API keys in every project where they can no longer manage API keys
         function getApiKeysDeletedOnSave() {
-            const projectNames = [];
-            let count = 0;
-            if (currentUserActive && !editRoleToggle.checked) {
-                Object.entries(currentUserApiKeyCountsByProject).forEach(([projectId, projectKeyCount]) => {
-                    const projectCheckbox = document.getElementById(`edit_project_${projectId}`);
-                    const apiKeyCheckbox = document.getElementById(`edit_apikey_${projectId}`);
-                    if (!projectCheckbox || !projectCheckbox.checked || (apiKeyCheckbox && !apiKeyCheckbox.checked)) {
-                        const projectLabel = document.querySelector(`label[for="edit_project_${projectId}"]`);
-                        projectNames.push(projectLabel ? projectLabel.textContent.trim() : 'another project');
-                        count += projectKeyCount;
-                    }
-                });
+            if (!currentUserActive || editRoleToggle.checked) {
+                return [];
             }
-            return { count, projectNames };
+            return currentUserApiKeys.filter(apiKey => {
+                const projectCheckbox = document.getElementById(`edit_project_${apiKey.project_object_id}`);
+                const apiKeyCheckbox = document.getElementById(`edit_apikey_${apiKey.project_object_id}`);
+                return !projectCheckbox || !projectCheckbox.checked || (apiKeyCheckbox && !apiKeyCheckbox.checked);
+            });
         }
         
         // The nested permission checkboxes are only meaningful for a project the user can access
@@ -704,10 +719,11 @@
                 return;
             }
             
-            if (currentUserActive && currentUserApiKeyCount > 0) {
-                const { keys, them } = describeApiKeys(currentUserApiKeyCount);
+            if (currentUserActive && currentUserApiKeys.length > 0) {
+                const { keys, them } = describeApiKeys(currentUserApiKeys);
                 confirmApiKeyDeletion(
-                    `This user created ${keys}. Disabling the user will permanently delete ${them}, and any requests made with ${them} will fail. This cannot be undone.`,
+                    `Disabling this user will permanently delete ${keys} they created. Any requests made with ${them} will fail. This cannot be undone.`,
+                    currentUserApiKeys,
                     'Disable and delete API keys',
                     toggleUserActive
                 );
@@ -773,12 +789,7 @@
                 
                 // Store current user active status
                 currentUserActive = userActive;
-                currentUserApiKeyCount = parseInt(this.dataset.userApiKeyCount || '0', 10) || 0;
-                currentUserApiKeyCountsByProject = {};
-                (this.dataset.userApiKeyCountsByProject || '').split(',').filter(entry => entry).forEach(entry => {
-                    const [projectId, count] = entry.split(':');
-                    currentUserApiKeyCountsByProject[projectId] = parseInt(count, 10) || 0;
-                });
+                currentUserApiKeys = apiKeysByUser[userObjectId] || [];
                 
                 // Populate modal with user data
                 document.getElementById('editUserObjectId').value = userObjectId;
@@ -830,10 +841,11 @@
             }
             
             const deletedApiKeys = getApiKeysDeletedOnSave();
-            if (deletedApiKeys.count > 0) {
-                const { keys, them } = describeApiKeys(deletedApiKeys.count);
+            if (deletedApiKeys.length > 0) {
+                const { keys, them } = describeApiKeys(deletedApiKeys);
                 confirmApiKeyDeletion(
-                    `Saving will permanently delete ${keys} this user created in ${deletedApiKeys.projectNames.join(', ')}, because they will no longer be able to manage API keys there. Any requests made with ${them} will fail. This cannot be undone.`,
+                    `Saving will permanently delete ${keys} this user created, because they will no longer be able to manage API keys in ${deletedApiKeys.length === 1 ? 'its project' : 'their projects'}. Any requests made with ${them} will fail. This cannot be undone.`,
+                    deletedApiKeys,
                     'Save and delete API keys',
                     saveUser
                 );

@@ -1192,18 +1192,20 @@ class ProjectTeamView(AdminRequiredMixin, ProjectUrlContextMixin, View):
         # Get all users in the organization with invited_by data and their project access
         users = list(request.user.organization.users.select_related("invited_by").prefetch_related("project_accesses__project").order_by("-is_active", "id"))
 
-        # How many API keys each user created in each project, so the edit modal can warn
-        # before a change deletes them
-        api_key_counts = {}
-        for row in ApiKey.objects.filter(project__organization=request.user.organization, created_by__isnull=False).values("created_by_id", "project__object_id").annotate(count=models.Count("id")).order_by("created_by_id", "project_id"):
-            api_key_counts.setdefault(row["created_by_id"], {})[row["project__object_id"]] = row["count"]
-        for user in users:
-            counts_by_project = api_key_counts.get(user.id, {})
-            user.api_key_count = sum(counts_by_project.values())
-            user.api_key_counts_by_project = ",".join(f"{project_object_id}:{count}" for project_object_id, count in counts_by_project.items())
+        # The API keys each user created, so the edit modal can list the keys a change would delete
+        api_keys_by_user = {}
+        for row in ApiKey.objects.filter(project__organization=request.user.organization, created_by__isnull=False).order_by("project__name", "name").values("created_by__object_id", "name", "project__object_id", "project__name"):
+            api_keys_by_user.setdefault(row["created_by__object_id"], []).append(
+                {
+                    "name": row["name"],
+                    "project_object_id": row["project__object_id"],
+                    "project_name": row["project__name"],
+                }
+            )
 
         context = self.get_project_context(object_id, project)
         context["users"] = users
+        context["api_keys_by_user"] = api_keys_by_user
         # Needed for the checkbox list for choosing which products a user can access
         context["projects"] = request.user.organization.projects.all()
         context["enable_granular_permissions"] = settings.ENABLE_GRANULAR_PERMISSIONS
