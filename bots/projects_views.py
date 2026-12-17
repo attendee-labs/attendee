@@ -298,7 +298,7 @@ class ProjectApiKeysView(LoginRequiredMixin, ProjectUrlContextMixin, View):
         if not user_can_manage_api_keys(request.user, project):
             raise PermissionDenied
         context = self.get_project_context(object_id, project)
-        context["api_keys"] = ApiKey.objects.filter(project=project).order_by("-created_at")
+        context["api_keys"] = ApiKey.objects.filter(project=project).select_related("created_by").order_by("-created_at")
         return render(request, "projects/project_api_keys.html", context)
 
 
@@ -312,7 +312,7 @@ class CreateApiKeyView(LoginRequiredMixin, View):
         if not name:
             return HttpResponse("Name is required", status=400)
 
-        api_key_instance, api_key = ApiKey.create(project=project, name=name)
+        api_key_instance, api_key = ApiKey.create(project=project, name=name, created_by=request.user)
 
         # Render the success modal content
         return render(
@@ -327,7 +327,7 @@ class DeleteApiKeyView(LoginRequiredMixin, ProjectUrlContextMixin, View):
         api_key = get_api_key_for_user(user=request.user, api_key_object_id=key_object_id)
         api_key.delete()
         context = self.get_project_context(object_id, api_key.project)
-        context["api_keys"] = ApiKey.objects.filter(project=api_key.project).order_by("-created_at")
+        context["api_keys"] = ApiKey.objects.filter(project=api_key.project).select_related("created_by").order_by("-created_at")
         return render(request, "projects/project_api_keys.html", context)
 
 
@@ -1190,10 +1190,22 @@ class ProjectTeamView(AdminRequiredMixin, ProjectUrlContextMixin, View):
         project = get_project_for_user(user=request.user, project_object_id=object_id)
 
         # Get all users in the organization with invited_by data and their project access
-        users = request.user.organization.users.select_related("invited_by").prefetch_related("project_accesses__project").order_by("-is_active", "id")
+        users = list(request.user.organization.users.select_related("invited_by").prefetch_related("project_accesses__project").order_by("-is_active", "id"))
+
+        # The API keys each user created, so the edit modal can list the keys a change would delete
+        api_keys_by_user = {}
+        for row in ApiKey.objects.filter(project__organization=request.user.organization, created_by__isnull=False).order_by("project__name", "name").values("created_by__object_id", "name", "project__object_id", "project__name"):
+            api_keys_by_user.setdefault(row["created_by__object_id"], []).append(
+                {
+                    "name": row["name"],
+                    "project_object_id": row["project__object_id"],
+                    "project_name": row["project__name"],
+                }
+            )
 
         context = self.get_project_context(object_id, project)
         context["users"] = users
+        context["api_keys_by_user"] = api_keys_by_user
         # Needed for the checkbox list for choosing which products a user can access
         context["projects"] = request.user.organization.projects.all()
         context["enable_granular_permissions"] = settings.ENABLE_GRANULAR_PERMISSIONS
@@ -1262,10 +1274,19 @@ class EditUserView(AdminRequiredMixin, ProjectUrlContextMixin, View):
                     # since admins have access to all projects
                     ProjectAccess.objects.filter(user=user_to_edit).delete()
 
+                # A user's API keys only survive where the user could still create them: delete them all
+                # when the user is disabled, and those in projects where the user can no longer manage API keys
+                api_keys_to_delete = ApiKey.objects.filter(created_by=user_to_edit)
+                if is_active and is_admin:
+                    api_keys_to_delete = api_keys_to_delete.none()
+                elif is_active:
+                    # The project accesses were rewritten above, so this reflects the new permissions
+                    api_key_project_ids = ProjectAccess.objects.filter(user=user_to_edit, can_manage_api_keys=True).values("project_id")
+                    api_keys_to_delete = api_keys_to_delete.exclude(project_id__in=api_key_project_ids)
+                api_keys_to_delete.delete()
+
                 # Return success response
-                status_text = "active" if is_active else "disabled"
-                role_text = "administrator" if is_admin else "regular user"
-                return HttpResponse(f"User {user_to_edit.email} has been updated successfully. Role: {role_text}, Status: {status_text}.", status=200)
+                return HttpResponse("User updated successfully", status=200)
 
         except Exception as e:
             logger.error(f"Error updating user: {str(e)}")

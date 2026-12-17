@@ -1,8 +1,9 @@
-from django.test import Client, TransactionTestCase
+from django.test import Client, TransactionTestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from accounts.models import Organization, User, UserRole
-from bots.models import Project, ProjectAccess
+from bots.models import ApiKey, Project, ProjectAccess
 
 
 class UserManagementIntegrationTest(TransactionTestCase):
@@ -68,8 +69,7 @@ class UserManagementIntegrationTest(TransactionTestCase):
 
         # Verify success
         self.assertEqual(response.status_code, 200)
-        self.assertIn("User target@example.com has been updated successfully", response.content.decode())
-        self.assertIn("Role: administrator", response.content.decode())
+        self.assertEqual(response.content.decode(), "User updated successfully")
 
         # Verify user role was updated
         self.target_user.refresh_from_db()
@@ -107,8 +107,7 @@ class UserManagementIntegrationTest(TransactionTestCase):
 
         # Verify success
         self.assertEqual(response.status_code, 200)
-        self.assertIn("User target@example.com has been updated successfully", response.content.decode())
-        self.assertIn("Role: regular user", response.content.decode())
+        self.assertEqual(response.content.decode(), "User updated successfully")
 
         # Verify user role was updated
         self.target_user.refresh_from_db()
@@ -143,8 +142,7 @@ class UserManagementIntegrationTest(TransactionTestCase):
 
         # Verify success
         self.assertEqual(response.status_code, 200)
-        self.assertIn("User target@example.com has been updated successfully", response.content.decode())
-        self.assertIn("Status: disabled", response.content.decode())
+        self.assertEqual(response.content.decode(), "User updated successfully")
 
         # Verify user was deactivated
         self.target_user.refresh_from_db()
@@ -175,8 +173,7 @@ class UserManagementIntegrationTest(TransactionTestCase):
 
         # Verify success
         self.assertEqual(response.status_code, 200)
-        self.assertIn("User target@example.com has been updated successfully", response.content.decode())
-        self.assertIn("Status: active", response.content.decode())
+        self.assertEqual(response.content.decode(), "User updated successfully")
 
         # Verify user was reactivated
         self.target_user.refresh_from_db()
@@ -431,3 +428,125 @@ class UserManagementIntegrationTest(TransactionTestCase):
         # But accessible_to should return nothing due to is_active=False
         accessible_projects = Project.accessible_to(self.target_user)
         self.assertEqual(accessible_projects.count(), 0)
+
+    def _post_edit_target_user(self, is_active, is_admin=False, project_ids=None, api_key_project_ids=None):
+        data = {
+            "user_object_id": self.target_user.object_id,
+            "is_admin": "true" if is_admin else "false",
+            "is_active": "true" if is_active else "false",
+            "project_access": project_ids if project_ids is not None else [self.project1.object_id],
+        }
+        if api_key_project_ids is not None:
+            data["api_key_access"] = api_key_project_ids
+        return self.client.post(reverse("projects:edit-user", kwargs={"object_id": self.project1.object_id}), data)
+
+    def test_create_api_key_records_creator(self):
+        self.client.force_login(self.admin_user)
+
+        response = self.client.post(reverse("projects:create-api-key", kwargs={"object_id": self.project1.object_id}), {"name": "My key"})
+
+        self.assertEqual(response.status_code, 200)
+        api_key = ApiKey.objects.get(project=self.project1, name="My key")
+        self.assertEqual(api_key.created_by, self.admin_user)
+
+    def test_deactivating_user_deletes_only_their_api_keys(self):
+        ApiKey.create(project=self.project1, name="Target key", created_by=self.target_user)
+        ApiKey.create(project=self.project2, name="Target key 2", created_by=self.target_user)
+        disabled_target_key, _ = ApiKey.create(project=self.project1, name="Old key", created_by=self.target_user)
+        disabled_target_key.disabled_at = timezone.now()
+        disabled_target_key.save()
+        other_user_key, _ = ApiKey.create(project=self.project1, name="Admin key", created_by=self.admin_user)
+        unknown_creator_key, _ = ApiKey.create(project=self.project1, name="Legacy key", created_by=None)
+
+        self.client.force_login(self.admin_user)
+        response = self._post_edit_target_user(is_active=False)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(ApiKey.objects.filter(created_by=self.target_user).exists())
+        self.assertEqual(set(ApiKey.objects.values_list("id", flat=True)), {other_user_key.id, unknown_creator_key.id})
+
+    def test_editing_active_user_keeps_their_api_keys(self):
+        target_key, _ = ApiKey.create(project=self.project1, name="Target key", created_by=self.target_user)
+
+        self.client.force_login(self.admin_user)
+        response = self._post_edit_target_user(is_active=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(ApiKey.objects.filter(id=target_key.id).exists())
+
+    def test_removing_project_access_deletes_api_keys_in_that_project(self):
+        kept_key, _ = ApiKey.create(project=self.project1, name="Project 1 key", created_by=self.target_user)
+        ApiKey.create(project=self.project2, name="Project 2 key", created_by=self.target_user)
+        other_user_key, _ = ApiKey.create(project=self.project2, name="Admin key", created_by=self.admin_user)
+
+        self.client.force_login(self.admin_user)
+        response = self._post_edit_target_user(is_active=True, project_ids=[self.project1.object_id])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(set(ApiKey.objects.values_list("id", flat=True)), {kept_key.id, other_user_key.id})
+
+    @override_settings(ENABLE_GRANULAR_PERMISSIONS=True)
+    def test_revoking_api_key_permission_deletes_api_keys_in_that_project(self):
+        kept_key, _ = ApiKey.create(project=self.project1, name="Project 1 key", created_by=self.target_user)
+        ApiKey.create(project=self.project2, name="Project 2 key", created_by=self.target_user)
+
+        self.client.force_login(self.admin_user)
+        response = self._post_edit_target_user(
+            is_active=True,
+            project_ids=[self.project1.object_id, self.project2.object_id],
+            api_key_project_ids=[self.project1.object_id],
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(ProjectAccess.objects.filter(user=self.target_user, project=self.project2).exists())
+        self.assertEqual(list(ApiKey.objects.values_list("id", flat=True)), [kept_key.id])
+
+    def test_promoting_user_to_admin_keeps_their_api_keys(self):
+        ApiKey.create(project=self.project1, name="Project 1 key", created_by=self.target_user)
+        ApiKey.create(project=self.project3, name="Project 3 key", created_by=self.target_user)
+
+        self.client.force_login(self.admin_user)
+        response = self._post_edit_target_user(is_active=True, is_admin=True, project_ids=[])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(ApiKey.objects.filter(created_by=self.target_user).count(), 2)
+
+    def test_deleting_user_deletes_their_api_keys(self):
+        ApiKey.create(project=self.project1, name="Target key", created_by=self.target_user)
+        other_user_key, _ = ApiKey.create(project=self.project1, name="Admin key", created_by=self.admin_user)
+
+        self.target_user.delete()
+
+        self.assertEqual(list(ApiKey.objects.values_list("id", flat=True)), [other_user_key.id])
+
+    def test_team_page_lists_api_keys_for_confirmation(self):
+        ApiKey.create(project=self.project1, name="Target key", created_by=self.target_user)
+        ApiKey.create(project=self.project2, name="Target key 2", created_by=self.target_user)
+        ApiKey.create(project=self.project1, name="Legacy key", created_by=None)
+
+        self.client.force_login(self.admin_user)
+        response = self.client.get(reverse("projects:project-team", kwargs={"object_id": self.project1.object_id}))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.context["api_keys_by_user"],
+            {
+                self.target_user.object_id: [
+                    {"name": "Target key", "project_object_id": self.project1.object_id, "project_name": "Test Project 1"},
+                    {"name": "Target key 2", "project_object_id": self.project2.object_id, "project_name": "Test Project 2"},
+                ]
+            },
+        )
+        self.assertContains(response, 'id="apiKeysByUser"')
+        self.assertContains(response, 'id="confirmApiKeyDeletionModal"')
+
+    def test_api_keys_page_shows_creator(self):
+        ApiKey.create(project=self.project1, name="Target key", created_by=self.target_user)
+        ApiKey.create(project=self.project1, name="Legacy key", created_by=None)
+
+        self.client.force_login(self.admin_user)
+        response = self.client.get(reverse("projects:project-api-keys", kwargs={"object_id": self.project1.object_id}))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "target@example.com")
+        self.assertContains(response, "<th>Created By</th>")

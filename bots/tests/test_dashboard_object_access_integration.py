@@ -114,9 +114,9 @@ class ObjectAccessIntegrationTest(TransactionTestCase):
         self.bot_b1 = Bot.objects.create(project=self.project_b1, name="Bot B1", meeting_url="https://zoom.us/j/1111111111")
 
         # Create API keys
-        self.api_key_a1, _ = ApiKey.create(project=self.project_a1, name="API Key A1")
-        self.api_key_a2, _ = ApiKey.create(project=self.project_a2, name="API Key A2")
-        self.api_key_b1, _ = ApiKey.create(project=self.project_b1, name="API Key B1")
+        self.api_key_a1, _ = ApiKey.create(project=self.project_a1, name="API Key A1", created_by=None)
+        self.api_key_a2, _ = ApiKey.create(project=self.project_a2, name="API Key A2", created_by=None)
+        self.api_key_b1, _ = ApiKey.create(project=self.project_b1, name="API Key B1", created_by=None)
 
         # Create webhook subscriptions
         self.webhook_a1 = WebhookSubscription.objects.create(project=self.project_a1, url="https://example.com/webhook/a1", triggers=[WebhookTriggerTypes.BOT_STATE_CHANGE])
@@ -491,7 +491,7 @@ class ObjectAccessIntegrationTest(TransactionTestCase):
         # Regular user can only delete API keys in projects they have access to
         self.client.force_login(self.regular_user_a)
         # First recreate the API key since it was deleted above
-        api_key_a1_new, _ = ApiKey.create(project=self.project_a1, name="API Key A1 New")
+        api_key_a1_new, _ = ApiKey.create(project=self.project_a1, name="API Key A1 New", created_by=None)
         response = self.client.delete(reverse("bots:delete-api-key", kwargs={"object_id": self.project_a1.object_id, "key_object_id": api_key_a1_new.object_id}))
         self.assertEqual(response.status_code, 200)
 

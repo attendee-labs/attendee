@@ -48,8 +48,8 @@ class BotApiObjectAccessIntegrationTest(TransactionTestCase):
         self.project_b = Project.objects.create(name="Project B", organization=self.organization_b)
 
         # Create API keys for each project
-        self.api_key_a, self.api_key_a_plain = ApiKey.create(project=self.project_a, name="API Key A")
-        self.api_key_b, self.api_key_b_plain = ApiKey.create(project=self.project_b, name="API Key B")
+        self.api_key_a, self.api_key_a_plain = ApiKey.create(project=self.project_a, name="API Key A", created_by=None)
+        self.api_key_b, self.api_key_b_plain = ApiKey.create(project=self.project_b, name="API Key B", created_by=None)
 
         # Create test objects for access testing
         self._create_test_objects()

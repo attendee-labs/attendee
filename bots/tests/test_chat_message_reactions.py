@@ -14,7 +14,7 @@ class ChatMessageReactionTest(TestCase):
     def setUp(self):
         self.organization = Organization.objects.create(name="Test Org", centicredits=10000)
         self.project = Project.objects.create(name="Test Project", organization=self.organization)
-        self.api_key, self.api_key_plain = ApiKey.create(project=self.project, name="Test API Key")
+        self.api_key, self.api_key_plain = ApiKey.create(project=self.project, name="Test API Key", created_by=None)
         self.bot = Bot.objects.create(
             project=self.project,
             name="Test Bot",
