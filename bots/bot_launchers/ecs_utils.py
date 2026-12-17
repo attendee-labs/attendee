@@ -76,8 +76,9 @@ def ecs_task_placement() -> dict:
     return {"launchType": launch_type}
 
 
-def run_bot_tasks(client, cluster, *, task_definition, command, started_by, count=1, tags=None):
-    """Start bot containers. Returns the run_task response."""
+def run_ecs_tasks(client, cluster, *, task_definition, command, started_by, count=1, tags=None):
+    """Call RunTask with our network configuration and task placement, running command in the bot container. Starts
+    both dedicated bot tasks and bot runner tasks. Returns the run_task response."""
     extra = {"tags": tags} if tags else {}
     return client.run_task(
         **extra,

@@ -10,7 +10,7 @@ from django.core.exceptions import ImproperlyConfigured
 from .bot_launch_rules import BotLaunchRule, BotMatcher, configured_bot_launch_rules, configured_bot_runner_pools
 from .bot_launcher import BotLauncher, BotTerminationError, LaunchResult
 from .bot_runner_ecs_task_assigner import BotRunnerEcsTaskAssigner
-from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, DEFAULT_ECS_TASK_DEFINITION, describe_tasks, ecs_client, ecs_cluster, ecs_task_definition, ecs_task_definition_env_var, ecs_task_placement, list_task_arns, run_bot_tasks, task_tag
+from .ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_STARTED_BY, DEFAULT_ECS_TASK_DEFINITION, describe_tasks, ecs_client, ecs_cluster, ecs_task_definition, ecs_task_definition_env_var, ecs_task_placement, list_task_arns, run_ecs_tasks, task_tag
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +137,7 @@ class EcsBotLauncher(BotLauncher):
         client = self._client()
         for attempt in range(RUN_TASK_RETRIES + 1):
             try:
-                response = run_bot_tasks(client, cluster, task_definition=task_definition, command=bot.k8s_pod_cmd(), started_by=self._started_by(bot))
+                response = run_ecs_tasks(client, cluster, task_definition=task_definition, command=bot.k8s_pod_cmd(), started_by=self._started_by(bot))
             except (ClientError, ParamValidationError, NoCredentialsError) as e:
                 # ECS answered and refused, or the request was never sent, so no task was started
                 logger.error(f"Bot {bot.object_id} ({bot.id}) failed to launch via ECS: {e}")

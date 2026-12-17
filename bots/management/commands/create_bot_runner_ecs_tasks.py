@@ -11,7 +11,7 @@ from bots.bot_launchers.bot_runner_ecs_task_assigner import (
     resolve_task_definition,
 )
 from bots.bot_launchers.bot_runner_pool_manager import BotRunnerPoolManager
-from bots.bot_launchers.ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_POOL_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_runner_pool_task_definition, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_bot_tasks, task_tag
+from bots.bot_launchers.ecs_utils import BOT_ID_TAG_KEY, BOT_RUNNER_POOL_TAG_KEY, BOT_RUNNER_STARTED_BY, bot_runner_pool_task_definition, describe_tasks, ecs_client, ecs_cluster, list_task_arns, run_ecs_tasks, task_tag
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +129,7 @@ class Command(BotRunnerPoolManager):
             count = min(tasks_to_start, RUN_TASK_MAX_COUNT)
             tasks_to_start -= count
             try:
-                response = run_bot_tasks(
+                response = run_ecs_tasks(
                     self.client,
                     self.cluster,
                     task_definition=current["arn"],
