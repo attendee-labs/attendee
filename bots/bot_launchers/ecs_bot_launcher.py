@@ -67,8 +67,6 @@ class EcsBotLauncher(BotLauncher):
     """
 
     method = "ecs"
-    # is_running counts a task as running until it has stopped, including while it shuts down after StopTask, when
-    # ListTasks only shows it under desired status STOPPED. So a relaunch waits for the old task to be gone.
     supports_relaunch = True
     supports_saving_bot_logs_to_dashboard = True
     supports_conserving_redis_connections = True
