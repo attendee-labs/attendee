@@ -2131,12 +2131,13 @@ class TestTeamsBot(TransactionTestCase):
             # Verify wait_for_page_url_to_stabilize ran on the retry (once per join attempt)
             self.assertEqual(mock_wait_for_page_url_to_stabilize.call_count, 2, "Expected wait_for_page_url_to_stabilize to be called once per join attempt")
 
-            # Verify the name typed into the prejoin name input had the "notetaker" keyword
-            # homoglyphized, with the rest of the display name left alone
-            mock_name_input.send_keys.assert_called_once_with("Test \ua4e0\u043et\u0435t\u0430k\u0435r Bot")
+            # Verify the name typed into the prejoin name input had the "notetaker" and "bot"
+            # keywords homoglyphized, with the rest of the display name left alone
+            mock_name_input.send_keys.assert_called_once_with("Test \ua4e0\u043et\u0435t\u0430k\u0435r \u0412\u043et")
             typed_name = mock_name_input.send_keys.call_args[0][0]
             self.assertNotEqual(typed_name, self.bot.name, "Expected the typed display name to differ from the raw bot name")
             self.assertNotIn("notetaker", typed_name.lower(), "Expected the typed display name to no longer match a 'notetaker' keyword search")
+            self.assertNotIn("bot", typed_name.lower(), "Expected the typed display name to no longer match a 'bot' keyword search")
 
             # Verify that the recording was finished
             self.recording.refresh_from_db()
