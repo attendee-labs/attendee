@@ -15,6 +15,7 @@ from bots.bot_launchers.bot_launcher import BotTerminationError
 from bots.bot_launchers.ecs_bot_launcher import EcsBotLauncher
 from bots.launch_bot_utils import launch_bot
 from bots.models import Bot, BotEventManager, BotEventSubTypes, BotEventTypes, BotStates, Organization, Project
+from bots.tasks.restart_bot_pod_task import restart_bot_pod
 
 CLUSTER = "attendee-bots"
 TASK_ARN = "arn:aws:ecs:us-east-1:123456789012:task/attendee-bots/0123456789abcdef"
@@ -267,6 +268,22 @@ class EcsBotLauncherTest(TestCase):
 
         self.stubber.assert_no_pending_responses()
 
+    @override_settings(LAUNCH_BOT_METHOD="ecs", ALTERNATE_LAUNCH_BOT_METHOD=None)
+    @patch("bots.tasks.restart_bot_pod_task.time.sleep")
+    def test_restart_waits_for_the_old_task_to_stop_then_launches_a_new_one(self, sleep):
+        BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
+        self._expect_find_tasks(running_arns=[TASK_ARN], tasks=[{"taskArn": TASK_ARN, "lastStatus": "RUNNING", "desiredStatus": "RUNNING"}])
+        self.stubber.add_response("stop_task", {"task": {"taskArn": TASK_ARN}}, {"cluster": CLUSTER, "task": TASK_ARN, "reason": ANY})
+        # Once stopped, the old task only shows up under desired status STOPPED while it shuts down
+        self._expect_find_tasks(stopped_arns=[TASK_ARN], tasks=[{"taskArn": TASK_ARN, "lastStatus": "DEACTIVATING", "desiredStatus": "STOPPED"}])
+        self._expect_find_tasks(stopped_arns=[TASK_ARN], tasks=[{"taskArn": TASK_ARN, "lastStatus": "STOPPED", "desiredStatus": "STOPPED"}])
+        self._expect_run_task()
+
+        restart_bot_pod(self.bot.id)
+
+        self.stubber.assert_no_pending_responses()
+        sleep.assert_called_once()
+
     def test_finds_the_bot_runner_task_assigned_to_the_bot(self):
         runner_tasks = [
             {"taskArn": RUNNER_TASK_ARN, "lastStatus": "RUNNING", "desiredStatus": "RUNNING", "tags": [{"key": "attendee-bot-id", "value": self.bot.object_id}]},
@@ -354,5 +371,5 @@ class EcsBotLauncherTest(TestCase):
         self.assertTrue(launcher.supports_saving_bot_logs_to_dashboard)
         self.assertTrue(launcher.supports_conserving_redis_connections)
         self.assertFalse(launcher.shuts_down_static_file_servers_after_an_hour)
-        self.assertFalse(launcher.supports_relaunch)
+        self.assertTrue(launcher.supports_relaunch)
         self.assertFalse(launcher.supports_additional_storage)
