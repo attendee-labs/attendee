@@ -125,6 +125,7 @@ class PerParticipantStreamingAudioInputManager:
                 redaction_settings=self.bot.transcription_settings.deepgram_redaction_settings(),
                 replace_settings=self.bot.transcription_settings.deepgram_replace_settings(),
                 mip_opt_out=self.bot.transcription_settings.deepgram_mip_opt_out(),
+                base_url=self.bot.transcription_settings.deepgram_base_url(),
             )
         elif self.transcription_provider == TranscriptionProviders.KYUTAI:
 

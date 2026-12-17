@@ -12,9 +12,14 @@ logger = logging.getLogger(__name__)
 
 
 class DeepgramStreamingTranscriber:
-    def __init__(self, *, deepgram_api_key, interim_results, language, model, sample_rate, metadata, callback, redaction_settings=None, replace_settings=None, mip_opt_out=None):
+    def __init__(self, *, deepgram_api_key, interim_results, language, model, sample_rate, metadata, callback, redaction_settings=None, replace_settings=None, mip_opt_out=None, base_url=None):
         # Configure the DeepgramClientOptions to enable KeepAlive for maintaining the WebSocket connection (only if necessary to your scenario)
-        config = DeepgramClientOptions(options={"keepalive": "true"})
+        # A base_url (e.g. https://api.eu.deepgram.com) also applies to the websocket endpoint;
+        # the SDK converts the scheme to wss://.
+        client_options_kwargs = {"options": {"keepalive": "true"}}
+        if base_url:
+            client_options_kwargs["url"] = base_url
+        config = DeepgramClientOptions(**client_options_kwargs)
 
         self.last_send_time = time.time()
 
@@ -49,9 +54,10 @@ class DeepgramStreamingTranscriber:
             redact=redaction_settings,
             replace=replace_settings,
         )
-        # TODO: pass mip_opt_out once LiveOptions supports it (SDK v5+)
+        # LiveOptions has no mip_opt_out field, but addons are appended to the websocket URL as query params.
+        addons = {"mip_opt_out": "true"} if mip_opt_out else None
 
-        self.dg_connection.start(options)
+        self.dg_connection.start(options, addons=addons)
 
     def send(self, data):
         self.dg_connection.send(data)
