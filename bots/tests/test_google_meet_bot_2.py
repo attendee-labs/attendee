@@ -314,7 +314,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
         self.assertIsNone(fatal_error_event)
 
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     def test_join_retry_on_failure(
         self,
@@ -373,7 +373,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
 
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     def test_fatal_error_when_websocket_server_fails_to_start(
         self,
@@ -670,7 +670,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
 
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     @patch("bots.google_meet_bot_adapter.google_meet_ui_methods.GoogleMeetUIMethods.check_if_meeting_is_found", return_value=None)
     @patch("bots.google_meet_bot_adapter.google_meet_ui_methods.GoogleMeetUIMethods.wait_for_host_if_needed", return_value=None)
@@ -965,7 +965,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
 
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     @patch("bots.bot_controller.bot_controller.ScreenAndAudioRecorder.start_recording", return_value=None)
     @patch("bots.google_meet_bot_adapter.google_meet_ui_methods.GoogleMeetUIMethods.check_if_meeting_is_found", return_value=None)
@@ -1052,7 +1052,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
 
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     @patch("bots.google_meet_bot_adapter.google_meet_ui_methods.GoogleMeetUIMethods.check_if_meeting_is_found", return_value=None)
     @patch("bots.google_meet_bot_adapter.google_meet_ui_methods.GoogleMeetUIMethods.wait_for_host_if_needed", return_value=None)
@@ -1247,7 +1247,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
 
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     @patch("bots.google_meet_bot_adapter.google_meet_ui_methods.GoogleMeetUIMethods.check_if_meeting_is_found", return_value=None)
     @patch("bots.google_meet_bot_adapter.google_meet_ui_methods.GoogleMeetUIMethods.wait_for_host_if_needed", return_value=None)
@@ -1549,7 +1549,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
 
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     @patch("bots.google_meet_bot_adapter.google_meet_ui_methods.GoogleMeetUIMethods.check_if_meeting_is_found", return_value=None)
@@ -1672,7 +1672,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
 
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     @patch("bots.bot_controller.bot_controller.ScreenAndAudioRecorder.start_recording", return_value=None)
     def test_google_meet_signed_in_bot_with_only_if_required_mode(
@@ -1919,7 +1919,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
 
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     @patch("bots.google_meet_bot_adapter.google_meet_ui_methods.GoogleMeetUIMethods.check_if_meeting_is_found", return_value=None)
     @patch("bots.google_meet_bot_adapter.google_meet_ui_methods.GoogleMeetUIMethods.wait_for_host_if_needed", return_value=None)
@@ -2135,7 +2135,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
     @override_settings(PREJOIN_LEAVE_OR_MEETING_END_IS_FATAL_ERROR=True)
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     def test_leave_requested_while_joining_is_could_not_join_when_flag_enabled(
         self,
@@ -2179,7 +2179,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
     @override_settings(PREJOIN_LEAVE_OR_MEETING_END_IS_FATAL_ERROR=False)
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     def test_leave_requested_while_joining_ends_normally_when_flag_disabled(
         self,
@@ -2213,7 +2213,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
     @override_settings(PREJOIN_LEAVE_OR_MEETING_END_IS_FATAL_ERROR=True)
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     def test_leave_requested_while_in_waiting_room_is_could_not_join_when_flag_enabled(
         self,
@@ -2256,7 +2256,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
     @override_settings(PREJOIN_LEAVE_OR_MEETING_END_IS_FATAL_ERROR=True)
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     def test_meeting_ended_while_joining_is_could_not_join_when_flag_enabled(
         self,
@@ -2291,7 +2291,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
     @override_settings(PREJOIN_LEAVE_OR_MEETING_END_IS_FATAL_ERROR=True)
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     def test_meeting_ended_while_in_waiting_room_is_could_not_join_when_flag_enabled(
         self,
@@ -2330,7 +2330,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
     @patch("bots.tasks.restart_bot_pod_task.restart_bot_pod.apply_async")
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     def test_blocked_by_platform_repeatedly_while_in_waiting_room_is_fatal_error(
         self,
@@ -2371,7 +2371,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
     @override_settings(PREJOIN_LEAVE_OR_MEETING_END_IS_FATAL_ERROR=False)
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     def test_meeting_ended_while_joining_ends_normally_when_flag_disabled(
         self,
@@ -2405,7 +2405,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
     @override_settings(PREJOIN_LEAVE_OR_MEETING_END_IS_FATAL_ERROR=False)
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     def test_leave_requested_while_staged_is_could_not_join_regardless_of_flag(
         self,
@@ -2496,7 +2496,7 @@ class TestGoogleMeetBot2(TransactionTestCase):
 
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.AzureFileUploader")
     @patch("bots.google_meet_bot_adapter.google_meet_ui_methods.GoogleMeetUIMethods.check_if_meeting_is_found", return_value=None)
     @patch("bots.google_meet_bot_adapter.google_meet_ui_methods.GoogleMeetUIMethods.wait_for_host_if_needed", return_value=None)

@@ -11,6 +11,7 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
 from bots.models import RecordingViews
+from bots.teams_bot_adapter.teams_light_meetings_url import teams_light_meetings_launch_url
 from bots.utils import homoglyphize_keywords_in_string, remove_characters_from_string, truncate_string_with_ellipsis
 from bots.web_bot_adapter.ui_methods import UiBlockedByCaptchaException, UiCouldNotClickElementException, UiCouldNotJoinMeetingWaitingRoomTimeoutException, UiCouldNotLocateElementException, UiLoginAttemptFailedException, UiLoginRequiredException, UiMeetingNotFoundException, UiRequestToJoinDeniedException, UiRetryableException, UiRetryableExpectedException
 
@@ -83,7 +84,31 @@ class TeamsUIMethods:
         teams_lobby_call_states = (10, 15)
         return call_state in teams_lobby_call_states
 
+    def fill_name_and_turn_off_media_inputs_with_js(self, display_name):
+        # Experiment: one round trip instead of typing the name key by key and locating and clicking each toggle
+        result = self.driver.execute_script(
+            """
+            const [displayName] = arguments;
+            const input = document.querySelector('[data-tid="prejoin-display-name-input"]');
+            const mic = document.querySelector('[data-tid="toggle-mute"]');
+            const camera = document.querySelector('[data-tid="toggle-video"]');
+            if (!input || !mic || !camera) return { ok: false };
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, displayName);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            const isOn = (button) => button.getAttribute('aria-checked') === 'true' || button.getAttribute('checked') === 'true';
+            if (isOn(mic)) mic.click();
+            if (isOn(camera)) camera.click();
+            return { ok: input.value === displayName };
+            """,
+            display_name,
+        )
+        self.filled_name_and_turned_off_media_inputs_with_js = isinstance(result, dict) and result.get("ok") is True
+        logger.info(f"Filled in the name and turned off media inputs with JS: {result}")
+        return self.filled_name_and_turned_off_media_inputs_with_js
+
     def turn_off_media_inputs(self):
+        if getattr(self, "filled_name_and_turned_off_media_inputs_with_js", False):
+            return
         logger.info("Waiting for the microphone button...")
         microphone_button = self.locate_element(step="turn_off_microphone_button", condition=EC.presence_of_element_located((By.CSS_SELECTOR, '[data-tid="toggle-mute"]')), wait_time_seconds=60)
         logger.info("Clicking the microphone button...")
@@ -164,7 +189,7 @@ class TeamsUIMethods:
         logger.info("Waiting for the name input field...")
         for attempt_index in range(num_attempts):
             try:
-                name_input = WebDriverWait(self.driver, 1).until(EC.presence_of_element_located((By.CSS_SELECTOR, '[data-tid="prejoin-display-name-input"]')))
+                name_input = WebDriverWait(self.driver, 1, poll_frequency=0.05).until(EC.presence_of_element_located((By.CSS_SELECTOR, '[data-tid="prejoin-display-name-input"]')))
                 logger.info("Name input found")
                 display_name_homoglyphized = homoglyphize_keywords_in_string(
                     self.display_name,
@@ -173,6 +198,8 @@ class TeamsUIMethods:
                 display_name_homoglyphized_and_characters_removed = remove_characters_from_string(display_name_homoglyphized, characters="()")
                 display_name_homoglyphized_and_characters_removed_and_truncated = truncate_string_with_ellipsis(display_name_homoglyphized_and_characters_removed, max_length=50)
                 self.set_display_name_to_allow(display_name_homoglyphized_and_characters_removed_and_truncated)
+                if self.fill_name_and_turn_off_media_inputs_with_js(display_name_homoglyphized_and_characters_removed_and_truncated):
+                    return
                 name_input.send_keys(display_name_homoglyphized_and_characters_removed_and_truncated)
                 return
             except TimeoutException as e:
@@ -514,6 +541,20 @@ class TeamsUIMethods:
         logger.info(f"Attaching Teams bot identification token to meeting URL: {self.meeting_url} -> {base_url}#{obfuscated_fragment}")
         return f"{base_url}#{new_fragment}"
 
+    def meeting_url_to_open(self):
+        # A bot identification token goes through the full Teams app (/v2/), since we don't know what reads it
+        meeting_url_with_identification_token = self.meeting_url_with_identification_token()
+        if meeting_url_with_identification_token != self.meeting_url:
+            return meeting_url_with_identification_token
+
+        # Experiment: anonymous bots skip the full Teams app (/v2/) and go straight to the light meetings app it redirects to
+        if not self.bot_is_signed_in() and not self.had_disable_light_experience_redirect:
+            light_meetings_url = teams_light_meetings_launch_url(self.meeting_url)
+            if light_meetings_url:
+                logger.info(f"Opening the light meetings URL directly: {light_meetings_url}")
+                return light_meetings_url
+        return self.meeting_url
+
     def wait_for_page_url_to_stabilize(self):
         # We only do this if a disable light experience redirect occurred in the previous join attempt
         # We wait for the page url to stabilize because the disable light experience redirect may have caused the page to reload
@@ -556,7 +597,7 @@ class TeamsUIMethods:
         if self.teams_bot_login_is_available and self.teams_bot_login_should_be_used:
             self.login_to_microsoft_account_with_retries()
 
-        self.driver.get(self.meeting_url_with_identification_token())
+        self.driver.get(self.meeting_url_to_open())
 
         self.driver.execute_cdp_cmd(
             "Browser.grantPermissions",
