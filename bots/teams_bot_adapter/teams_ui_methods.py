@@ -542,13 +542,18 @@ class TeamsUIMethods:
         return f"{base_url}#{new_fragment}"
 
     def meeting_url_to_open(self):
+        # A bot identification token goes through the full Teams app (/v2/), since we don't know what reads it
+        meeting_url_with_identification_token = self.meeting_url_with_identification_token()
+        if meeting_url_with_identification_token != self.meeting_url:
+            return meeting_url_with_identification_token
+
         # Experiment: anonymous bots skip the full Teams app (/v2/) and go straight to the light meetings app it redirects to
-        if not self.bot_is_signed_in() and not self.had_disable_light_experience_redirect and not self.teams_bot_identification_credentials:
+        if not self.bot_is_signed_in() and not self.had_disable_light_experience_redirect:
             light_meetings_url = teams_light_meetings_launch_url(self.meeting_url)
             if light_meetings_url:
                 logger.info(f"Opening the light meetings URL directly: {light_meetings_url}")
                 return light_meetings_url
-        return self.meeting_url_with_identification_token()
+        return self.meeting_url
 
     def wait_for_page_url_to_stabilize(self):
         # We only do this if a disable light experience redirect occurred in the previous join attempt

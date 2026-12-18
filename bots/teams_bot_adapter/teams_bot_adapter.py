@@ -10,7 +10,6 @@ from django.conf import settings
 from selenium.webdriver.common.keys import Keys
 
 from bots.models import RecordingResolutions
-from bots.teams_bot_adapter.teams_light_meetings_url import teams_light_meetings_launch_url
 from bots.teams_bot_adapter.teams_ui_methods import (
     TeamsUIMethods,
 )
@@ -23,7 +22,8 @@ logger = logging.getLogger(__name__)
 TEAMS_NAVIGATION_CONFIG_FILENAME = "teams.json"
 # Loading a meeting link with a made-up meeting code goes through the same pages as a real one, up to the prejoin
 # screen, so it fills the caches with the Teams web client without joining anything.
-TEAMS_CHROME_PREWARM_URL = teams_light_meetings_launch_url("https://teams.microsoft.com/meet/1000000000000?p=AttendeePrewarm")
+# Going through /v2/ warms both it (used by bots with an identification token) and the light meetings app it redirects to.
+TEAMS_CHROME_PREWARM_URL = "https://teams.microsoft.com/meet/1000000000000?p=AttendeePrewarm"
 TEAMS_PREJOIN_DISPLAY_NAME_INPUT_SELECTOR = '[data-tid="prejoin-display-name-input"]'
 
 
