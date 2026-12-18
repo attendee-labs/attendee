@@ -597,10 +597,6 @@ class TeamsUIMethods:
         if self.teams_bot_login_is_available and self.teams_bot_login_should_be_used:
             self.login_to_microsoft_account_with_retries()
 
-        # Experiment: wiggle the mouse while the page loads instead of blocking the join on it
-        wiggle_mouse_thread = threading.Thread(target=self.wiggle_mouse, daemon=True)
-        wiggle_mouse_thread.start()
-
         self.driver.get(self.meeting_url_to_open())
 
         self.driver.execute_cdp_cmd(
@@ -619,6 +615,8 @@ class TeamsUIMethods:
         self.wait_for_page_url_to_stabilize()
 
         self.fill_out_name_input()
+
+        self.wiggle_mouse()
 
         self.turn_off_media_inputs()
 
