@@ -9,12 +9,22 @@ import requests
 from django.conf import settings
 from selenium.webdriver.common.keys import Keys
 
+from bots.models import RecordingResolutions
+from bots.teams_bot_adapter.teams_light_meetings_url import teams_light_meetings_launch_url
 from bots.teams_bot_adapter.teams_ui_methods import (
     TeamsUIMethods,
 )
 from bots.web_bot_adapter import WebBotAdapter
+from bots.web_bot_adapter.chrome_prewarmer import ChromePrewarmConfig, build_web_bot_chrome_options
+from bots.web_bot_adapter.navigation_config import get_platform_domain_allowlist
 
 logger = logging.getLogger(__name__)
+
+TEAMS_NAVIGATION_CONFIG_FILENAME = "teams.json"
+# Loading a meeting link with a made-up meeting code goes through the same pages as a real one, up to the prejoin
+# screen, so it fills the caches with the Teams web client without joining anything.
+TEAMS_CHROME_PREWARM_URL = teams_light_meetings_launch_url("https://teams.microsoft.com/meet/1000000000000?p=AttendeePrewarm")
+TEAMS_PREJOIN_DISPLAY_NAME_INPUT_SELECTOR = '[data-tid="prejoin-display-name-input"]'
 
 
 def _contains_characters_outside_bmp(text: str) -> bool:
@@ -227,19 +237,42 @@ class TeamsBotAdapter(WebBotAdapter, TeamsUIMethods):
         """
 
     def subclass_specific_navigation_config_filename(self):
-        return "teams.json"
+        return TEAMS_NAVIGATION_CONFIG_FILENAME
 
     def subclass_specific_domain_allowlist(self):
         return self.navigation_config_domain_allowlist()
 
     def subclass_specific_chrome_policies(self):
+        return self.teams_chrome_policies()
+
+    @staticmethod
+    def teams_chrome_policies():
         if not settings.ENFORCE_DOMAIN_ALLOWLIST_IN_CHROME:
             return {}
 
         return {
             "URLBlocklist": ["*"],
-            "URLAllowlist": self.subclass_specific_domain_allowlist(),
+            "URLAllowlist": get_platform_domain_allowlist(TEAMS_NAVIGATION_CONFIG_FILENAME),
         }
+
+    def chrome_prewarm_platform(self):
+        return "teams"
+
+    @classmethod
+    def chrome_prewarm_config(cls):
+        # Chrome as init_driver launches it for a Teams bot with the default recording resolution. A bot whose
+        # options differ (e.g. another resolution) launches its own Chrome instead.
+        return ChromePrewarmConfig(
+            platform="teams",
+            options=build_web_bot_chrome_options(
+                video_frame_size=RecordingResolutions.get_dimensions(RecordingResolutions.HD_1080P),
+                disable_gpu=True,
+                websocket_host=None,
+            ),
+            policies=cls.teams_chrome_policies(),
+            warm_url=TEAMS_CHROME_PREWARM_URL,
+            warm_ready_css_selector=TEAMS_PREJOIN_DISPLAY_NAME_INPUT_SELECTOR,
+        )
 
     def get_teams_bot_identification_token(self):
         credentials = self.teams_bot_identification_credentials
