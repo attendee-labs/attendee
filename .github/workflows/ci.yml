@@ -14,11 +14,18 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+env:
+  # The Dockerfile's "deps" stage, prebuilt by the deps-image job. The tag changes when anything the stage depends on does.
+  DEPS_IMAGE: ghcr.io/${{ github.repository }}-ci-deps
+
 jobs:
   test:
     name: "Tests: ${{ matrix.test_suite }}"
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -78,10 +85,26 @@ jobs:
             -c "ALTER SYSTEM SET full_page_writes = off" \
             -c "SELECT pg_reload_conf()"
 
+      # Loading the full image from the build cache takes about 2 minutes, so build on top of the prebuilt one if we can.
+      - name: Build Docker image from prebuilt dependencies
+        id: prebuilt
+        env:
+          DEPS_TAG: ${{ hashFiles('Dockerfile', 'requirements.txt', 'bots/web_bot_adapter/patch_chromedriver.py') }}
+        run: |
+          if echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin \
+            && docker pull -q "$DEPS_IMAGE:$DEPS_TAG"; then
+            docker build --build-context "deps=docker-image://$DEPS_IMAGE:$DEPS_TAG" -t attendee-test:latest .
+            echo "used=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No prebuilt dependency image for these files, building from scratch."
+          fi
+
       - name: Set up Docker Buildx
+        if: steps.prebuilt.outputs.used != 'true'
         uses: docker/setup-buildx-action@v4
 
       - name: Build and cache Docker image
+        if: steps.prebuilt.outputs.used != 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -107,6 +130,44 @@ jobs:
               python init_env.py > /tmp/.env
               python -m dotenv -f /tmp/.env run -- python manage.py test --keepdb ${{ matrix.test_args }} --verbosity 2
             '
+
+  # Only runs on main, so pull requests can never change the image other runs use.
+  deps-image:
+    name: Publish dependency image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check whether the image already exists
+        id: check
+        env:
+          DEPS_TAG: ${{ hashFiles('Dockerfile', 'requirements.txt', 'bots/web_bot_adapter/patch_chromedriver.py') }}
+        run: |
+          echo "tag=$DEPS_TAG" >> "$GITHUB_OUTPUT"
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          if docker manifest inspect "$DEPS_IMAGE:$DEPS_TAG" > /dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        if: steps.check.outputs.exists != 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build and push
+        if: steps.check.outputs.exists != 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: deps
+          provenance: false
+          # zstd pulls faster than the default gzip.
+          outputs: type=image,name=${{ env.DEPS_IMAGE }}:${{ steps.check.outputs.tag }},push=true,compression=zstd,force-compression=true,oci-mediatypes=true
+          cache-from: type=gha,scope=attendee-test
 
   lint:
     name: Run linting
