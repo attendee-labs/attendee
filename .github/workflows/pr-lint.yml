@@ -114,7 +114,7 @@ jobs:
             const first = next.findIndex((n, i) => n !== base[i]);
 
             if (first === -1) {
-              if (level !== "none") die("This PR requires an pro version bump.");
+              if (level !== "none") die("This PR requires a pro version bump.");
               if (baseJsonRaw !== fs.readFileSync("version.json", "utf8"))
                 die("Editing version.json triggers a release. Bump the version or revert the file.");
             } else if (first === 3) {
