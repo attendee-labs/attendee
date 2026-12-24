@@ -1889,6 +1889,13 @@ class ParticipantsView(GenericAPIView):
                 required=False,
                 examples=[OpenApiExample("Participant ID Example", value="par_xxxxxxxxxxx")],
             ),
+            OpenApiParameter(
+                name="include_bot",
+                type=bool,
+                location=OpenApiParameter.QUERY,
+                description="Also return the bot's own participant record(s), marked with is_the_bot=true. Defaults to false.",
+                required=False,
+            ),
         ],
         tags=["Bots"],
     )
@@ -1897,8 +1904,17 @@ class ParticipantsView(GenericAPIView):
             # Get the bot and verify it belongs to the project
             bot = Bot.objects.get(object_id=object_id, project=request.auth.project)
 
-            # Query participants for this bot. Do not show the participant for the bot itself
-            participants_query = Participant.objects.filter(bot=bot, is_the_bot=False)
+            # Query participants for this bot. By default, do not show the participant for the bot itself
+            participants_query = Participant.objects.filter(bot=bot)
+            include_bot_param = request.query_params.get("include_bot")
+            if include_bot_param is None:
+                participants_query = participants_query.filter(is_the_bot=False)
+            else:
+                value = str(include_bot_param).strip().lower()
+                if value == "false":
+                    participants_query = participants_query.filter(is_the_bot=False)
+                elif value != "true":
+                    return Response({"error": "Invalid include_bot value. Use true or false."}, status=status.HTTP_400_BAD_REQUEST)
 
             # Optional filters
             is_host_param = request.query_params.get("is_host")
