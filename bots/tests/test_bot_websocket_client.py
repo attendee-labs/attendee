@@ -418,7 +418,7 @@ class TestBotWebsocketClient(unittest.TestCase):
         self.client.send_async(test_message)
 
         # Wait for send loop to process
-        self.wait_until(lambda: mock_websocket.send.called)
+        self.wait_until(lambda: mock_websocket.send.call_args is not None)
 
         # Message should have been sent
         mock_websocket.send.assert_called_with(json.dumps(test_message))

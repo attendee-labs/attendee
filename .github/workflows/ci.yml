@@ -89,7 +89,7 @@ jobs:
       - name: Build Docker image from prebuilt dependencies
         id: prebuilt
         env:
-          DEPS_TAG: ${{ hashFiles('Dockerfile', 'requirements.txt', 'bots/web_bot_adapter/patch_chromedriver.py') }}
+          DEPS_TAG: ${{ hashFiles('.dockerignore', 'Dockerfile', 'requirements.txt', 'bots/web_bot_adapter/patch_chromedriver.py') }}
         run: |
           if echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin \
             && docker pull -q "$DEPS_IMAGE:$DEPS_TAG"; then
@@ -146,7 +146,7 @@ jobs:
       - name: Check whether the image already exists
         id: check
         env:
-          DEPS_TAG: ${{ hashFiles('Dockerfile', 'requirements.txt', 'bots/web_bot_adapter/patch_chromedriver.py') }}
+          DEPS_TAG: ${{ hashFiles('.dockerignore', 'Dockerfile', 'requirements.txt', 'bots/web_bot_adapter/patch_chromedriver.py') }}
         run: |
           echo "tag=$DEPS_TAG" >> "$GITHUB_OUTPUT"
           echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
@@ -156,11 +156,11 @@ jobs:
 
       - name: Set up Docker Buildx
         if: steps.check.outputs.exists != 'true'
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build and push
         if: steps.check.outputs.exists != 'true'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           target: deps
