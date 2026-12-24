@@ -1,10 +1,11 @@
-from django.test import Client, TransactionTestCase
+from django.test import Client, TransactionTestCase, tag
 from django.urls import reverse
 
 from accounts.models import Organization, User, UserRole
 from bots.models import Project, ProjectAccess
 
 
+@tag("others_1_tests")
 class UserManagementIntegrationTest(TransactionTestCase):
     """Integration tests for user management functionality"""
 
