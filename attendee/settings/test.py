@@ -18,6 +18,9 @@ DATABASES = {
 }
 
 
+# The default hasher is slow by design, which dominates tests that create users.
+PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+
 # Log more stuff in development
 LOGGING = {
     "version": 1,

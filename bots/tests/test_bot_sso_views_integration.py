@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from django.conf import settings
-from django.test import Client, TransactionTestCase, override_settings
+from django.test import Client, TransactionTestCase, override_settings, tag
 from django.urls import reverse
 
 from accounts.models import Organization
@@ -103,6 +103,7 @@ def _generate_saml_authn_request(
     return b64_encoded
 
 
+@tag("others_1_tests")
 class BotSsoViewsIntegrationTest(TransactionTestCase):
     """Integration tests for bot SSO views"""
 

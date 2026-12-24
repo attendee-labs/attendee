@@ -1,7 +1,7 @@
 import json
 from unittest.mock import patch
 
-from django.test import Client, TransactionTestCase
+from django.test import Client, TransactionTestCase, tag
 from rest_framework import status
 
 from accounts.models import Organization
@@ -14,6 +14,7 @@ from bots.models import (
 )
 
 
+@tag("others_1_tests")
 class ZoomOAuthConnectionsApiObjectAccessIntegrationTest(TransactionTestCase):
     """Integration tests for API object access control in zoom_oauth_connections_api_views.py"""
 

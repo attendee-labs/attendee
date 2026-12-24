@@ -1,5 +1,7 @@
 # Created by https://www.gitignore.io
 
+.git
+
 venv
 env.sh
 
