@@ -361,6 +361,7 @@ def create_mock_deepgram():
 
 @tag("zoom_tests")
 class TestZoomParticipantTracking(SimpleTestCase):
+    @tag("zoom_1_tests")
     def test_missing_participant_does_not_start_only_participant_timer(self):
         adapter = ZoomBotAdapter.__new__(ZoomBotAdapter)
         adapter.joined_at = 1
@@ -617,6 +618,7 @@ class TestZoomBot(TransactionTestCase):
         # Close the database connection since we're in a thread
         connection.close()
 
+    @tag("zoom_1_tests")
     @patch(
         "bots.zoom_bot_adapter.video_input_manager.zoom",
         new_callable=create_mock_zoom_sdk,
@@ -797,6 +799,7 @@ class TestZoomBot(TransactionTestCase):
         # Close the database connection since we're in a thread
         connection.close()
 
+    @tag("zoom_1_tests")
     @patch(
         "bots.zoom_bot_adapter.video_input_manager.zoom",
         new_callable=create_mock_zoom_sdk,
@@ -1645,6 +1648,7 @@ class TestZoomBot(TransactionTestCase):
         # Close the database connection since we're in a thread
         connection.close()
 
+    @tag("zoom_1_tests")
     @patch(
         "bots.zoom_bot_adapter.video_input_manager.zoom",
         new_callable=create_mock_zoom_sdk,
@@ -1933,12 +1937,12 @@ class TestZoomBot(TransactionTestCase):
     @patch("bots.zoom_bot_adapter.zoom_bot_adapter.jwt")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     @patch("deepgram.DeepgramClient")
-
     # We need run this test last because if the process isn't killed properly some weird behavior ensues
     # where the thread is still running even after the test is over. It's due to the fact that multiple tests
     # are run in a single process.
     # So we put a 'z' in the test name to run it last.
     # This is a temporary hack, but it's ok for now IMO. In production, the process would be killed
+    @tag("zoom_1_tests")
     def test_bot_z_handles_rtmp_connection_failure(
         self,
         MockDeepgramClient,
@@ -2488,6 +2492,7 @@ class TestZoomBot(TransactionTestCase):
         # Close the database connection since we're in a thread
         connection.close()
 
+    @tag("zoom_1_tests")
     @patch(
         "bots.zoom_bot_adapter.video_input_manager.zoom",
         new_callable=create_mock_zoom_sdk,
@@ -2809,6 +2814,7 @@ class TestZoomBot(TransactionTestCase):
         # Close the database connection since we're in a thread
         connection.close()
 
+    @tag("zoom_1_tests")
     @patch(
         "bots.zoom_bot_adapter.video_input_manager.zoom",
         new_callable=create_mock_zoom_sdk,
@@ -3581,6 +3587,7 @@ class TestZoomBot(TransactionTestCase):
         # Close the database connection since we're in a thread
         connection.close()
 
+    @tag("zoom_1_tests")
     @patch(
         "bots.zoom_bot_adapter.video_input_manager.zoom",
         new_callable=create_mock_zoom_sdk,
@@ -3906,6 +3913,7 @@ class TestZoomBot(TransactionTestCase):
         self.assertEqual(bot_participant_events.count(), 1)
         self.assertEqual(bot_participant_events[0].event_type, ParticipantEventTypes.JOIN)
 
+    @tag("zoom_1_tests")
     @patch(
         "bots.zoom_bot_adapter.video_input_manager.zoom",
         new_callable=create_mock_zoom_sdk,
@@ -4266,6 +4274,7 @@ class TestZoomBot(TransactionTestCase):
         # Close the database connection since we're in a thread
         connection.close()
 
+    @tag("zoom_1_tests")
     @patch("bots.zoom_bot_adapter.zoom_bot_adapter.VideoInputManager")
     @patch("bots.zoom_bot_adapter.zoom_bot_adapter.zoom", new_callable=create_mock_zoom_sdk)
     @patch("jwt.encode")
@@ -4457,6 +4466,7 @@ class TestZoomBot(TransactionTestCase):
         auto_leave_events = [event for event in bot_events if event.event_sub_type == BotEventSubTypes.LEAVE_REQUESTED_AUTO_LEAVE_ONLY_PARTICIPANT_IN_MEETING]
         self.assertEqual(len(auto_leave_events), 1, "Expected exactly one auto-leave event")
 
+    @tag("zoom_1_tests")
     @patch("bots.zoom_bot_adapter.zoom_bot_adapter.VideoInputManager")
     @patch("bots.zoom_bot_adapter.zoom_bot_adapter.zoom", new_callable=create_mock_zoom_sdk)
     @patch("jwt.encode")

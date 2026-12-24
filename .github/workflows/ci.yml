@@ -23,12 +23,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - test_suite: zoom
-            test_args: "--tag zoom_tests"
+          - test_suite: zoom_1
+            test_args: "--tag zoom_1_tests"
+          # Every other Zoom test runs here, so new ones are never skipped.
+          - test_suite: zoom_2
+            test_args: "--tag zoom_tests --exclude-tag zoom_1_tests"
           - test_suite: google_meet
             test_args: "--tag google_meet_tests"
-          - test_suite: teams_and_zoom_web
-            test_args: "--tag teams_tests --tag zoom_web_tests"
+          - test_suite: teams
+            test_args: "--tag teams_tests"
+          - test_suite: zoom_web
+            test_args: "--tag zoom_web_tests"
           - test_suite: others_1
             test_args: "--tag others_1_tests"
           # Everything untagged runs here, so new tests are never skipped.
