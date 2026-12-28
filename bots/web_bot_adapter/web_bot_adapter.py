@@ -770,9 +770,19 @@ class WebBotAdapter(BotAdapter):
     def add_subclass_specific_chrome_options(self, options):
         pass
 
+    def subclass_specific_chrome_prefs(self):
+        return {}
+
     # By default, we want to disable GPU
     def subclass_specific_use_disable_gpu_chrome_option(self):
         return True
+
+    def subclass_specific_chromedriver_env(self):
+        return {}
+
+    def start_virtual_display(self):
+        self.display = Display(visible=0, size=(1930, 1090), use_xauth=True)
+        self.display.start()
 
     def room_sync_js_library_paths(self, current_dir):
         if self.room_sync_source_participant_configuration:
@@ -895,6 +905,7 @@ class WebBotAdapter(BotAdapter):
             "credentials_enable_service": False,
             "profile.password_manager_enabled": False,
         }
+        prefs.update(self.subclass_specific_chrome_prefs())
         options.add_experimental_option("prefs", prefs)
 
         if settings.MONITOR_DOMAIN_ALLOWLIST_IN_CHROME:
@@ -909,12 +920,15 @@ class WebBotAdapter(BotAdapter):
             self.teardown_driver(graceful_shutdown_fn=self.default_graceful_driver_shutdown)
             self.driver = None
 
+        chromedriver_env = {}
         chrome_timezone = os.getenv("CHROME_TIMEZONE")
         if chrome_timezone:
             logger.info(f"Setting Chrome timezone to {chrome_timezone}")
+            chromedriver_env["TZ"] = chrome_timezone
+        chromedriver_env.update(self.subclass_specific_chromedriver_env())
         service = Service(
             executable_path="/usr/local/bin/chromedriver",
-            env={**os.environ, "TZ": chrome_timezone} if chrome_timezone else None,
+            env={**os.environ, **chromedriver_env} if chromedriver_env else None,
         )
         self.driver = webdriver.Chrome(options=options, service=service)
         self.start_domain_allow_list_listener()
@@ -1056,8 +1070,7 @@ class WebBotAdapter(BotAdapter):
         self.display_var_for_debug_recording = os.environ.get("DISPLAY")
         if os.environ.get("DISPLAY") is None:
             # Create virtual display only if no real display is available
-            self.display = Display(visible=0, size=(1930, 1090), use_xauth=True)
-            self.display.start()
+            self.start_virtual_display()
             self.display_var_for_debug_recording = self.display.new_display_var
 
         if self.should_create_debug_recording:
