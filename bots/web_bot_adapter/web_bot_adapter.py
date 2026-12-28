@@ -16,8 +16,6 @@ from urllib.parse import urlparse
 import numpy as np
 from django.conf import settings
 from pyvirtualdisplay import Display
-from selenium import webdriver
-from selenium.webdriver.chrome.service import Service
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 from websockets.sync.server import serve
@@ -31,6 +29,7 @@ from bots.per_participant_realtime_video_configuration import PerParticipantReal
 from bots.room_sync_source_participant_configuration import RoomSyncSourceParticipantConfiguration
 from bots.utils import half_ceil, mask_url_query_param_values, scale_i420
 
+from .chrome_prewarmer import WEB_BOT_DISPLAY_SIZE, build_web_bot_chrome_options, launch_chrome, take_prewarmed_chrome_driver, write_chrome_policies_file
 from .debug_screen_recorder import DebugScreenRecorder
 from .livekit_websocket_bridge import LiveKitWebsocketBridge
 from .navigation_config import get_platform_domain_allowlist, get_platform_selector
@@ -758,14 +757,7 @@ class WebBotAdapter(BotAdapter):
         return {}
 
     def write_chrome_policies_file(self):
-        # Check if the /etc/.../attendee-chrome-policies.json symlink exists. If not, skip this, we are not running in the docker container.
-        if not os.path.islink("/etc/opt/chrome/policies/managed/attendee-chrome-policies.json"):
-            logger.warning("Attendee chrome policy file symlink does not exist, skipping writing chrome policies.")
-            return
-        policy = self.subclass_specific_chrome_policies()
-        with open("/tmp/attendee-chrome-policies.json", "w") as f:
-            json.dump(policy, f, indent=2)
-        logger.info("Chrome policy file written to /tmp/attendee-chrome-policies.json: %s", policy)
+        write_chrome_policies_file(self.subclass_specific_chrome_policies())
 
     def add_subclass_specific_chrome_options(self, options):
         pass
@@ -864,59 +856,32 @@ class WebBotAdapter(BotAdapter):
                 logger.warning(f"Error running pkill for {user_data_dir}: {e}")
             logger.info(f"Killed processes with user_data_dir {user_data_dir}")
 
-    def init_driver(self):
-        self.write_chrome_policies_file()
+    def chrome_prewarm_platform(self):
+        """The platform a bot runner prewarms Chrome for (see chrome_prewarmer.py), if this adapter can use it."""
+        return None
 
-        options = webdriver.ChromeOptions()
-
-        options.add_argument("--autoplay-policy=no-user-gesture-required")
-        options.add_argument("--use-fake-device-for-media-stream")
-        options.add_argument("--use-fake-ui-for-media-stream")
-        options.add_argument(f"--window-size={self.video_frame_size[0]},{self.video_frame_size[1]}")
-        options.add_argument("--start-fullscreen")
-        # options.add_argument('--headless=new')
-        if self.subclass_specific_use_disable_gpu_chrome_option():
-            options.add_argument("--disable-gpu")
-        options.add_argument("--disable-extensions")
-        options.add_argument("--disable-application-cache")
-        options.add_argument("--disable-dev-shm-usage")
-        options.add_argument("--disable-blink-features=AutomationControlled")
-        options.add_argument("--disable-features=LocalNetworkAccessChecks")
-        options.add_experimental_option("excludeSwitches", ["enable-automation"])
-
-        if os.getenv("ENABLE_CHROME_SANDBOX", "false").lower() != "true":
-            options.add_argument("--no-sandbox")
-            options.add_argument("--disable-setuid-sandbox")
-            logger.info("Chrome sandboxing is disabled")
-        else:
-            logger.info("Chrome sandboxing is enabled")
-
-        prefs = {
-            "credentials_enable_service": False,
-            "profile.password_manager_enabled": False,
-        }
-        options.add_experimental_option("prefs", prefs)
-
-        if settings.MONITOR_DOMAIN_ALLOWLIST_IN_CHROME:
-            options.set_capability("webSocketUrl", True)
-
-        if self.websocket_host:
-            options.add_argument(f"--host-resolver-rules=MAP localhost {self.websocket_host}")
-
+    def build_chrome_options(self):
+        options = build_web_bot_chrome_options(
+            video_frame_size=self.video_frame_size,
+            disable_gpu=self.subclass_specific_use_disable_gpu_chrome_option(),
+            websocket_host=self.websocket_host,
+        )
         self.add_subclass_specific_chrome_options(options)
+        return options
+
+    def init_driver(self):
+        options = self.build_chrome_options()
 
         if self.driver:
             self.teardown_driver(graceful_shutdown_fn=self.default_graceful_driver_shutdown)
             self.driver = None
 
-        chrome_timezone = os.getenv("CHROME_TIMEZONE")
-        if chrome_timezone:
-            logger.info(f"Setting Chrome timezone to {chrome_timezone}")
-        service = Service(
-            executable_path="/usr/local/bin/chromedriver",
-            env={**os.environ, "TZ": chrome_timezone} if chrome_timezone else None,
-        )
-        self.driver = webdriver.Chrome(options=options, service=service)
+        self.driver = take_prewarmed_chrome_driver(platform=self.chrome_prewarm_platform(), options=options, policies=self.subclass_specific_chrome_policies())
+        if self.driver:
+            logger.info("Using the prewarmed Chrome")
+        else:
+            self.write_chrome_policies_file()
+            self.driver = launch_chrome(options)
         self.start_domain_allow_list_listener()
         logger.info(f"web driver server initialized at port {self.driver.service.port}")
 
@@ -1056,7 +1021,7 @@ class WebBotAdapter(BotAdapter):
         self.display_var_for_debug_recording = os.environ.get("DISPLAY")
         if os.environ.get("DISPLAY") is None:
             # Create virtual display only if no real display is available
-            self.display = Display(visible=0, size=(1930, 1090), use_xauth=True)
+            self.display = Display(visible=0, size=WEB_BOT_DISPLAY_SIZE, use_xauth=True)
             self.display.start()
             self.display_var_for_debug_recording = self.display.new_display_var
 

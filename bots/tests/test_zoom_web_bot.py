@@ -69,7 +69,7 @@ class TestZoomWebBot(TransactionTestCase):
         BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
 
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_join_meeting(
         self,
@@ -127,7 +127,7 @@ class TestZoomWebBot(TransactionTestCase):
             connection.close()
 
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     @patch("bots.bot_controller.screen_and_audio_recorder.ScreenAndAudioRecorder.pause_recording", return_value=True)
     @patch("bots.bot_controller.screen_and_audio_recorder.ScreenAndAudioRecorder.resume_recording", return_value=True)
@@ -209,7 +209,7 @@ class TestZoomWebBot(TransactionTestCase):
 
     @patch("bots.zoom_oauth_connections_utils.requests.post")
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_zoom_oauth_app_token_failure_with_local_recording_token(
         self,
@@ -347,7 +347,7 @@ class TestZoomWebBot(TransactionTestCase):
 
     @patch("bots.zoom_oauth_connections_utils.requests.post")
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_zoom_oauth_app_token_failure_with_onbehalf_token(
         self,
@@ -466,7 +466,7 @@ class TestZoomWebBot(TransactionTestCase):
 
     @patch("bots.zoom_web_bot_adapter.zoom_web_ui_methods.start_zoom_web_static_server", return_value=8080)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_waiting_room_timeout(
         self,
@@ -557,7 +557,7 @@ class TestZoomWebBot(TransactionTestCase):
 
     @patch("bots.zoom_web_bot_adapter.zoom_web_ui_methods.start_zoom_web_static_server", return_value=8080)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_authorized_user_not_in_meeting_timeout(
         self,
@@ -667,7 +667,7 @@ class TestZoomWebBot(TransactionTestCase):
     @patch("bots.zoom_web_bot_adapter.zoom_web_ui_methods.WebDriverWait")
     @patch("bots.zoom_web_bot_adapter.zoom_web_ui_methods.start_zoom_web_static_server", return_value=8080)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_transition_from_waiting_for_host_to_waiting_room_then_admitted(
         self,
@@ -784,7 +784,7 @@ class TestZoomWebBot(TransactionTestCase):
     @patch("bots.zoom_web_bot_adapter.zoom_web_ui_methods.WebDriverWait")
     @patch("bots.zoom_web_bot_adapter.zoom_web_ui_methods.start_zoom_web_static_server", return_value=8080)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_bot_put_in_waiting_room_then_admitted(
         self,
@@ -904,7 +904,7 @@ class TestZoomWebBot(TransactionTestCase):
     @patch("bots.zoom_web_bot_adapter.zoom_web_ui_methods.WebDriverWait")
     @patch("bots.zoom_web_bot_adapter.zoom_web_ui_methods.start_zoom_web_static_server", return_value=8080)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     @patch("time.time")
     def test_bot_auto_leaves_only_participant_with_bot_keywords(
@@ -1088,7 +1088,7 @@ class TestZoomWebBot(TransactionTestCase):
 
     @patch("bots.zoom_web_bot_adapter.zoom_web_ui_methods.ZoomWebUIMethods.attempt_to_join_meeting")
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_bot_detects_removal_from_meeting_via_users_update(
         self,
@@ -1191,7 +1191,7 @@ class TestZoomWebBot(TransactionTestCase):
     @patch.dict(os.environ, {"ZOOM_WEB_GENERIC_JOIN_ERROR_SLEEP_TIME_SECONDS": "0.5"})
     @patch("bots.zoom_web_bot_adapter.zoom_web_ui_methods.start_zoom_web_static_server", return_value=8080)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_generic_join_error_retries_then_stops(
         self,
@@ -1296,7 +1296,7 @@ class TestZoomWebBot(TransactionTestCase):
 
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     @patch("bots.zoom_web_bot_adapter.zoom_web_ui_methods.ZoomWebUIMethods.attempt_to_join_meeting", return_value=None)
     @patch("time.time")

@@ -78,7 +78,7 @@ class TestTeamsBot(TransactionTestCase):
         BotEventManager.create_event(self.bot, BotEventTypes.JOIN_REQUESTED)
 
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     @patch("bots.teams_bot_adapter.teams_bot_adapter.settings.ENABLE_IMMEDIATE_WEB_BOT_IMAGE_DISPLAY", True)
     def test_join_retry_on_failure(
@@ -151,7 +151,7 @@ class TestTeamsBot(TransactionTestCase):
             connection.close()
 
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_handle_unexpected_exception_on_join(
         self,
@@ -228,7 +228,7 @@ class TestTeamsBot(TransactionTestCase):
                     self.assertIn("fatal error", message.lower(), "Message should mention fatal error")
 
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_attendee_internal_error_in_main_loop(
         self,
@@ -288,7 +288,7 @@ class TestTeamsBot(TransactionTestCase):
                 print("last_bot_event for attendee internal error", last_bot_event.__dict__)
 
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_glib_shutdown_creates_process_terminated_fatal_error(
         self,
@@ -371,7 +371,7 @@ class TestTeamsBot(TransactionTestCase):
 
     @override_settings(LAUNCH_BOT_METHOD="kubernetes", LAUNCH_BOT_METHOD_FOR_THIS_BOT="kubernetes")
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     @patch.dict("os.environ", {"RESTART_PREJOIN_TERMINATED_BOTS": "true"})
     def test_glib_shutdown_restarts_pod_when_bot_still_staged(
@@ -480,7 +480,7 @@ class TestTeamsBot(TransactionTestCase):
     @patch("kubernetes.client.CoreV1Api")
     @patch("kubernetes.config.load_incluster_config")
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_restart_bot_pod_when_leave_requested_while_pod_was_down(
         self,
@@ -557,7 +557,7 @@ class TestTeamsBot(TransactionTestCase):
         MockBotPodCreator.return_value.create_bot_pod.assert_not_called()
 
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_chat_message_delayed_until_adapter_ready(
         self,
@@ -662,7 +662,7 @@ class TestTeamsBot(TransactionTestCase):
 
     @patch("bots.web_bot_adapter.web_bot_adapter.connect")
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     @patch("bots.tasks.deliver_webhook_task.deliver_webhook")
     def test_chat_message_from_someone_outside_the_meeting_lazily_inserts_them(
@@ -903,7 +903,7 @@ class TestTeamsBot(TransactionTestCase):
             connection.close()
 
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     @patch("bots.bot_controller.bot_controller.BotController.save_debug_recording", return_value=None)
     def test_audio_request_processed_after_chat_message(
@@ -1215,7 +1215,7 @@ class TestTeamsBot(TransactionTestCase):
 
     @patch("bots.bot_controller.bot_controller.BotController.save_debug_recording", return_value=None)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_teams_signed_in_bot_with_only_if_required_mode(
         self,
@@ -1248,7 +1248,7 @@ class TestTeamsBot(TransactionTestCase):
 
     @patch("bots.bot_controller.bot_controller.BotController.save_debug_recording", return_value=None)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_captcha_triggers_login_retry_in_only_if_required_mode(
         self,
@@ -1412,7 +1412,7 @@ class TestTeamsBot(TransactionTestCase):
 
     @patch("bots.bot_controller.bot_controller.BotController.save_debug_recording", return_value=None)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_meeting_ended_but_should_retry_triggers_join_retry(
         self,
@@ -1563,7 +1563,7 @@ class TestTeamsBot(TransactionTestCase):
     @override_settings(ENABLE_WAITING_ROOM_STATE_FOR_WEB_BOTS=True, MONITOR_DOMAIN_ALLOWLIST_IN_CHROME=False, ENFORCE_DOMAIN_ALLOWLIST_IN_CHROME=False)
     @patch("bots.bot_controller.bot_controller.BotController.save_debug_recording", return_value=None)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_bot_put_in_waiting_room_then_admitted(
         self,
@@ -1716,7 +1716,7 @@ class TestTeamsBot(TransactionTestCase):
     @override_settings(ENABLE_WAITING_ROOM_STATE_FOR_WEB_BOTS=True, MONITOR_DOMAIN_ALLOWLIST_IN_CHROME=False, ENFORCE_DOMAIN_ALLOWLIST_IN_CHROME=False)
     @patch("bots.bot_controller.bot_controller.BotController.save_debug_recording", return_value=None)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_waiting_room_timeout_with_participants_leaked_to_lobby_is_treated_as_normal_timeout(
         self,
@@ -1920,7 +1920,7 @@ class TestTeamsBot(TransactionTestCase):
 
     @patch("bots.bot_controller.bot_controller.BotController.save_debug_recording", return_value=None)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_disable_light_experience_redirect_triggers_join_retry(
         self,
@@ -2156,7 +2156,7 @@ class TestTeamsBot(TransactionTestCase):
     @patch("bots.teams_bot_adapter.teams_bot_adapter.settings.ENFORCE_DOMAIN_ALLOWLIST_IN_CHROME", True)
     @patch("bots.web_bot_adapter.web_bot_adapter.connect")
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_domain_allow_list_violation_raises_error(
         self,
@@ -2220,8 +2220,8 @@ class TestTeamsBot(TransactionTestCase):
             # Mock os.path.islink to return True so policy file writing code runs
             # and mock open() to capture what would be written without touching filesystem
             m = mock_open()
-            with patch("bots.web_bot_adapter.web_bot_adapter.os.path.islink", return_value=True):
-                with patch("bots.web_bot_adapter.web_bot_adapter.open", m, create=True):
+            with patch("bots.web_bot_adapter.chrome_prewarmer.os.path.islink", return_value=True):
+                with patch("bots.web_bot_adapter.chrome_prewarmer.open", m, create=True):
                     controller.adapter.write_chrome_policies_file()
 
             # Verify open was called with the correct path
@@ -2318,7 +2318,7 @@ class TestTeamsBot(TransactionTestCase):
     @patch("bots.teams_bot_adapter.teams_bot_adapter.settings.ENFORCE_DOMAIN_ALLOWLIST_IN_CHROME", False)
     @patch("bots.web_bot_adapter.web_bot_adapter.connect")
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_domain_allow_list_violation_only_monitored_when_enforcement_is_off(
         self,
@@ -2391,7 +2391,7 @@ class TestTeamsBot(TransactionTestCase):
 
             # --- Verify Chrome is not given a blocking policy when enforcement is off ---
             m = mock_open()
-            with patch("bots.web_bot_adapter.web_bot_adapter.os.path.islink", return_value=True):
+            with patch("bots.web_bot_adapter.chrome_prewarmer.os.path.islink", return_value=True):
                 with patch("builtins.open", m):
                     controller.adapter.write_chrome_policies_file()
 
@@ -2477,7 +2477,7 @@ class TestTeamsBot(TransactionTestCase):
     @patch("bots.bot_controller.bot_controller.settings.BOT_RECORDING_VIDEO_DEGRADE_THRESHOLD_BYTES", 100)
     @patch("bots.bot_controller.screen_and_audio_recorder.subprocess.Popen")
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_recording_video_degraded_when_file_size_exceeds_threshold(
         self,
@@ -2572,7 +2572,7 @@ class TestTeamsBot(TransactionTestCase):
     @patch("bots.bot_controller.bot_controller.settings.USE_REMOTE_STORAGE_FOR_AUDIO_CHUNKS", True)
     @patch("bots.bot_controller.bot_controller.settings.FALLBACK_TO_DB_STORAGE_FOR_AUDIO_CHUNKS_IF_REMOTE_STORAGE_FAILS", True)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_audio_chunk_remote_storage_with_fallback_to_db(
         self,
@@ -2743,7 +2743,7 @@ class TestTeamsBot(TransactionTestCase):
             connection.close()
 
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     def test_bot_pod_logs_are_attached_to_last_bot_event(
         self,
@@ -2959,7 +2959,7 @@ class TestTeamsBot(TransactionTestCase):
 
     @patch("bots.models.Bot.create_debug_recording", return_value=False)
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     @patch("bots.teams_bot_adapter.teams_ui_methods.TeamsUIMethods.attempt_to_join_meeting", return_value=None)
     @patch("time.time")
@@ -3122,7 +3122,7 @@ class TestTeamsBot(TransactionTestCase):
 
     @patch("bots.web_bot_adapter.web_bot_adapter.connect")
     @patch("bots.web_bot_adapter.web_bot_adapter.Display")
-    @patch("bots.web_bot_adapter.web_bot_adapter.webdriver.Chrome")
+    @patch("bots.web_bot_adapter.chrome_prewarmer.webdriver.Chrome")
     @patch("bots.bot_controller.bot_controller.S3FileUploader")
     @patch("bots.tasks.deliver_webhook_task.deliver_webhook")
     def test_meeting_id_change_after_being_admitted_from_lobby_keeps_participants_in_sync(
