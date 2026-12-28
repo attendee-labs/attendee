@@ -5,9 +5,10 @@ from allauth.account.models import EmailAddress
 from allauth.socialaccount.models import SocialAccount
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models.functions import SHA256
 
 from accounts.models import Organization
-from bots.models import BotEventManager, BotEventTypes, BotStates, Project
+from bots.models import Bot, BotChatMessageReactionRequest, BotChatMessageRequest, BotEvent, BotEventManager, BotEventTypes, BotMediaRequest, BotStates, Project
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +24,7 @@ UNSUPPORTED_PROJECT_RELATIONS = [
 
 
 class Command(BaseCommand):
-    help = "Deletes all data for an organization (bot data, credentials, API keys, webhook subscriptions), anonymizes and deactivates its users, and renames the organization and its projects. Only supports organizations whose projects contain nothing but bots, credentials, API keys and webhook subscriptions."
+    help = "Deletes all data for an organization (bot data, credentials, API keys, webhook subscriptions), strips identifying fields, chat and media requests and event metadata from its bots, anonymizes and deactivates its users, and renames the organization and its projects. Only supports organizations whose projects contain nothing but bots, credentials, API keys and webhook subscriptions."
 
     def add_arguments(self, parser):
         parser.add_argument("organization_id", type=int, help="Primary key of the organization to delete data for.")
@@ -52,7 +53,7 @@ class Command(BaseCommand):
 
         if options["dry_run"]:
             for project in projects:
-                logger.info(f"[DRY RUN] Project {project.object_id}: would delete data for {project.bots.exclude(state=BotStates.DATA_DELETED).count()} bots, {project.credentials.count()} credentials, {project.api_keys.count()} API keys, {project.webhook_subscriptions.count()} webhook subscriptions and {project.webhook_secrets.count()} webhook secrets")
+                logger.info(f"[DRY RUN] Project {project.object_id}: would delete data for {project.bots.exclude(state=BotStates.DATA_DELETED).count()} bots, strip identifying fields and event metadata from {project.bots.count()} bots, delete {BotMediaRequest.objects.filter(bot__project=project).count()} media requests and {BotChatMessageRequest.objects.filter(bot__project=project).count()} chat message requests, and delete {project.credentials.count()} credentials, {project.api_keys.count()} API keys, {project.webhook_subscriptions.count()} webhook subscriptions and {project.webhook_secrets.count()} webhook secrets")
             logger.info(f"[DRY RUN] Would anonymize and deactivate {organization.users.count()} users in organization {organization.id}, and rename the organization and its {len(projects)} projects")
             return
 
@@ -64,6 +65,22 @@ class Command(BaseCommand):
                 for bot in project.bots.exclude(state=BotStates.DATA_DELETED):
                     bot.delete_data()
                     logger.info(f"Deleted data for bot {bot.object_id}")
+
+                # Goes beyond delete_data, and covers bots whose data was deleted before this command ran
+                BotMediaRequest.objects.filter(bot__project=project).delete()
+                BotChatMessageReactionRequest.objects.filter(bot__project=project).delete()
+                BotChatMessageRequest.objects.filter(bot__project=project).delete()
+                BotEvent.objects.filter(bot__project=project).update(metadata={})
+
+                Bot.objects.filter(project=project).update(
+                    name=SHA256("name"),
+                    meeting_url=SHA256("meeting_url"),
+                    meeting_uuid=None,
+                    metadata=None,
+                    settings={},
+                    deduplication_key=None,
+                    zoom_rtms_stream_id=None,
+                )
 
                 project.credentials.all().delete()
                 project.api_keys.all().delete()

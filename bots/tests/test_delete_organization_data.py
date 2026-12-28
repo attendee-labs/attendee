@@ -1,3 +1,5 @@
+import hashlib
+
 from allauth.account.models import EmailAddress
 from allauth.socialaccount.models import SocialAccount
 from django.core.management import call_command
@@ -5,7 +7,7 @@ from django.core.management.base import CommandError
 from django.test import TestCase
 
 from accounts.models import Organization, User
-from bots.models import ApiKey, Bot, BotStates, Calendar, Credentials, Project, WebhookSubscription
+from bots.models import ApiKey, Bot, BotChatMessageRequest, BotChatMessageToOptions, BotEvent, BotEventTypes, BotMediaRequest, BotMediaRequestMediaTypes, BotStates, Calendar, Credentials, Project, WebhookSubscription
 
 
 class DeleteOrganizationDataCommandTestCase(TestCase):
@@ -42,6 +44,49 @@ class DeleteOrganizationDataCommandTestCase(TestCase):
         self.project.refresh_from_db()
         self.assertEqual(self.organization.name, f"Deleted organization {self.organization.id}")
         self.assertEqual(self.project.name, f"Deleted project {self.project.id}")
+
+    def test_strips_identifying_bot_data(self):
+        self.bot.meeting_uuid = "meeting-uuid"
+        self.bot.metadata = {"customer": "acme"}
+        self.bot.settings = {"recording_settings": {"format": "mp4"}}
+        self.bot.deduplication_key = "dedupe-key"
+        self.bot.first_heartbeat_timestamp = 1000
+        self.bot.last_heartbeat_timestamp = 4600
+        self.bot.save()
+        already_deleted_bot = Bot.objects.create(project=self.project, name="Old Bot", meeting_url="https://test.com/old", metadata={"customer": "acme"}, state=BotStates.DATA_DELETED)
+
+        BotMediaRequest.objects.create(bot=self.bot, text_to_speak="Hello everyone", media_type=BotMediaRequestMediaTypes.AUDIO)
+        BotChatMessageRequest.objects.create(bot=already_deleted_bot, to=BotChatMessageToOptions.SPECIFIC_USER, to_user_uuid="participant1", message="Hello!")
+        event = BotEvent.objects.create(
+            bot=self.bot,
+            old_state=BotStates.LEAVING,
+            new_state=BotStates.ENDED,
+            event_type=BotEventTypes.BOT_LEFT_MEETING,
+            metadata={"bot_duration_seconds": 3600, "credits_consumed": 1.0, "rtmp_destination_url": "rtmp://example.com/live/secret-key", "remover_name": "Alice", "error": "Something about Alice"},
+        )
+        old_event = BotEvent.objects.create(bot=already_deleted_bot, old_state=BotStates.READY, new_state=BotStates.JOINING, event_type=BotEventTypes.JOIN_REQUESTED, metadata={"source": "api", "error": "Something"})
+
+        call_command("delete_organization_data", self.organization.id)
+
+        for bot, name, meeting_url in [(self.bot, "Test Bot", "https://test.com/meeting"), (already_deleted_bot, "Old Bot", "https://test.com/old")]:
+            bot.refresh_from_db()
+            self.assertEqual(bot.state, BotStates.DATA_DELETED)
+            self.assertEqual(bot.name, hashlib.sha256(name.encode()).hexdigest())
+            self.assertEqual(bot.meeting_url, hashlib.sha256(meeting_url.encode()).hexdigest())
+            self.assertIsNone(bot.meeting_uuid)
+            self.assertIsNone(bot.metadata)
+            self.assertEqual(bot.settings, {})
+            self.assertIsNone(bot.deduplication_key)
+
+        self.assertEqual(self.bot.bot_duration_seconds(), 3600)
+        self.assertFalse(BotMediaRequest.objects.filter(bot__project=self.project).exists())
+        self.assertFalse(BotChatMessageRequest.objects.filter(bot__project=self.project).exists())
+
+        event.refresh_from_db()
+        self.assertEqual(event.metadata, {})
+        self.assertEqual(event.new_state, BotStates.ENDED)
+        old_event.refresh_from_db()
+        self.assertEqual(old_event.metadata, {})
 
     def test_dry_run_makes_no_changes(self):
         call_command("delete_organization_data", self.organization.id, "--dry-run")
