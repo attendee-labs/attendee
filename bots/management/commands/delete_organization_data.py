@@ -5,7 +5,6 @@ from allauth.account.models import EmailAddress
 from allauth.socialaccount.models import SocialAccount
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
-from django.db.models.functions import SHA256
 
 from accounts.models import Organization
 from bots.models import Bot, BotChatMessageReactionRequest, BotChatMessageRequest, BotEvent, BotEventManager, BotEventTypes, BotMediaRequest, BotStates, Project
@@ -73,8 +72,8 @@ class Command(BaseCommand):
                 BotEvent.objects.filter(bot__project=project).update(metadata={})
 
                 Bot.objects.filter(project=project).update(
-                    name=SHA256("name"),
-                    meeting_url=SHA256("meeting_url"),
+                    name="",
+                    meeting_url="",
                     meeting_uuid=None,
                     metadata=None,
                     settings={},
