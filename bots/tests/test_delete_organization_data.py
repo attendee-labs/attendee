@@ -1,5 +1,3 @@
-import hashlib
-
 from allauth.account.models import EmailAddress
 from allauth.socialaccount.models import SocialAccount
 from django.core.management import call_command
@@ -7,7 +5,7 @@ from django.core.management.base import CommandError
 from django.test import TestCase
 
 from accounts.models import Organization, User
-from bots.models import ApiKey, Bot, BotChatMessageRequest, BotChatMessageToOptions, BotEvent, BotEventTypes, BotMediaRequest, BotMediaRequestMediaTypes, BotStates, Calendar, Credentials, Project, WebhookSubscription
+from bots.models import ApiKey, AsyncTranscription, Bot, BotChatMessageRequest, BotChatMessageToOptions, BotEvent, BotEventTypes, BotMediaRequest, BotMediaRequestMediaTypes, BotStates, Calendar, Credentials, Project, Recording, RecordingStates, ThirdPartyTranscriptionJob, TranscriptionProviders, WebhookSubscription
 
 
 class DeleteOrganizationDataCommandTestCase(TestCase):
@@ -57,6 +55,9 @@ class DeleteOrganizationDataCommandTestCase(TestCase):
 
         BotMediaRequest.objects.create(bot=self.bot, text_to_speak="Hello everyone", media_type=BotMediaRequestMediaTypes.AUDIO)
         BotChatMessageRequest.objects.create(bot=already_deleted_bot, to=BotChatMessageToOptions.SPECIFIC_USER, to_user_uuid="participant1", message="Hello!")
+        recording = Recording.objects.create(bot=already_deleted_bot, recording_type=1, transcription_type=1, state=RecordingStates.COMPLETE)
+        AsyncTranscription.objects.create(recording=recording, settings={"transcription_settings": {"deepgram": {"keyterms": ["Alice"]}}})
+        ThirdPartyTranscriptionJob.objects.create(recording=recording, provider=TranscriptionProviders.ELEVENLABS, provider_job_id="job-123", provider_job_data={"transcription_id": "transcription-456"})
         event = BotEvent.objects.create(
             bot=self.bot,
             old_state=BotStates.LEAVING,
@@ -68,11 +69,11 @@ class DeleteOrganizationDataCommandTestCase(TestCase):
 
         call_command("delete_organization_data", self.organization.id)
 
-        for bot, name, meeting_url in [(self.bot, "Test Bot", "https://test.com/meeting"), (already_deleted_bot, "Old Bot", "https://test.com/old")]:
+        for bot in (self.bot, already_deleted_bot):
             bot.refresh_from_db()
             self.assertEqual(bot.state, BotStates.DATA_DELETED)
-            self.assertEqual(bot.name, hashlib.sha256(name.encode()).hexdigest())
-            self.assertEqual(bot.meeting_url, hashlib.sha256(meeting_url.encode()).hexdigest())
+            self.assertEqual(bot.name, "")
+            self.assertEqual(bot.meeting_url, "")
             self.assertIsNone(bot.meeting_uuid)
             self.assertIsNone(bot.metadata)
             self.assertEqual(bot.settings, {})
@@ -81,6 +82,8 @@ class DeleteOrganizationDataCommandTestCase(TestCase):
         self.assertEqual(self.bot.bot_duration_seconds(), 3600)
         self.assertFalse(BotMediaRequest.objects.filter(bot__project=self.project).exists())
         self.assertFalse(BotChatMessageRequest.objects.filter(bot__project=self.project).exists())
+        self.assertFalse(AsyncTranscription.objects.filter(recording=recording).exists())
+        self.assertFalse(ThirdPartyTranscriptionJob.objects.filter(recording=recording).exists())
 
         event.refresh_from_db()
         self.assertEqual(event.metadata, {})
