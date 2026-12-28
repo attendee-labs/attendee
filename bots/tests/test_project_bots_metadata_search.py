@@ -1,15 +1,16 @@
 from django.test import Client, TransactionTestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from accounts.models import Organization, User, UserRole
-from bots.models import Bot, Project, ProjectAccess, SessionTypes
+from bots.models import Bot, Calendar, CalendarEvent, CalendarPlatform, Project, ProjectAccess, SessionTypes
 
 
 class ProjectBotsMetadataSearchTest(TransactionTestCase):
     """Tests for the ProjectBotsView search field and metadata key/value filtering.
 
-    The free-text ``search`` field matches a bot's object_id, meeting_url, and
-    name. Metadata is filtered separately via parallel ``metadata_key`` /
+    The free-text ``search`` field matches a bot's object_id, meeting_url,
+    name, and calendar event name. Metadata is filtered separately via parallel ``metadata_key`` /
     ``metadata_value`` GET parameters, each of which must match a key/value pair
     exactly in the bot's metadata JSON.
     """
@@ -58,7 +59,19 @@ class ProjectBotsMetadataSearchTest(TransactionTestCase):
     def _ids(self, response):
         return {bot.object_id for bot in response.context["bots"]}
 
-    # --- Free-text search (object_id, meeting_url, name) ---
+    def _attach_calendar_event(self, bot, name):
+        calendar = Calendar.objects.create(project=self.project, platform=CalendarPlatform.GOOGLE, client_id="client_id")
+        bot.calendar_event = CalendarEvent.objects.create(
+            calendar=calendar,
+            platform_uuid="event_1",
+            name=name,
+            start_time=timezone.now(),
+            end_time=timezone.now(),
+            raw={},
+        )
+        bot.save()
+
+    # --- Free-text search (object_id, meeting_url, name, calendar event name) ---
 
     def test_search_matches_name(self):
         response = self.client.get(self.url, {"search": "Web bot"})
@@ -73,6 +86,11 @@ class ProjectBotsMetadataSearchTest(TransactionTestCase):
         response = self.client.get(self.url, {"search": self.bot_api.object_id})
         self.assertEqual(self._ids(response), {self.bot_api.object_id})
 
+    def test_search_matches_calendar_event_name(self):
+        self._attach_calendar_event(self.bot_web, "Weekly Planning")
+        response = self.client.get(self.url, {"search": "weekly plan"})
+        self.assertEqual(self._ids(response), {self.bot_web.object_id})
+
     def test_search_does_not_match_metadata_value(self):
         # Metadata values are not part of the free-text search.
         response = self.client.get(self.url, {"search": "us-east"})
@@ -86,6 +104,18 @@ class ProjectBotsMetadataSearchTest(TransactionTestCase):
     def test_search_no_match_returns_empty(self):
         response = self.client.get(self.url, {"search": "nonexistent-value"})
         self.assertEqual(self._ids(response), set())
+
+    # --- Meeting name column ---
+
+    def test_meeting_name_column_shown_for_calendar_bots(self):
+        self._attach_calendar_event(self.bot_web, "Weekly Planning")
+        response = self.client.get(self.url)
+        self.assertContains(response, "<th>Meeting Name</th>", html=True)
+        self.assertContains(response, '<small class="bot-name" title="Weekly Planning">Weekly Planning</small>', count=1, html=True)
+
+    def test_meeting_name_column_hidden_without_calendar_bots(self):
+        response = self.client.get(self.url)
+        self.assertNotContains(response, "<th>Meeting Name</th>", html=True)
 
     # --- Metadata key/value filtering ---
 
