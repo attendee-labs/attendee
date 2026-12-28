@@ -781,9 +781,8 @@ class WebBotAdapter(BotAdapter):
         return {}
 
     def start_virtual_display(self):
-        virtual_display = Display(visible=0, size=(1930, 1090), use_xauth=True)
-        virtual_display.start()
-        return virtual_display
+        self.display = Display(visible=0, size=(1930, 1090), use_xauth=True)
+        self.display.start()
 
     def room_sync_js_library_paths(self, current_dir):
         if self.room_sync_source_participant_configuration:
@@ -1071,7 +1070,7 @@ class WebBotAdapter(BotAdapter):
         self.display_var_for_debug_recording = os.environ.get("DISPLAY")
         if os.environ.get("DISPLAY") is None:
             # Create virtual display only if no real display is available
-            self.display = self.start_virtual_display()
+            self.start_virtual_display()
             self.display_var_for_debug_recording = self.display.new_display_var
 
         if self.should_create_debug_recording:
