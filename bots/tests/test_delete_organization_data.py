@@ -91,6 +91,51 @@ class DeleteOrganizationDataCommandTestCase(TestCase):
         old_event.refresh_from_db()
         self.assertEqual(old_event.metadata, {})
 
+    def test_leaves_other_organizations_untouched(self):
+        other_organization = Organization.objects.create(name="Other Org")
+        other_project = Project.objects.create(organization=other_organization, name="Other Project")
+        other_bot = Bot.objects.create(project=other_project, name="Other Bot", meeting_url="https://test.com/other", metadata={"customer": "other"}, state=BotStates.ENDED)
+        other_event = BotEvent.objects.create(bot=other_bot, old_state=BotStates.READY, new_state=BotStates.JOINING, event_type=BotEventTypes.JOIN_REQUESTED, metadata={"source": "api"})
+        BotMediaRequest.objects.create(bot=other_bot, text_to_speak="Hello everyone", media_type=BotMediaRequestMediaTypes.AUDIO)
+        BotChatMessageRequest.objects.create(bot=other_bot, to=BotChatMessageToOptions.SPECIFIC_USER, to_user_uuid="participant1", message="Hello!")
+        other_recording = Recording.objects.create(bot=other_bot, recording_type=1, transcription_type=1, state=RecordingStates.COMPLETE)
+        AsyncTranscription.objects.create(recording=other_recording)
+        ThirdPartyTranscriptionJob.objects.create(recording=other_recording, provider=TranscriptionProviders.ELEVENLABS, provider_job_id="other-job")
+        ApiKey.create(project=other_project, name="Other Key")
+        Credentials.objects.create(project=other_project, credential_type=Credentials.CredentialTypes.DEEPGRAM)
+        WebhookSubscription.objects.create(project=other_project, url="https://example.com/other-webhook")
+        other_user = User.objects.create_user(username="otheruser", email="other@example.com", password="password", first_name="Other", last_name="User", organization=other_organization)
+        EmailAddress.objects.create(user=other_user, email="other@example.com", verified=True, primary=True)
+        SocialAccount.objects.create(user=other_user, provider="google", uid="other-google-uid")
+
+        call_command("delete_organization_data", self.organization.id)
+
+        other_bot.refresh_from_db()
+        self.assertEqual(other_bot.state, BotStates.ENDED)
+        self.assertEqual(other_bot.name, "Other Bot")
+        self.assertEqual(other_bot.meeting_url, "https://test.com/other")
+        self.assertEqual(other_bot.metadata, {"customer": "other"})
+        other_event.refresh_from_db()
+        self.assertEqual(other_event.metadata, {"source": "api"})
+        self.assertTrue(BotMediaRequest.objects.filter(bot=other_bot).exists())
+        self.assertTrue(BotChatMessageRequest.objects.filter(bot=other_bot).exists())
+        self.assertTrue(AsyncTranscription.objects.filter(recording=other_recording).exists())
+        self.assertTrue(ThirdPartyTranscriptionJob.objects.filter(recording=other_recording).exists())
+        self.assertTrue(ApiKey.objects.filter(project=other_project).exists())
+        self.assertTrue(Credentials.objects.filter(project=other_project).exists())
+        self.assertTrue(WebhookSubscription.objects.filter(project=other_project).exists())
+
+        other_user.refresh_from_db()
+        self.assertEqual(other_user.email, "other@example.com")
+        self.assertTrue(other_user.is_active)
+        self.assertTrue(EmailAddress.objects.filter(user=other_user).exists())
+        self.assertTrue(SocialAccount.objects.filter(user=other_user).exists())
+
+        other_organization.refresh_from_db()
+        other_project.refresh_from_db()
+        self.assertEqual(other_organization.name, "Other Org")
+        self.assertEqual(other_project.name, "Other Project")
+
     def test_dry_run_makes_no_changes(self):
         call_command("delete_organization_data", self.organization.id, "--dry-run")
 
