@@ -34,6 +34,7 @@ class DeleteOrganizationDataCommandTestCase(TestCase):
         self.assertEqual(self.user.last_name, "")
         self.assertRegex(self.user.email, r"^deleted-[0-9a-f-]{36}@example\.invalid$")
         self.assertFalse(self.user.is_active)
+        self.assertFalse(self.user.has_usable_password())
         self.assertFalse(EmailAddress.objects.filter(user=self.user).exists())
         self.assertFalse(SocialAccount.objects.filter(user=self.user).exists())
 
@@ -56,6 +57,7 @@ class DeleteOrganizationDataCommandTestCase(TestCase):
         self.assertEqual(self.user.last_name, "User")
         self.assertEqual(self.user.email, "test@example.com")
         self.assertTrue(self.user.is_active)
+        self.assertTrue(self.user.check_password("password"))
         self.assertTrue(EmailAddress.objects.filter(user=self.user).exists())
         self.assertTrue(SocialAccount.objects.filter(user=self.user).exists())
 

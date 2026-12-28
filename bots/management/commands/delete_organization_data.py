@@ -77,7 +77,8 @@ class Command(BaseCommand):
                 user.first_name = ""
                 user.last_name = ""
                 user.is_active = False
-                user.save(update_fields=["email", "first_name", "last_name", "is_active"])
+                user.set_unusable_password()
+                user.save(update_fields=["email", "first_name", "last_name", "is_active", "password"])
 
             for project in projects:
                 Project.objects.filter(id=project.id).update(name=f"Deleted project {project.id}")
