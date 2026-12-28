@@ -949,7 +949,7 @@ class TestGetTranscriptForAsyncTranscription(AsyncTranscriptionTestCase):
 
     def setUp(self):
         super().setUp()
-        self.api_key, self.api_key_plain = ApiKey.create(project=self.project, name="Test API Key")
+        self.api_key, self.api_key_plain = ApiKey.create(project=self.project, name="Test API Key", created_by=None)
         self.client = Client()
 
     def _create_async_transcription(self, state, failure_data=None):

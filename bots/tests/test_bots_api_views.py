@@ -29,8 +29,8 @@ class BotListViewTest(TransactionTestCase):
         self.project_a = Project.objects.create(name="Project A", organization=self.organization_a)
         self.project_b = Project.objects.create(name="Project B", organization=self.organization_b)
 
-        self.api_key_a, self.api_key_a_plain = ApiKey.create(project=self.project_a, name="API Key A")
-        self.api_key_b, self.api_key_b_plain = ApiKey.create(project=self.project_b, name="API Key B")
+        self.api_key_a, self.api_key_a_plain = ApiKey.create(project=self.project_a, name="API Key A", created_by=None)
+        self.api_key_b, self.api_key_b_plain = ApiKey.create(project=self.project_b, name="API Key B", created_by=None)
 
         # Create bots with different join_at times
         now = timezone.now()
@@ -283,7 +283,7 @@ class TranscriptSplitOnTurnsViewTest(TransactionTestCase):
         # Create organization, project, and API key
         self.organization = Organization.objects.create(name="Test Organization")
         self.project = Project.objects.create(name="Test Project", organization=self.organization)
-        self.api_key, self.api_key_plain = ApiKey.create(project=self.project, name="Test API Key")
+        self.api_key, self.api_key_plain = ApiKey.create(project=self.project, name="Test API Key", created_by=None)
 
         # Create bot
         self.bot = Bot.objects.create(

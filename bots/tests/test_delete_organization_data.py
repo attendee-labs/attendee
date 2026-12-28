@@ -13,10 +13,10 @@ class DeleteOrganizationDataCommandTestCase(TestCase):
         self.organization = Organization.objects.create(name="Test Org")
         self.project = Project.objects.create(organization=self.organization, name="Test Project")
         self.bot = Bot.objects.create(project=self.project, name="Test Bot", meeting_url="https://test.com/meeting", state=BotStates.ENDED)
-        ApiKey.create(project=self.project, name="Test Key")
         Credentials.objects.create(project=self.project, credential_type=Credentials.CredentialTypes.DEEPGRAM)
         WebhookSubscription.objects.create(project=self.project, url="https://example.com/webhook")
         self.user = User.objects.create_user(username="testuser", email="test@example.com", password="password", first_name="Test", last_name="User", organization=self.organization)
+        ApiKey.create(project=self.project, name="Test Key", created_by=self.user)
         EmailAddress.objects.create(user=self.user, email="test@example.com", verified=True, primary=True)
         SocialAccount.objects.create(user=self.user, provider="google", uid="google-uid")
 
@@ -101,10 +101,10 @@ class DeleteOrganizationDataCommandTestCase(TestCase):
         other_recording = Recording.objects.create(bot=other_bot, recording_type=1, transcription_type=1, state=RecordingStates.COMPLETE)
         AsyncTranscription.objects.create(recording=other_recording)
         ThirdPartyTranscriptionJob.objects.create(recording=other_recording, provider=TranscriptionProviders.ELEVENLABS, provider_job_id="other-job")
-        ApiKey.create(project=other_project, name="Other Key")
         Credentials.objects.create(project=other_project, credential_type=Credentials.CredentialTypes.DEEPGRAM)
         WebhookSubscription.objects.create(project=other_project, url="https://example.com/other-webhook")
         other_user = User.objects.create_user(username="otheruser", email="other@example.com", password="password", first_name="Other", last_name="User", organization=other_organization)
+        ApiKey.create(project=other_project, name="Other Key", created_by=other_user)
         EmailAddress.objects.create(user=other_user, email="other@example.com", verified=True, primary=True)
         SocialAccount.objects.create(user=other_user, provider="google", uid="other-google-uid")
 
