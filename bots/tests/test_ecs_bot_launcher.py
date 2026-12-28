@@ -9,7 +9,7 @@ import boto3
 from botocore.exceptions import NoCredentialsError, ReadTimeoutError
 from botocore.stub import ANY, Stubber
 from django.core.exceptions import ImproperlyConfigured
-from django.test import TestCase, override_settings
+from django.test import TestCase, override_settings, tag
 
 from bots.bot_launchers import launcher_for_this_bot
 from bots.bot_launchers.bot_launcher import BotTerminationError
@@ -33,6 +33,7 @@ ECS_ENV = {
 }
 
 
+@tag("others_1_tests")
 class EcsBotLauncherTest(TestCase):
     def setUp(self):
         organization = Organization.objects.create(name="Test Org")

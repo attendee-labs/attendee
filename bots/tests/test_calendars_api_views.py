@@ -1,7 +1,7 @@
 from datetime import timedelta
 from urllib.parse import urlencode
 
-from django.test import Client, TransactionTestCase
+from django.test import Client, TransactionTestCase, tag
 from django.utils import timezone
 from rest_framework import status
 
@@ -16,6 +16,7 @@ from bots.models import (
 )
 
 
+@tag("others_1_tests")
 class CalendarEventListViewTest(TransactionTestCase):
     """Tests for CalendarEventListView API endpoint."""
 

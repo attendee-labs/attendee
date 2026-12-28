@@ -1,12 +1,13 @@
 from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse
-from django.test import Client, TransactionTestCase
+from django.test import Client, TransactionTestCase, tag
 from django.urls import reverse
 
 from accounts.models import Organization, User, UserRole
 from bots.models import Project, ProjectAccess
 
 
+@tag("others_1_tests")
 class AdminRoleIntegrationTest(TransactionTestCase):
     """Integration tests for admin-restricted endpoints"""
 

@@ -1,4 +1,4 @@
-from django.test import Client, TransactionTestCase, override_settings
+from django.test import Client, TransactionTestCase, override_settings, tag
 from django.urls import reverse
 from django.utils import timezone
 
@@ -6,6 +6,7 @@ from accounts.models import Organization, User, UserRole
 from bots.models import ApiKey, Project, ProjectAccess
 
 
+@tag("others_1_tests")
 class UserManagementIntegrationTest(TransactionTestCase):
     """Integration tests for user management functionality"""
 

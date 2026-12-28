@@ -1035,6 +1035,9 @@ class Bot(models.Model):
         # Delete all chat messages
         self.chat_messages.all().delete()
 
+        # Delete all chat message requests, since they contain the message text and recipient
+        self.chat_message_requests.all().delete()
+
         # Delete all webhook delivery attempts that have a trigger other than BOT_STATE_CHANGE, since these contain sensitive data
         webhook_delivery_attempts_with_sensitive_data = self.webhook_delivery_attempts.exclude(webhook_trigger_type=WebhookTriggerTypes.BOT_STATE_CHANGE)
         webhook_delivery_attempts_with_sensitive_data.delete()

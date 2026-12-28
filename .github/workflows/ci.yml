@@ -9,23 +9,44 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels that PR's outdated run. Runs on main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # Docker build cache for the slow parts of the Dockerfile (system packages, Chrome, Python packages).
+  # Only used to speed up the test jobs' builds. Published by publish-ci-build-cache.yml, which must use the same name.
+  CI_BUILD_CACHE: ghcr.io/${{ github.repository }}-ci-build-cache:latest
+
 jobs:
   test:
     name: "Tests: ${{ matrix.test_suite }}"
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
         include:
-          - test_suite: zoom
-            test_args: "--tag zoom_tests"
+          - test_suite: zoom_1
+            test_args: "--tag zoom_1_tests"
+          # Every other Zoom test runs here, so new ones are never skipped.
+          - test_suite: zoom_2
+            test_args: "--tag zoom_tests --exclude-tag zoom_1_tests"
           - test_suite: google_meet
             test_args: "--tag google_meet_tests"
-          - test_suite: teams_and_zoom_web
-            test_args: "--tag teams_tests --tag zoom_web_tests"
-          - test_suite: others
-            test_args: "--exclude-tag zoom_tests --exclude-tag google_meet_tests --exclude-tag teams_tests --exclude-tag zoom_web_tests"
+          - test_suite: teams
+            test_args: "--tag teams_tests"
+          - test_suite: zoom_web
+            test_args: "--tag zoom_web_tests"
+          - test_suite: others_1
+            test_args: "--tag others_1_tests"
+          # Everything untagged runs here, so new tests are never skipped.
+          - test_suite: others_2
+            test_args: "--exclude-tag zoom_tests --exclude-tag google_meet_tests --exclude-tag teams_tests --exclude-tag zoom_web_tests --exclude-tag others_1_tests"
 
     services:
       postgres:
@@ -38,9 +59,9 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd pg_isready
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 15
 
       redis:
         image: redis:7-alpine
@@ -48,18 +69,44 @@ jobs:
           - 6379:6379
         options: >-
           --health-cmd "redis-cli ping"
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 15
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # The database is thrown away after the run, so it doesn't need to survive a crash.
+      - name: Turn off Postgres durability
+        run: |
+          docker exec ${{ job.services.postgres.id }} psql -v ON_ERROR_STOP=1 -U attendee_test_user -d attendee_test \
+            -c "ALTER SYSTEM SET fsync = off" \
+            -c "ALTER SYSTEM SET synchronous_commit = off" \
+            -c "ALTER SYSTEM SET full_page_writes = off" \
+            -c "SELECT pg_reload_conf()"
+
+      # Docker reuses every published layer that still matches and rebuilds the rest.
+      # Building with the default builder also avoids exporting and reloading the whole image, which takes about a minute.
+      - name: Build Docker image using the published build cache
+        id: published_cache
+        run: |
+          if echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin \
+            && docker manifest inspect "$CI_BUILD_CACHE" > /dev/null; then
+            docker build --cache-from "type=registry,ref=$CI_BUILD_CACHE" -t attendee-test:latest .
+            echo "used=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Can't read the published build cache, using the GitHub Actions cache instead."
+          fi
 
       - name: Set up Docker Buildx
+        if: steps.published_cache.outputs.used != 'true'
         uses: docker/setup-buildx-action@v4
 
       - name: Build and cache Docker image
+        if: steps.published_cache.outputs.used != 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -89,17 +136,13 @@ jobs:
   lint:
     name: Run linting
     runs-on: ubuntu-latest
-    needs: test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
-          cache: 'pip'
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+      - name: Install ruff
+        run: pip install "$(grep -E '^ruff==' requirements.txt)"
       - name: Ruff lint (GitHub annotations)
         run: |
           echo "::group::ruff check"

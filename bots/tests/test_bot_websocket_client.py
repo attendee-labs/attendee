@@ -22,6 +22,12 @@ class TestBotWebsocketClient(unittest.TestCase):
         if self.client:
             self.client.cleanup()
 
+    def wait_until(self, condition, timeout=10):
+        """Wait for a background thread to make condition() true. Returns early, so the timeout can be generous."""
+        deadline = time.monotonic() + timeout
+        while not condition() and time.monotonic() < deadline:
+            time.sleep(0.01)
+
     # --------------------------------------------------------------------- #
     #  Initialization tests                                                 #
     # --------------------------------------------------------------------- #
@@ -402,7 +408,7 @@ class TestBotWebsocketClient(unittest.TestCase):
 
         # Start connection
         self.client.start()
-        time.sleep(0.1)
+        self.wait_until(lambda: self.client.connection_state == BotWebsocketClient.CONNECTED)
 
         # Should be connected
         self.assertEqual(self.client.connection_state, BotWebsocketClient.CONNECTED)
@@ -412,7 +418,7 @@ class TestBotWebsocketClient(unittest.TestCase):
         self.client.send_async(test_message)
 
         # Wait for send loop to process
-        time.sleep(0.1)
+        self.wait_until(lambda: mock_websocket.send.call_args is not None)
 
         # Message should have been sent
         mock_websocket.send.assert_called_with(json.dumps(test_message))

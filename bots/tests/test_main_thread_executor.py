@@ -3,6 +3,7 @@ import time
 import unittest
 
 import gi
+from django.test import tag
 
 gi.require_version("GLib", "2.0")
 import os
@@ -77,6 +78,7 @@ class IsolatedProcessTestCase(unittest.TestCase):
         return result
 
 
+@tag("others_1_tests")
 class TestMainThreadExecutor(IsolatedProcessTestCase):
     """Exercises MainThreadExecutor against a real GLib main loop running on its own thread."""
 

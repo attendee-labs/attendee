@@ -681,18 +681,24 @@ class IsGlobalWebhookRateLimitReachedTest(TransactionTestCase):
     def test_reached_when_over_limit(self):
         from bots.tasks.deliver_webhook_task import is_global_webhook_rate_limit_reached
 
-        for _ in range(3):
-            self.assertFalse(is_global_webhook_rate_limit_reached())
-        self.assertTrue(is_global_webhook_rate_limit_reached())
+        # Freeze the clock so that all calls land in the same one-second bucket
+        with patch("bots.tasks.deliver_webhook_task.time") as mock_time:
+            mock_time.time.return_value = time_module.time()
+            for _ in range(3):
+                self.assertFalse(is_global_webhook_rate_limit_reached())
+            self.assertTrue(is_global_webhook_rate_limit_reached())
 
     @override_settings(GLOBAL_WEBHOOK_DELIVERIES_PER_SECOND_RATE_LIMIT=2)
     def test_resets_in_next_time_bucket(self):
         from bots.tasks.deliver_webhook_task import is_global_webhook_rate_limit_reached
 
-        for _ in range(2):
-            self.assertFalse(is_global_webhook_rate_limit_reached())
-        self.assertTrue(is_global_webhook_rate_limit_reached())
-
+        # Freeze the clock so that the calls land in the time buckets we intend
         with patch("bots.tasks.deliver_webhook_task.time") as mock_time:
-            mock_time.time.return_value = time_module.time() + 2
+            now = time_module.time()
+            mock_time.time.return_value = now
+            for _ in range(2):
+                self.assertFalse(is_global_webhook_rate_limit_reached())
+            self.assertTrue(is_global_webhook_rate_limit_reached())
+
+            mock_time.time.return_value = now + 2
             self.assertFalse(is_global_webhook_rate_limit_reached())

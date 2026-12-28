@@ -2,7 +2,7 @@ import base64
 import json
 from datetime import datetime, timezone
 
-from django.test import Client, TransactionTestCase
+from django.test import Client, TransactionTestCase, tag
 from rest_framework import status
 
 from accounts.models import Organization
@@ -33,6 +33,7 @@ from bots.models import (
 )
 
 
+@tag("others_1_tests")
 class BotApiObjectAccessIntegrationTest(TransactionTestCase):
     """Integration tests for API object access control in bots_api_views.py"""
 

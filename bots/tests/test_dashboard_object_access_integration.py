@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from django.core.exceptions import PermissionDenied
 from django.http import Http404
-from django.test import Client, TransactionTestCase
+from django.test import Client, TransactionTestCase, tag
 from django.urls import reverse
 
 from accounts.models import Organization, User, UserRole
@@ -43,6 +43,7 @@ from bots.projects_views import (
 )
 
 
+@tag("others_1_tests")
 class ObjectAccessIntegrationTest(TransactionTestCase):
     """Integration tests for object access control in projects_views.py"""
 
