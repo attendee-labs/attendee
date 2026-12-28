@@ -736,7 +736,7 @@ class ProjectBotsView(LoginRequiredMixin, ProjectUrlContextMixin, ListView):
         # Apply search filter if provided
         search_query = self.request.GET.get("search", "").strip()
         if search_query:
-            queryset = queryset.filter(models.Q(object_id__icontains=search_query) | models.Q(meeting_url__icontains=search_query) | models.Q(name__icontains=search_query))
+            queryset = queryset.filter(models.Q(object_id__icontains=search_query) | models.Q(meeting_url__icontains=search_query) | models.Q(name__icontains=search_query) | models.Q(calendar_event__name__icontains=search_query))
 
         # Apply metadata key/value filters if provided. Each non-empty key/value
         # pair must match exactly in the bot's metadata JSON.
@@ -809,7 +809,7 @@ class ProjectBotsView(LoginRequiredMixin, ProjectUrlContextMixin, ListView):
         latest_event_sub_type = latest_event_subquery_base.values("event_sub_type")[:1]
 
         # Apply annotations and ordering
-        queryset = queryset.annotate(last_event_type=models.Subquery(latest_event_type), last_event_sub_type=models.Subquery(latest_event_sub_type)).order_by("-created_at")
+        queryset = queryset.annotate(last_event_type=models.Subquery(latest_event_type), last_event_sub_type=models.Subquery(latest_event_sub_type), calendar_event_name=models.F("calendar_event__name")).order_by("-created_at")
 
         return queryset
 
@@ -833,6 +833,9 @@ class ProjectBotsView(LoginRequiredMixin, ProjectUrlContextMixin, ListView):
 
         # Check if any bots in the current page have a join_at value
         context["has_scheduled_bots"] = any(bot.join_at is not None for bot in context["bots"])
+
+        # Check if any bots in the current page have a calendar event name
+        context["has_calendar_event_names"] = any(bot.calendar_event_name for bot in context["bots"])
 
         # Only iterates over the paginated page (<= 20)
         for bot in context["bots"]:

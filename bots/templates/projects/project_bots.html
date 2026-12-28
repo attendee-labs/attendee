@@ -93,7 +93,7 @@
                     <div class="col-md-12 d-flex flex-wrap filter-item">
                         <div class="me-4" style="display: inline-flex; white-space: nowrap; align-items: center;">
                             <label for="search" class="form-label me-2 mb-0" style="flex-shrink: 0;">Search</label>
-                            <input type="text" class="form-control form-control-sm" id="search" name="search" value="{{ filter_params.search }}" placeholder="ID, Meeting URL, Name">
+                            <input type="text" class="form-control form-control-sm" id="search" name="search" value="{{ filter_params.search }}" placeholder="ID, Meeting URL, Name, Meeting Name">
                         </div>
 
                         <div class="me-4" style="border-left: 1px solid #dee2e6; height: 24px; align-self: center;"></div>
@@ -224,6 +224,7 @@
                         <th>ID</th>
                         {% if session_type == SessionTypes.BOT %}
                             <th>Name</th>
+                            {% if has_calendar_event_names %}<th>Meeting Name</th>{% endif %}
                             <th>Meeting URL</th>
                         {% endif %}
                         <th>Status</th>
@@ -248,6 +249,9 @@
                         <td><small>{{ bot.object_id }}</small></td>
                         {% if session_type == SessionTypes.BOT %}
                             <td><small class="bot-name">{{ bot.name }}</small></td>
+                            {% if has_calendar_event_names %}
+                            <td><small class="bot-name" title="{{ bot.calendar_event_name|default:"" }}">{{ bot.calendar_event_name|default:"-" }}</small></td>
+                            {% endif %}
                             <td><span class="meeting-url" title="{{ bot.meeting_url }}">{{ bot.meeting_url }}</span></td>
                         {% endif %}
                         <td>
