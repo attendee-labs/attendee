@@ -7,7 +7,7 @@ from django.test import Client, TransactionTestCase
 from django.test.utils import CaptureQueriesContext, override_settings
 from rest_framework import status
 
-from bots.models import ApiKey, AudioChunk, Bot, BotDebugScreenshot, BotEvent, BotEventTypes, BotStates, ChatMessage, ChatMessageToOptions, Organization, Participant, ParticipantEvent, ParticipantEventTypes, Project, Recording, RecordingStates, Utterance, WebhookDeliveryAttempt, WebhookSubscription, WebhookTriggerTypes
+from bots.models import ApiKey, AudioChunk, Bot, BotChatMessageRequest, BotChatMessageToOptions, BotDebugScreenshot, BotEvent, BotEventTypes, BotStates, ChatMessage, ChatMessageToOptions, Organization, Participant, ParticipantEvent, ParticipantEventTypes, Project, Recording, RecordingStates, Utterance, WebhookDeliveryAttempt, WebhookSubscription, WebhookTriggerTypes
 
 
 def mock_file_field_delete_sets_name_to_none(instance, save=True):
@@ -121,6 +121,10 @@ class TestBotDataDeletion(TransactionTestCase):
         self.chat_message1 = ChatMessage.objects.create(bot=self.bot1, to=ChatMessageToOptions.ONLY_BOT, participant=self.participant1, text="Hello, world!", timestamp=1000)
         self.chat_message2 = ChatMessage.objects.create(bot=self.bot2, to=ChatMessageToOptions.EVERYONE, participant=self.participant2, text="Hello, world!", timestamp=1000)
 
+        # Create chat message requests for each bot
+        self.chat_message_request1 = BotChatMessageRequest.objects.create(bot=self.bot1, to=BotChatMessageToOptions.SPECIFIC_USER, to_user_uuid="participant1", message="Hello, participant 1!")
+        self.chat_message_request2 = BotChatMessageRequest.objects.create(bot=self.bot2, to=BotChatMessageToOptions.SPECIFIC_USER, to_user_uuid="participant2", message="Hello, participant 2!")
+
         # Create bot events and debug screenshots for each bot
         self.event1 = BotEvent.objects.create(bot=self.bot1, old_state=BotStates.ENDED, new_state=BotStates.ENDED, event_type=BotEventTypes.BOT_JOINED_MEETING)
         self.event2 = BotEvent.objects.create(bot=self.bot2, old_state=BotStates.ENDED, new_state=BotStates.ENDED, event_type=BotEventTypes.BOT_JOINED_MEETING)
@@ -159,6 +163,7 @@ class TestBotDataDeletion(TransactionTestCase):
         self.assertEqual(AudioChunk.objects.filter(recording__bot=self.bot1).count(), 0)
         self.assertEqual(Utterance.objects.filter(recording__bot=self.bot1).count(), 0)
         self.assertEqual(ChatMessage.objects.filter(bot=self.bot1).count(), 0)
+        self.assertEqual(BotChatMessageRequest.objects.filter(bot=self.bot1).count(), 0)
         self.assertEqual(BotDebugScreenshot.objects.filter(bot_event__bot=self.bot1).count(), 0)
         self.assertIn(self.screenshot1.file.name, self.deleted_file_names)
         self.assertNotIn(self.screenshot2.file.name, self.deleted_file_names)
@@ -178,6 +183,7 @@ class TestBotDataDeletion(TransactionTestCase):
         self.assertEqual(AudioChunk.objects.filter(recording__bot=self.bot2).count(), 1)
         self.assertEqual(Utterance.objects.filter(recording__bot=self.bot2).count(), 1)
         self.assertEqual(ChatMessage.objects.filter(bot=self.bot2).count(), 1)
+        self.assertEqual(BotChatMessageRequest.objects.filter(bot=self.bot2).count(), 1)
         self.assertEqual(BotDebugScreenshot.objects.filter(bot_event__bot=self.bot2).count(), 1)
         self.assertEqual(ParticipantEvent.objects.filter(participant__bot=self.bot2).count(), 2)
         self.assertEqual(WebhookSubscription.objects.filter(bot=self.bot2).count(), 1)
