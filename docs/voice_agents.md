@@ -68,9 +68,7 @@ Provide both `url` and `screenshare_url` to display one webpage through the bot'
 }
 ```
 
-- The two webpages are loaded in separate browsers, so they do not share cookies or local storage. If they need to stay in sync, coordinate them through your backend.
-- While both are displayed, the screenshare is streamed at 5 frames per second, which suits slides and documents better than video.
-- The audio of both webpages is played in the meeting, and both receive the meeting audio through the microphone. Usually only one of them should be a voice agent.
+The audio of both webpages is played in the meeting, and both receive the meeting audio through the microphone. Usually only one of them should be a voice agent.
 
 ## Changing the webpages during the meeting
 
