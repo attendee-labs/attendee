@@ -1269,6 +1269,13 @@ class Bot(models.Model):
         else:
             return None
 
+    def voice_agent_additional_screenshare_url(self):
+        # With both urls, voice_agent_url() is the webcam one and the screenshare one is shown alongside it
+        voice_agent_settings = self.settings.get("voice_agent_settings", {}) or {}
+        if not voice_agent_settings.get("url", None):
+            return None
+        return voice_agent_settings.get("screenshare_url", None)
+
     def should_launch_bot_pod_with_runner_pool(self):
         if os.getenv("USE_BOT_RUNNER_POOL", "false") != "true":
             return False

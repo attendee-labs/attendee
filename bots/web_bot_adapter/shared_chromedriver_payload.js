@@ -406,9 +406,11 @@ class BotVideoOutputStream {
      *   virtual mic pipeline as playPCMAudio / playVideo.
      *
      * @param {MediaStream} mediaStream
+     * @param {Object} [options]
+     * @param {boolean} [options.videoOnly=false] - Leave the bot's audio and mic alone
      * @returns {Promise<void>}
      */
-    async playMediaStream(mediaStream) {
+    async playMediaStream(mediaStream, { videoOnly = false } = {}) {
         if (!(mediaStream instanceof MediaStream)) {
             throw new Error("playMediaStream: mediaStream must be a MediaStream.");
         }
@@ -428,6 +430,13 @@ class BotVideoOutputStream {
             this.videoElement.srcObject = mediaStream;
             this.videoElement.loop = false;
             this.videoElement.autoplay = true;
+
+            if (videoOnly) {
+                await this.videoElement.play();
+                this.ensureInputOn();
+                this._startVideoDrawingLoop();
+                return;
+            }
 
             ///---- NOT SURE IF WE NEED THIS
             this.createSourceAudioTrack();
@@ -464,9 +473,14 @@ class BotVideoOutputStream {
         }
     }
 
-    async stopMediaStream() {
+    async stopMediaStream({ videoOnly = false } = {}) {
         this._stopVideoPlayback();
-        this.stopMicFollowingAudio();
+        if (!videoOnly) {
+            this.stopMicFollowingAudio();
+            // Otherwise the stream's audio would be heard twice once it plays through the other output
+            this.mediaStreamAudioSource?.disconnect();
+            this.mediaStreamAudioSource = null;
+        }
 
         // If we had an image, display it again keep the input on if not turn it off
         if (this.lastImageBytes) {
@@ -544,6 +558,9 @@ class BotOutputManager {
         this.botOutputMediaStream = null;
         this.botOutputMediaStreamOutputDestination = null;
         this.botOutputMediaStreamIsReadyInterval = null;
+
+        // Set while a second webpage is shown through the screenshare, alongside the bot output media stream in the webcam
+        this.additionalScreensharePeerConnection = null;
 
         // Webcam video output stream
         this.webcamVideoOutputStream = new BotVideoOutputStream({
@@ -1033,6 +1050,46 @@ class BotOutputManager {
         
         // Start latency measurement for the bot output peer connection
         this.startLatencyMeter(this.botOutputPeerConnection, "bot-output");
+    }
+
+    // The additional screenshare is a second webpage, shown while the bot output media stream is shown in the webcam.
+    // It only has video: the webpage streamer mixes its sound into the bot output media stream's audio.
+    async getAdditionalScreenshareOffer() {
+        try {
+            this.additionalScreensharePeerConnection?.close();
+            const pc = new RTCPeerConnection();
+            this.additionalScreensharePeerConnection = pc;
+            pc.addTransceiver('video', { direction: 'recvonly' });
+            await pc.setLocalDescription(await pc.createOffer());
+            return { sdp: pc.localDescription.sdp, type: pc.localDescription.type };
+        }
+        catch (e) {
+            return { error: e.message };
+        }
+    }
+
+    async playAdditionalScreenshare(answer) {
+        try {
+            const pc = this.additionalScreensharePeerConnection;
+            await pc.setRemoteDescription(answer);
+            const mediaStream = new MediaStream(pc.getReceivers().map(receiver => receiver.track));
+            await this.screenShareVideoOutputStream.playMediaStream(mediaStream, { videoOnly: true });
+        }
+        catch (e) {
+            window.ws?.sendJson({
+                type: 'PLAY_ADDITIONAL_SCREENSHARE_ERROR',
+                error: e.message
+            });
+        }
+    }
+
+    async stopAdditionalScreenshare() {
+        if (!this.additionalScreensharePeerConnection) {
+            return;
+        }
+        this.additionalScreensharePeerConnection.close();
+        this.additionalScreensharePeerConnection = null;
+        return this.screenShareVideoOutputStream.stopMediaStream({ videoOnly: true });
     }
 
     startLatencyMeter(pc, label="rx") {

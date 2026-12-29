@@ -53,7 +53,41 @@ To display your voice agent's video through screenshare instead of the webcam, u
 }
 ```
 
-You cannot currently provide both `url` and `screenshare_url`.
+## Using the webcam and screenshare at the same time
+
+Provide both `url` and `screenshare_url` to display one webpage through the bot's webcam and another through its screenshare. For example, an avatar can talk through the webcam while it presents slides through screenshare.
+
+```json
+{
+  "meeting_url": "https://meet.google.com/abc-def-ghi",
+  "bot_name": "Avatar Bot",
+  "voice_agent_settings": {
+    "url": "https://your-voice-agent-app.com?agent_id=1234567890",
+    "screenshare_url": "https://your-slides-app.com?deck_id=1234567890"
+  }
+}
+```
+
+- The two webpages are loaded in separate browsers, so they do not share cookies or local storage. If they need to stay in sync, coordinate them through your backend.
+- While both are displayed, the screenshare is streamed at 5 frames per second, which suits slides and documents better than video.
+- The audio of both webpages is played in the meeting, and both receive the meeting audio through the microphone. Usually only one of them should be a voice agent.
+
+## Changing the webpages during the meeting
+
+Send a `PATCH` request to `/api/v1/bots/{bot_id}/voice_agent_settings` to change what is displayed. The bot must have been created with a `url`, a `screenshare_url` or `reserve_resources` set to `true`.
+
+By default, each request describes everything that should be displayed, so **if you provide only one of `url` and `screenshare_url`, the other one is turned off**. To change one and leave the other as it is, set `keep_existing` to `true`. For example, this starts sharing a screen without affecting the webcam:
+
+```json
+{
+  "screenshare_url": "https://your-slides-app.com?deck_id=1234567890",
+  "keep_existing": true
+}
+```
+
+To stop sharing the screen again, send the same request with `screenshare_url` set to `""`.
+
+Adding, changing or removing the `screenshare_url` does not reload the webpage in the webcam. Adding or removing the `url` while a `screenshare_url` is displayed does reload the webpage in the screenshare.
 
 ## Setting up your webpage to be loaded by Attendee
 

@@ -429,3 +429,145 @@ class TestWebpageStreamerManagerKeepalive(TestCase):
 
         # Should have tried twice
         self.assertEqual(mock_post.call_count, times_to_try)
+
+
+class TestWebpageStreamerManagerAdditionalScreenshare(TestCase):
+    """Tests for showing a second webpage through screenshare while the main one is shown through the webcam."""
+
+    WEBCAM_URL = "https://example.com/agent"
+    SCREENSHARE_URL = "https://example.com/slides"
+
+    def setUp(self):
+        self.calls = MagicMock()
+        self.calls.get_offer.return_value = {"sdp": "main-offer", "type": "offer"}
+        self.calls.get_additional_offer.return_value = {"sdp": "additional-offer", "type": "offer"}
+        self.failing_endpoints = set()
+        self.calls.post.side_effect = self._post
+        self.manager = WebpageStreamerManager(
+            is_bot_ready_for_webpage_streamer_callback=MagicMock(),
+            get_peer_connection_offer_callback=self.calls.get_offer,
+            start_peer_connection_callback=self.calls.start_peer_connection,
+            play_bot_output_media_stream_callback=self.calls.play,
+            stop_bot_output_media_stream_callback=self.calls.stop,
+            on_message_that_webpage_streamer_connection_can_start_callback=MagicMock(),
+            webpage_streamer_service_hostname="test-hostname",
+            get_additional_screenshare_offer_callback=self.calls.get_additional_offer,
+            play_additional_screenshare_callback=self.calls.play_additional,
+            stop_additional_screenshare_callback=self.calls.stop_additional,
+        )
+        self.manager.webpage_streamer_connection_can_start = True
+        for target, replacement in (("requests.post", self.calls.post), ("time.sleep", MagicMock())):
+            patcher = patch(f"bots.bot_controller.webpage_streamer_manager.{target}", replacement)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _post(self, url, **kwargs):
+        endpoint = url.rsplit("/", 1)[1]
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"sdp": f"{endpoint}-answer", "type": "answer"}
+        if endpoint in self.failing_endpoints:
+            response.status_code = 500
+            response.raise_for_status.side_effect = Exception("500 error")
+        return response
+
+    def _events(self):
+        """The calls made since the last time this was called, as names or (endpoint, url) for requests to the webpage streamer."""
+        events = []
+        for name, args, kwargs in self.calls.mock_calls:
+            if name == "post":
+                events.append((args[0].rsplit("/", 1)[1], kwargs["json"].get("url")))
+            elif name in ("play", "stop", "play_additional", "stop_additional"):
+                events.append((name, *args) if name == "play" else name)
+        self.calls.reset_mock()
+        return events
+
+    def _show_both(self):
+        self.manager.update(self.WEBCAM_URL, "webcam", self.SCREENSHARE_URL)
+        self._events()
+
+    def test_starts_both(self):
+        self.manager.update(self.WEBCAM_URL, "webcam", self.SCREENSHARE_URL)
+
+        self.calls.play_additional.assert_called_once_with({"sdp": "start_additional_screenshare-answer", "type": "answer"})
+        self.assertEqual(
+            self._events(),
+            [("offer", None), ("start_streaming", self.WEBCAM_URL), ("play", "webcam"), ("start_additional_screenshare", self.SCREENSHARE_URL), "play_additional"],
+        )
+
+    def test_single_url_never_uses_additional_screenshare(self):
+        self.manager.update(self.WEBCAM_URL, "webcam")
+        self.manager.update(self.SCREENSHARE_URL, "screenshare")
+        self.manager.update("", None)
+
+        self.assertFalse([event for event in self._events() if "additional" in str(event)])
+
+    def test_adding_changing_and_removing_screenshare_does_not_touch_webcam(self):
+        self.manager.update(self.WEBCAM_URL, "webcam")
+        self._events()
+
+        self.manager.update(self.WEBCAM_URL, "webcam", self.SCREENSHARE_URL)
+        self.assertEqual(self._events(), [("start_additional_screenshare", self.SCREENSHARE_URL), "play_additional"])
+
+        self.manager.update(self.WEBCAM_URL, "webcam", "https://example.com/other")
+        self.assertEqual(self._events(), [("update_additional_screenshare", "https://example.com/other")])
+
+        self.manager.update(self.WEBCAM_URL, "webcam", "https://example.com/other")
+        self.assertEqual(self._events(), [])
+
+        self.manager.update(self.WEBCAM_URL, "webcam", None)
+        self.assertEqual(self._events(), ["stop_additional", ("stop_additional_screenshare", None)])
+
+    def test_changing_webcam_url_does_not_touch_screenshare(self):
+        self._show_both()
+
+        self.manager.update("https://example.com/other", "webcam", self.SCREENSHARE_URL)
+
+        self.assertEqual(self._events(), [("start_streaming", "https://example.com/other")])
+
+    def test_removing_webcam_frees_the_screenshare_before_the_main_stream_takes_it(self):
+        self._show_both()
+
+        self.manager.update(self.SCREENSHARE_URL, "screenshare", None)
+
+        self.assertEqual(
+            self._events(),
+            ["stop_additional", ("stop_additional_screenshare", None), ("start_streaming", self.SCREENSHARE_URL), "stop", ("play", "screenshare")],
+        )
+
+    def test_adding_webcam_moves_the_main_stream_out_of_the_screenshare_first(self):
+        self.manager.update(self.SCREENSHARE_URL, "screenshare")
+        self._events()
+
+        self.manager.update(self.WEBCAM_URL, "webcam", self.SCREENSHARE_URL)
+
+        self.assertEqual(
+            self._events(),
+            [("start_streaming", self.WEBCAM_URL), "stop", ("play", "webcam"), ("start_additional_screenshare", self.SCREENSHARE_URL), "play_additional"],
+        )
+
+    def test_turning_everything_off(self):
+        self._show_both()
+
+        self.manager.update("", None, None)
+
+        self.assertEqual(self._events(), ["stop_additional", ("stop_additional_screenshare", None), "stop"])
+
+    def test_failure_leaves_the_webcam_running_and_is_retried_on_the_next_update(self):
+        self.failing_endpoints = {"start_additional_screenshare"}
+        self._show_both()
+        self.assertEqual(self.manager.url, self.WEBCAM_URL)
+        self.assertIsNone(self.manager.additional_screenshare_url)
+
+        self.failing_endpoints = set()
+        self.manager.update(self.WEBCAM_URL, "webcam", self.SCREENSHARE_URL)
+
+        self.assertEqual(self._events(), [("start_additional_screenshare", self.SCREENSHARE_URL), "play_additional"])
+        self.assertEqual(self.manager.additional_screenshare_url, self.SCREENSHARE_URL)
+
+    def test_failure_to_get_offer_is_contained(self):
+        self.calls.get_additional_offer.return_value = {"error": "no peer connection"}
+
+        self.manager.update(self.WEBCAM_URL, "webcam", self.SCREENSHARE_URL)
+
+        self.assertIn(("play", "webcam"), self._events())
+        self.assertIsNone(self.manager.additional_screenshare_url)

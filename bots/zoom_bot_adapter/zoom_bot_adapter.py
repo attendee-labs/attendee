@@ -1334,5 +1334,14 @@ class ZoomBotAdapter(BotAdapter):
     def webpage_streamer_stop_bot_output_media_stream(self, output_destination):
         pass
 
+    def webpage_streamer_get_additional_screenshare_offer(self):
+        pass
+
+    def webpage_streamer_play_additional_screenshare(self, answer):
+        pass
+
+    def webpage_streamer_stop_additional_screenshare(self):
+        pass
+
     def is_bot_ready_for_webpage_streamer(self):
         pass

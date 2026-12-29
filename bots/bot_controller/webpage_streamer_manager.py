@@ -17,6 +17,9 @@ class WebpageStreamerManager:
         stop_bot_output_media_stream_callback,
         on_message_that_webpage_streamer_connection_can_start_callback,
         webpage_streamer_service_hostname,
+        get_additional_screenshare_offer_callback=None,
+        play_additional_screenshare_callback=None,
+        stop_additional_screenshare_callback=None,
     ):
         self.url = None
         self.last_non_empty_url = None
@@ -32,6 +35,11 @@ class WebpageStreamerManager:
         self.webrtc_connection_started = False
         self.keepalive_task = None
         self.webpage_streamer_connection_can_start = False
+        # The webpage shown through screenshare while the main url is shown through the webcam
+        self.additional_screenshare_url = None
+        self.get_additional_screenshare_offer_callback = get_additional_screenshare_offer_callback
+        self.play_additional_screenshare_callback = play_additional_screenshare_callback
+        self.stop_additional_screenshare_callback = stop_additional_screenshare_callback
 
     def init(self):
         if self.keepalive_task is not None:
@@ -45,10 +53,17 @@ class WebpageStreamerManager:
     # 2. Streaming has started. URL has changed.
     # 3. Streaming has started. Output destination has changed.
     # 4. Streaming has started. URL and output destination have changed.
-    def update(self, url, output_destination):
+    #
+    # additional_screenshare_url is a second webpage to show through screenshare, while url is shown through the webcam.
+    # It is handled separately, so that adding, changing or removing it never touches the main stream.
+    def update(self, url, output_destination, additional_screenshare_url=None):
         if not self.webpage_streamer_connection_can_start:
             logger.info("In WebpageStreamerManager.update, Webpage streamer connection can not start yet. Not updating.")
             return
+
+        # Has to happen first, because the main stream may be about to move to the screenshare
+        if self.additional_screenshare_url and not additional_screenshare_url:
+            self.stop_additional_screenshare()
 
         sleep_before_playing_bot_output_media_stream = False
         if url != self.url or output_destination != self.output_destination:
@@ -78,6 +93,47 @@ class WebpageStreamerManager:
         self.output_destination = output_destination
         if url:
             self.last_non_empty_url = url
+
+        # Has to happen last, because the main stream may have just moved out of the screenshare
+        if additional_screenshare_url and additional_screenshare_url != self.additional_screenshare_url:
+            self.start_or_update_additional_screenshare(additional_screenshare_url)
+
+    def start_or_update_additional_screenshare(self, url):
+        # Failing to show the additional webpage must not affect the main one, so errors are only logged.
+        # additional_screenshare_url is only set on success, so the next update tries again.
+        try:
+            if self.additional_screenshare_url:
+                self.post_to_additional_screenshare_endpoint("update", {"url": url})
+            else:
+                logger.info("Starting additional screenshare")
+                offer = self.get_additional_screenshare_offer_callback()
+                if offer.get("error"):
+                    raise Exception(f"Error getting peer connection offer: {offer.get('error')}")
+                answer = self.post_to_additional_screenshare_endpoint("start", {"url": url, "sdp": offer["sdp"], "type": offer["type"]})
+                self.play_additional_screenshare_callback(answer)
+            self.additional_screenshare_url = url
+        except Exception as e:
+            logger.error(f"Failed to start or update additional screenshare: {e}")
+            self.stop_additional_screenshare()
+
+    def stop_additional_screenshare(self):
+        logger.info("Stopping additional screenshare")
+        self.additional_screenshare_url = None
+        # Stop both ends even if one of them fails
+        try:
+            self.stop_additional_screenshare_callback()
+        except Exception as e:
+            logger.error(f"Failed to stop showing additional screenshare: {e}")
+        try:
+            self.post_to_additional_screenshare_endpoint("stop", {})
+        except Exception as e:
+            logger.error(f"Failed to stop additional screenshare in webpage streamer: {e}")
+
+    def post_to_additional_screenshare_endpoint(self, action, payload):
+        # Launching a browser and loading the page takes a few seconds. The webpage streamer gives up on slow pages after 10 seconds.
+        response = requests.post(f"http://{self.streaming_service_hostname()}:8000/{action}_additional_screenshare", json=payload, timeout=30)
+        response.raise_for_status()
+        return response.json()
 
     def cleanup(self):
         try:

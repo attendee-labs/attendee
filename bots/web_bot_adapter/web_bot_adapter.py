@@ -1485,6 +1485,15 @@ class WebBotAdapter(BotAdapter):
     def webpage_streamer_stop_bot_output_media_stream(self):
         self.driver.execute_script("window.botOutputManager.stopBotOutputMediaStream();")
 
+    def webpage_streamer_get_additional_screenshare_offer(self):
+        return self.driver.execute_script("return window.botOutputManager.getAdditionalScreenshareOffer();")
+
+    def webpage_streamer_play_additional_screenshare(self, answer):
+        self.driver.execute_script("window.botOutputManager.playAdditionalScreenshare(arguments[0]);", answer)
+
+    def webpage_streamer_stop_additional_screenshare(self):
+        self.driver.execute_script("window.botOutputManager.stopAdditionalScreenshare();")
+
     def is_bot_ready_for_webpage_streamer(self):
         if not self.driver:
             return False
