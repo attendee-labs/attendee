@@ -1109,9 +1109,6 @@ class BotController:
                 stop_bot_output_media_stream_callback=self.adapter.webpage_streamer_stop_bot_output_media_stream,
                 on_message_that_webpage_streamer_connection_can_start_callback=self.on_message_that_webpage_streamer_connection_can_start,
                 webpage_streamer_service_hostname=self.bot_launcher.webpage_streamer_hostname(self.bot_in_db),
-                get_additional_screenshare_offer_callback=self.adapter.webpage_streamer_get_additional_screenshare_offer,
-                play_additional_screenshare_callback=self.adapter.webpage_streamer_play_additional_screenshare,
-                stop_additional_screenshare_callback=self.adapter.webpage_streamer_stop_additional_screenshare,
             )
             self.webpage_streamer_manager.init()
 
@@ -1363,11 +1360,7 @@ class BotController:
 
     def take_action_based_on_voice_agent_settings_in_db(self):
         if self.bot_in_db.should_launch_webpage_streamer():
-            self.webpage_streamer_manager.update(
-                url=self.bot_in_db.voice_agent_url(),
-                output_destination=self.bot_in_db.voice_agent_video_output_destination(),
-                additional_screenshare_url=self.bot_in_db.voice_agent_additional_screenshare_url(),
-            )
+            self.webpage_streamer_manager.update(webcam_url=self.bot_in_db.voice_agent_webcam_url(), screenshare_url=self.bot_in_db.voice_agent_screenshare_url())
         else:
             logger.info("Bot should not launch webpage streamer, so not starting webpage streamer manager")
 

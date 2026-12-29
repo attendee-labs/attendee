@@ -1207,16 +1207,16 @@ class TestVoiceAgentSettings(TestCase):
     def _create_bot(self, voice_agent_settings):
         return create_bot(data={"meeting_url": "https://meet.google.com/abc-defg-hij", "bot_name": "Test Bot", "voice_agent_settings": voice_agent_settings}, source=BotCreationSource.API, project=self.project)
 
-    def _assert_shown(self, bot, url, output_destination, additional_screenshare_url):
+    def _assert_shown(self, bot, webcam_url, screenshare_url):
         bot.refresh_from_db()
-        self.assertEqual((bot.voice_agent_url() or None, bot.voice_agent_video_output_destination(), bot.voice_agent_additional_screenshare_url() or None), (url, output_destination, additional_screenshare_url))
+        self.assertEqual((bot.voice_agent_webcam_url() or None, bot.voice_agent_screenshare_url() or None), (webcam_url, screenshare_url))
 
     def test_create_bot(self):
         for voice_agent_settings, shown in (
-            ({"url": self.WEBCAM_URL}, (self.WEBCAM_URL, "webcam", None)),
-            ({"screenshare_url": self.SCREENSHARE_URL}, (self.SCREENSHARE_URL, "screenshare", None)),
-            ({"url": self.WEBCAM_URL, "screenshare_url": self.SCREENSHARE_URL}, (self.WEBCAM_URL, "webcam", self.SCREENSHARE_URL)),
-            ({"reserve_resources": True}, (None, None, None)),
+            ({"url": self.WEBCAM_URL}, (self.WEBCAM_URL, None)),
+            ({"screenshare_url": self.SCREENSHARE_URL}, (None, self.SCREENSHARE_URL)),
+            ({"url": self.WEBCAM_URL, "screenshare_url": self.SCREENSHARE_URL}, (self.WEBCAM_URL, self.SCREENSHARE_URL)),
+            ({"reserve_resources": True}, (None, None)),
         ):
             with self.subTest(voice_agent_settings=voice_agent_settings):
                 bot, error = self._create_bot(voice_agent_settings)
@@ -1237,24 +1237,24 @@ class TestVoiceAgentSettings(TestCase):
         bot.save()
 
         for data, shown in (
-            ({"url": self.WEBCAM_URL, "screenshare_url": self.SCREENSHARE_URL}, (self.WEBCAM_URL, "webcam", self.SCREENSHARE_URL)),
+            ({"url": self.WEBCAM_URL, "screenshare_url": self.SCREENSHARE_URL}, (self.WEBCAM_URL, self.SCREENSHARE_URL)),
             # An empty request changes nothing
-            ({}, (self.WEBCAM_URL, "webcam", self.SCREENSHARE_URL)),
+            ({}, (self.WEBCAM_URL, self.SCREENSHARE_URL)),
             # Providing only one of them turns off the other one
-            ({"screenshare_url": self.SCREENSHARE_URL}, (self.SCREENSHARE_URL, "screenshare", None)),
-            ({"url": self.WEBCAM_URL}, (self.WEBCAM_URL, "webcam", None)),
+            ({"screenshare_url": self.SCREENSHARE_URL}, (None, self.SCREENSHARE_URL)),
+            ({"url": self.WEBCAM_URL}, (self.WEBCAM_URL, None)),
             # An empty string turns it off, whether or not the other one is provided
-            ({"url": self.WEBCAM_URL, "screenshare_url": ""}, (self.WEBCAM_URL, "webcam", None)),
-            ({"url": "", "screenshare_url": self.SCREENSHARE_URL}, (self.SCREENSHARE_URL, "screenshare", None)),
-            ({"screenshare_url": ""}, (None, None, None)),
+            ({"url": self.WEBCAM_URL, "screenshare_url": ""}, (self.WEBCAM_URL, None)),
+            ({"url": "", "screenshare_url": self.SCREENSHARE_URL}, (None, self.SCREENSHARE_URL)),
+            ({"screenshare_url": ""}, (None, None)),
             # keep_existing leaves the one that isn't provided as it is
-            ({"url": self.WEBCAM_URL, "keep_existing": True}, (self.WEBCAM_URL, "webcam", None)),
-            ({"screenshare_url": self.SCREENSHARE_URL, "keep_existing": True}, (self.WEBCAM_URL, "webcam", self.SCREENSHARE_URL)),
-            ({"keep_existing": True}, (self.WEBCAM_URL, "webcam", self.SCREENSHARE_URL)),
-            ({"url": "", "keep_existing": True}, (self.SCREENSHARE_URL, "screenshare", None)),
-            ({"url": self.WEBCAM_URL, "keep_existing": True}, (self.WEBCAM_URL, "webcam", self.SCREENSHARE_URL)),
-            ({"screenshare_url": "", "keep_existing": True}, (self.WEBCAM_URL, "webcam", None)),
-            ({"screenshare_url": self.SCREENSHARE_URL, "keep_existing": False}, (self.SCREENSHARE_URL, "screenshare", None)),
+            ({"url": self.WEBCAM_URL, "keep_existing": True}, (self.WEBCAM_URL, None)),
+            ({"screenshare_url": self.SCREENSHARE_URL, "keep_existing": True}, (self.WEBCAM_URL, self.SCREENSHARE_URL)),
+            ({"keep_existing": True}, (self.WEBCAM_URL, self.SCREENSHARE_URL)),
+            ({"url": "", "keep_existing": True}, (None, self.SCREENSHARE_URL)),
+            ({"url": self.WEBCAM_URL, "keep_existing": True}, (self.WEBCAM_URL, self.SCREENSHARE_URL)),
+            ({"screenshare_url": "", "keep_existing": True}, (self.WEBCAM_URL, None)),
+            ({"screenshare_url": self.SCREENSHARE_URL, "keep_existing": False}, (None, self.SCREENSHARE_URL)),
         ):
             with self.subTest(data=data):
                 _, error = patch_bot_voice_agent_settings(bot, data)

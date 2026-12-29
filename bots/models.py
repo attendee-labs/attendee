@@ -1256,24 +1256,12 @@ class Bot(models.Model):
     def room_sync_sync_to_room(self):
         return True
 
-    def voice_agent_url(self):
+    def voice_agent_webcam_url(self):
         voice_agent_settings = self.settings.get("voice_agent_settings", {}) or {}
-        return voice_agent_settings.get("url", None) or voice_agent_settings.get("screenshare_url", None)
+        return voice_agent_settings.get("url", None)
 
-    def voice_agent_video_output_destination(self):
+    def voice_agent_screenshare_url(self):
         voice_agent_settings = self.settings.get("voice_agent_settings", {}) or {}
-        if voice_agent_settings.get("url", None):
-            return "webcam"
-        elif voice_agent_settings.get("screenshare_url", None):
-            return "screenshare"
-        else:
-            return None
-
-    def voice_agent_additional_screenshare_url(self):
-        # With both urls, voice_agent_url() is the webcam one and the screenshare one is shown alongside it
-        voice_agent_settings = self.settings.get("voice_agent_settings", {}) or {}
-        if not voice_agent_settings.get("url", None):
-            return None
         return voice_agent_settings.get("screenshare_url", None)
 
     def should_launch_bot_pod_with_runner_pool(self):

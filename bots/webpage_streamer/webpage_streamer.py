@@ -97,9 +97,11 @@ class GstAudioStreamTrack(MediaStreamTrack):
         sink: GstApp.AppSink,
         sample_rate: int = 16000,
         channels: int = 2,
+        executor=None,
     ):
         super().__init__()
         self._sink = sink
+        self._executor = executor
         self._sample_rate = sample_rate
         self._channels = channels
         self._base_pts_ns = None
@@ -109,7 +111,7 @@ class GstAudioStreamTrack(MediaStreamTrack):
 
     async def recv(self) -> AudioFrame:
         loop = asyncio.get_running_loop()
-        sample = await loop.run_in_executor(None, self._pull_sample)
+        sample = await loop.run_in_executor(self._executor, self._pull_sample)
         if sample is None:
             raise asyncio.CancelledError("Audio pipeline ended")
 
@@ -147,7 +149,7 @@ class GstAudioStreamTrack(MediaStreamTrack):
         return frame
 
 
-def video_capture_pipeline_desc(display_var, video_frame_size, framerate=15):
+def video_capture_pipeline_desc(display_var, video_frame_size, framerate):
     width, height = video_frame_size
     return f"""
             ximagesrc display-name={display_var} use-damage=0 show-pointer=false
@@ -159,9 +161,18 @@ def video_capture_pipeline_desc(display_var, video_frame_size, framerate=15):
     """
 
 
-def create_webpage_driver(video_frame_size, remote_debugging_port, env=None, page_load_strategy="normal"):
-    """Launch a Chrome that shows a webpage fullscreen and gives it the meeting audio as its microphone.
-    If env is given, chromedriver and Chrome run with that environment instead of this process's."""
+AUDIO_CAPTURE_PIPELINE_DESC = """
+            alsasrc device=default
+                ! audio/x-raw,format=S16LE,channels=1,rate=16000
+                ! audioconvert
+                ! audioresample
+                ! queue max-size-buffers=8000 leaky=downstream
+                ! appsink name=audio_sink emit-signals=false max-buffers=8000 drop=true
+"""
+
+
+def create_webpage_driver(video_frame_size, remote_debugging_port, display_var, page_load_strategy="normal"):
+    """Launch a Chrome that shows a webpage fullscreen on the given display and gives it the meeting audio as its microphone."""
     options = webdriver.ChromeOptions()
     options.page_load_strategy = page_load_strategy
 
@@ -197,7 +208,7 @@ def create_webpage_driver(video_frame_size, remote_debugging_port, env=None, pag
         },
     )
 
-    driver = webdriver.Chrome(options=options, service=Service(executable_path="/usr/local/bin/chromedriver", env=env))
+    driver = webdriver.Chrome(options=options, service=Service(executable_path="/usr/local/bin/chromedriver", env={**os.environ, "DISPLAY": display_var}))
     logger.info(f"web driver server initialized at port {driver.service.port}")
 
     with open("bots/webpage_streamer/webpage_streamer_payload.js", "r") as file:
@@ -213,75 +224,95 @@ def create_webpage_driver(video_frame_size, remote_debugging_port, env=None, pag
     return driver
 
 
-class AdditionalScreensharePage:
-    """A second webpage, shown through the bot's screenshare while the main webpage is shown through its webcam.
+class WebpageStream:
+    """A webpage in its own Chrome and virtual display, captured and sent to the bot over its own peer connection.
 
-    It has its own Chrome and virtual display, which only exist while it is being shown. Only its video is captured here.
-    Both Chromes play into the same audio device, so the main page's audio track already carries this page's sound.
+    All streams' Chromes play into the same audio device, so there is only one audio capture and it contains the sound of
+    every page. The stream with carries_audio=True sends it, the others only send video.
     """
 
-    PAGE_LOAD_TIMEOUT_SECONDS = 10
-    # Two pages at 15 fps need so much CPU that the main page's audio falls behind when CPU is short
-    FRAMERATE = 5
-
-    def __init__(self, video_frame_size):
+    def __init__(self, video_frame_size, carries_audio, framerate, remote_debugging_port, page_load_strategy="normal", page_load_timeout_seconds=None, display_var=None):
         self.video_frame_size = video_frame_size
+        self.carries_audio = carries_audio
+        self.framerate = framerate
+        self.remote_debugging_port = remote_debugging_port
+        self.page_load_strategy = page_load_strategy
+        self.page_load_timeout_seconds = page_load_timeout_seconds
+        # The display to use. If it's None, the stream creates a virtual one.
+        self.existing_display_var = display_var
+
         self.display = None
+        self.display_var = None
         self.driver = None
         self.gst_pipeline = None
         self.video_track = None
-        # Has its own threads so that blocking calls for this page never delay the main page's media
-        self.executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="additional-screenshare")
+        self.audio_track = None
+        self.peer_connection = None
 
-    def start(self, url):
-        # manage_global_env=False because the main page's DISPLAY must not change
-        self.display = Display(visible=0, size=self.video_frame_size, manage_global_env=False)
-        self.display.start()
+        # Only one request per stream is handled at a time. The bot may have given up on an earlier one that is still running.
+        self.lock = asyncio.Lock()
+        # Each stream has its own threads, so that blocking calls for one page never delay the other page's media
+        self.executor = ThreadPoolExecutor(max_workers=6)
 
-        self.driver = create_webpage_driver(
-            self.video_frame_size,
-            remote_debugging_port=9223,
-            env={**os.environ, "DISPLAY": self.display.new_display_var},
-            # The bot waits for the page to load, so don't also wait for its images and other subresources
-            page_load_strategy="eager",
-        )
-        self.driver.set_page_load_timeout(self.PAGE_LOAD_TIMEOUT_SECONDS)
-        self.load_url(url)
+    def start_browser(self):
+        if self.driver:
+            return
 
-        self.gst_pipeline = Gst.parse_launch(video_capture_pipeline_desc(self.display.new_display_var, self.video_frame_size, self.FRAMERATE))
-        if self.gst_pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
-            raise RuntimeError("Failed to start GStreamer pipeline for additional screenshare page")
+        self.display_var = self.existing_display_var
+        if not self.display_var:
+            # manage_global_env=False because each stream has its own display
+            self.display = Display(visible=0, size=self.video_frame_size, manage_global_env=False)
+            self.display.start()
+            self.display_var = self.display.new_display_var
 
-        width, height = self.video_frame_size
-        self.video_track = GstVideoStreamTrack(sink=self.gst_pipeline.get_by_name("video_sink"), width=width, height=height, framerate=self.FRAMERATE, executor=self.executor)
+        self.driver = create_webpage_driver(self.video_frame_size, self.remote_debugging_port, self.display_var, self.page_load_strategy)
+        if self.page_load_timeout_seconds:
+            self.driver.set_page_load_timeout(self.page_load_timeout_seconds)
 
     def load_url(self, url):
         try:
             self.driver.get(url)
         except TimeoutException:
             # The bot waits for this call, so show a slow page while it is still loading instead of holding up the bot
-            logger.warning(f"Additional screenshare page did not finish loading in {self.PAGE_LOAD_TIMEOUT_SECONDS} seconds. Showing it anyway.")
+            logger.warning("Webpage took too long to finish loading. Showing it anyway.")
+
+    def start_capture(self):
+        if self.gst_pipeline:
+            return
+
+        logger.info("Starting GStreamer capture pipeline")
+        pipeline_desc = video_capture_pipeline_desc(self.display_var, self.video_frame_size, self.framerate)
+        if self.carries_audio:
+            pipeline_desc += AUDIO_CAPTURE_PIPELINE_DESC
+        gst_pipeline = Gst.parse_launch(pipeline_desc)
+
+        if gst_pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
+            gst_pipeline.set_state(Gst.State.NULL)
+            raise RuntimeError("Failed to start GStreamer pipeline")
+        logger.info("GStreamer capture pipeline is PLAYING")
+
+        self.gst_pipeline = gst_pipeline
+        width, height = self.video_frame_size
+        self.video_track = GstVideoStreamTrack(sink=gst_pipeline.get_by_name("video_sink"), width=width, height=height, framerate=self.framerate, executor=self.executor)
+        if self.carries_audio:
+            self.audio_track = GstAudioStreamTrack(sink=gst_pipeline.get_by_name("audio_sink"), sample_rate=16000, channels=1, executor=self.executor)
 
     def stop(self):
-        def stop_pipeline():
-            if self.gst_pipeline:
-                self.gst_pipeline.set_state(Gst.State.NULL)
-
-        def stop_driver():
-            if self.driver:
-                self.driver.quit()
-
-        def stop_display():
-            if self.display:
-                self.display.stop()
+        """Stop the capture and close the browser. The stream can be started again afterwards."""
+        gst_pipeline, driver, display = self.gst_pipeline, self.driver, self.display
+        self.gst_pipeline = self.video_track = self.audio_track = self.driver = self.display = self.display_var = None
 
         # One failing must not leave the others running, or the page could still be heard in the meeting
-        for stop_step in (stop_pipeline, stop_driver, stop_display):
+        for name, stop_step in (
+            ("capture pipeline", gst_pipeline and (lambda: gst_pipeline.set_state(Gst.State.NULL))),
+            ("driver", driver and driver.quit),
+            ("display", display and display.stop),
+        ):
             try:
-                stop_step()
+                if stop_step:
+                    stop_step()
             except Exception as e:
-                logger.warning(f"Error in {stop_step.__name__} for additional screenshare page: {e}")
-        self.executor.shutdown(wait=False)
+                logger.warning(f"Error stopping {name} of webpage stream: {e}")
 
 
 class WebpageStreamer:
@@ -289,88 +320,21 @@ class WebpageStreamer:
         self,
         video_frame_size,
     ):
-        self.driver = None
-        self.video_frame_size = video_frame_size
-        self.display_var_for_recording = None
-        self.display = None
         self.last_keepalive_time = None
         self.web_app = None
 
-        # GStreamer-related
-        self._gst_pipeline = None
-        self._gst_video_sink = None
-        self._gst_audio_sink = None
-        self._video_track = None
-        self._audio_track = None
-
-        # Set while a second webpage is being shown through the bot's screenshare
-        self._additional_screenshare_page = None
-
-    def _start_gstreamer_capture(self):
-        if self._gst_pipeline:
-            return
-
-        width, height = self.video_frame_size
-        display_var = self.display_var_for_recording
-
-        pipeline_desc = f"""
-            {video_capture_pipeline_desc(display_var, self.video_frame_size)}
-
-            alsasrc device=default
-                ! audio/x-raw,format=S16LE,channels=1,rate=16000
-                ! audioconvert
-                ! audioresample
-                ! queue max-size-buffers=8000 leaky=downstream
-                ! appsink name=audio_sink emit-signals=false max-buffers=8000 drop=true
-        """
-
-        logger.info("Starting GStreamer capture pipeline")
-        self._gst_pipeline = Gst.parse_launch(pipeline_desc)
-
-        self._gst_video_sink = self._gst_pipeline.get_by_name("video_sink")
-        self._gst_audio_sink = self._gst_pipeline.get_by_name("audio_sink")
-
-        if not self._gst_video_sink or not self._gst_audio_sink:
-            raise RuntimeError("Failed to get GStreamer appsinks for audio/video")
-
-        ret = self._gst_pipeline.set_state(Gst.State.PLAYING)
-        if ret == Gst.StateChangeReturn.FAILURE:
-            self._gst_pipeline.set_state(Gst.State.NULL)
-            raise RuntimeError("Failed to start GStreamer pipeline")
-
-        logger.info("GStreamer capture pipeline is PLAYING")
-
-        self._video_track = GstVideoStreamTrack(
-            sink=self._gst_video_sink,
-            width=width,
-            height=height,
-            framerate=15,
-        )
-        self._audio_track = GstAudioStreamTrack(
-            sink=self._gst_audio_sink,
-            sample_rate=16000,
-            channels=1,
-        )
-
-    def _stop_gstreamer_capture(self):
-        if self._gst_pipeline:
-            logger.info("Stopping GStreamer capture pipeline")
-            self._gst_pipeline.set_state(Gst.State.NULL)
-            self._gst_pipeline = None
-            self._gst_video_sink = None
-            self._gst_audio_sink = None
-            self._video_track = None
-            self._audio_track = None
+        # The bot decides which webpage each stream shows, and whether it's displayed through the webcam or screenshare
+        self.streams = {
+            # Always running. Uses the real display if there is one.
+            "primary": WebpageStream(video_frame_size, carries_audio=True, framerate=15, remote_debugging_port=9222, display_var=os.environ.get("DISPLAY")),
+            # Only runs while two webpages are displayed. Two pages at 15 fps need so much CPU that the audio falls behind
+            # when CPU is short, so this one has a lower framerate. It must not hold up the bot for long either, so it doesn't
+            # wait for images and other subresources, or for slow pages.
+            "secondary": WebpageStream(video_frame_size, carries_audio=False, framerate=5, remote_debugging_port=9223, page_load_strategy="eager", page_load_timeout_seconds=10),
+        }
 
     def run(self):
-        self.display_var_for_recording = os.environ.get("DISPLAY")
-        if os.environ.get("DISPLAY") is None:
-            # Create virtual display only if no real display is available
-            self.display = Display(visible=0, size=self.video_frame_size)
-            self.display.start()
-            self.display_var_for_recording = self.display.new_display_var
-
-        self.driver = create_webpage_driver(self.video_frame_size, remote_debugging_port=9222)
+        self.streams["primary"].start_browser()
 
         self.load_webapp()
 
@@ -378,13 +342,17 @@ class WebpageStreamer:
     # We constantly check to see if the browser process has set the window.__attendeeUpstreamAudioRequest object.
     # If it has, we make the request to the /offer_meeting_audio endpoint.
     # Previously, the browser made this request directly.
-    async def bridge_upstream_audio_requests(self, driver, executor=None):
+    async def bridge_upstream_audio_requests(self, stream):
         while True:
             await asyncio.sleep(0.1)
 
+            driver = stream.driver
+            if not driver:
+                continue
+
             try:
                 req = await asyncio.get_running_loop().run_in_executor(
-                    executor,
+                    stream.executor,
                     lambda: driver.execute_script("return window.__attendeeUpstreamAudioRequest || null;"),
                 )
             except Exception:
@@ -397,7 +365,7 @@ class WebpageStreamer:
 
             try:
                 response = await asyncio.get_running_loop().run_in_executor(
-                    executor,
+                    stream.executor,
                     lambda: requests.post(
                         "http://localhost:8000/offer_meeting_audio",
                         json=req["offer"],
@@ -408,7 +376,7 @@ class WebpageStreamer:
                 if not response.ok:
                     error_text = response.text
                     await asyncio.get_running_loop().run_in_executor(
-                        executor,
+                        stream.executor,
                         lambda: driver.execute_script(
                             """
                             if (window.__attendeeUpstreamAudioRequest &&
@@ -426,7 +394,7 @@ class WebpageStreamer:
                 answer = response.json()
 
                 await asyncio.get_running_loop().run_in_executor(
-                    executor,
+                    stream.executor,
                     lambda: driver.execute_script(
                         """
                         if (window.__attendeeUpstreamAudioRequest &&
@@ -441,7 +409,7 @@ class WebpageStreamer:
                 logger.info(f"Upstream audio answer: {answer}")
             except Exception as e:
                 await asyncio.get_running_loop().run_in_executor(
-                    executor,
+                    stream.executor,
                     lambda: driver.execute_script(
                         """
                         if (window.__attendeeUpstreamAudioRequest &&
@@ -474,13 +442,8 @@ class WebpageStreamer:
     async def shutdown_process(self):
         """Gracefully shutdown the process."""
         try:
-            self._stop_gstreamer_capture()
-            if self._additional_screenshare_page:
-                self._additional_screenshare_page.stop()
-            if self.driver:
-                self.driver.quit()
-            if self.display:
-                self.display.stop()
+            for stream in self.streams.values():
+                stream.stop()
             if self.web_app:
                 await self.web_app.shutdown()
             logger.info("Process shutting down")
@@ -530,26 +493,37 @@ class WebpageStreamer:
             await pc.setLocalDescription(answer)
             return web.json_response({"sdp": pc.localDescription.sdp, "type": pc.localDescription.type})
 
-        async def offer(req):
+        def stream_endpoint(handler):
+            """For endpoints that act on one of the streams. The request says which one."""
+
+            async def handle(req):
+                stream = self.streams[(await req.json()).get("stream", "primary")]
+                async with stream.lock:
+                    return await handler(req, stream)
+
+            return handle
+
+        async def run_blocking(stream, function, *args):
+            # Must not block the event loop, because the other stream's media is being sent from it
+            return await asyncio.get_running_loop().run_in_executor(stream.executor, function, *args)
+
+        async def offer(req, stream):
+            """Start the stream's browser and capture if they aren't running, and return an SDP answer that sends them."""
             params = await req.json()
             offer = RTCSessionDescription(sdp=params["sdp"], type=params["type"])
 
             # Lazy-start capture so we don't accumulate latency before WebRTC is up
-            if self._gst_pipeline is None:
-                self._start_gstreamer_capture()
+            await run_blocking(stream, stream.start_browser)
+            await run_blocking(stream, stream.start_capture)
 
             pc = RTCPeerConnection()
             pcs.add(pc)
+            stream.peer_connection = pc
 
             # --- server-to-client: send GStreamer-captured video/audio ---
-            v_track = self._video_track
-            a_track = self._audio_track
-
-            if v_track is not None:
-                pc.addTrack(v_track)
-
-            if a_track is not None:
-                pc.addTrack(a_track)
+            for track in (stream.video_track, stream.audio_track):
+                if track is not None:
+                    pc.addTrack(track)
 
             @pc.on("track")
             def on_track(track):
@@ -569,75 +543,26 @@ class WebpageStreamer:
             await pc.setLocalDescription(answer)
             return web.json_response({"sdp": pc.localDescription.sdp, "type": pc.localDescription.type})
 
-        async def start_streaming(req):
+        async def start_streaming(req, stream):
+            """Load a url in the stream's browser."""
             data = await req.json()
             webpage_url = data.get("url")
             if not webpage_url:
                 return web.json_response({"error": "URL is required"}, status=400)
 
-            print(f"Starting streaming to {webpage_url}")
-            self.driver.get(webpage_url)
+            logger.info(f"Starting streaming to {webpage_url}")
+            await run_blocking(stream, stream.load_url, webpage_url)
 
             return web.json_response({"status": "success"})
 
-        # Only one additional screenshare request is handled at a time. The bot may have given up on an earlier one that is still running.
-        additional_screenshare_lock = asyncio.Lock()
-        additional_screenshare_pc = None
-        additional_screenshare_audio_bridge_task = None
-
-        async def close_additional_screenshare():
-            nonlocal additional_screenshare_pc, additional_screenshare_audio_bridge_task
-            page = self._additional_screenshare_page
-            self._additional_screenshare_page = None
-            if additional_screenshare_audio_bridge_task:
-                additional_screenshare_audio_bridge_task.cancel()
-                additional_screenshare_audio_bridge_task = None
-            if additional_screenshare_pc:
-                await additional_screenshare_pc.close()
-                pcs.discard(additional_screenshare_pc)
-                additional_screenshare_pc = None
-            if page:
-                await asyncio.get_running_loop().run_in_executor(None, page.stop)
-
-        async def start_additional_screenshare(req):
-            """Load a second webpage and return an SDP answer that sends its video."""
-            nonlocal additional_screenshare_pc, additional_screenshare_audio_bridge_task
-            data = await req.json()
-            async with additional_screenshare_lock:
-                await close_additional_screenshare()
-                page = AdditionalScreensharePage(self.video_frame_size)
-                self._additional_screenshare_page = page
-                try:
-                    # Loading must not block the event loop, because the main page is being streamed from it
-                    await asyncio.get_running_loop().run_in_executor(page.executor, page.start, data["url"])
-                    additional_screenshare_audio_bridge_task = asyncio.create_task(self.bridge_upstream_audio_requests(page.driver, page.executor))
-
-                    pc = RTCPeerConnection()
-                    pcs.add(pc)
-                    additional_screenshare_pc = pc
-                    pc.addTrack(page.video_track)
-                    await pc.setRemoteDescription(RTCSessionDescription(sdp=data["sdp"], type=data["type"]))
-                    await pc.setLocalDescription(await pc.createAnswer())
-                except Exception as e:
-                    logger.exception("Failed to start additional screenshare")
-                    await close_additional_screenshare()
-                    return web.json_response({"error": str(e)}, status=500)
-                return web.json_response({"sdp": pc.localDescription.sdp, "type": pc.localDescription.type})
-
-        async def update_additional_screenshare(req):
-            """Load a different url in the second webpage. Its stream carries on."""
-            data = await req.json()
-            async with additional_screenshare_lock:
-                page = self._additional_screenshare_page
-                if page is None:
-                    return web.json_response({"error": "Additional screenshare is not running"}, status=409)
-                await asyncio.get_running_loop().run_in_executor(page.executor, page.load_url, data["url"])
-                return web.json_response({"status": "success"})
-
-        async def stop_additional_screenshare(req):
-            async with additional_screenshare_lock:
-                await close_additional_screenshare()
-                return web.json_response({"status": "success"})
+        async def stop_streaming(req, stream):
+            """Close the stream's peer connection and browser."""
+            if stream.peer_connection:
+                await stream.peer_connection.close()
+                pcs.discard(stream.peer_connection)
+                stream.peer_connection = None
+            await run_blocking(stream, stream.stop)
+            return web.json_response({"status": "success"})
 
         async def keepalive(req):
             """Keepalive endpoint to reset the timeout timer."""
@@ -666,7 +591,8 @@ class WebpageStreamer:
         async def init_upstream_audio_bridge(app):
             """Initialize upstream audio bridge when the app starts"""
             logger.info("Starting upstream audio bridge task")
-            asyncio.create_task(self.bridge_upstream_audio_requests(self.driver))
+            for stream in self.streams.values():
+                asyncio.create_task(self.bridge_upstream_audio_requests(stream))
             logger.info("Started upstream audio bridge task")
 
         app.on_startup.append(init_keepalive_monitor)
@@ -700,11 +626,8 @@ class WebpageStreamer:
 
         app.middlewares.append(add_cors_headers)
 
-        app.router.add_post("/start_streaming", start_streaming)
-
-        app.router.add_post("/start_additional_screenshare", start_additional_screenshare)
-        app.router.add_post("/update_additional_screenshare", update_additional_screenshare)
-        app.router.add_post("/stop_additional_screenshare", stop_additional_screenshare)
+        app.router.add_post("/start_streaming", stream_endpoint(start_streaming))
+        app.router.add_post("/stop_streaming", stream_endpoint(stop_streaming))
 
         app.router.add_post("/keepalive", keepalive)
         app.router.add_options("/keepalive", handle_cors_preflight)
@@ -712,7 +635,7 @@ class WebpageStreamer:
         app.router.add_post("/shutdown", shutdown)
         app.router.add_options("/shutdown", handle_cors_preflight)
 
-        app.router.add_post("/offer", offer)
+        app.router.add_post("/offer", stream_endpoint(offer))
         app.router.add_options("/offer", handle_cors_preflight)
 
         app.router.add_post("/offer_meeting_audio", offer_meeting_audio)  # SDP exchange
