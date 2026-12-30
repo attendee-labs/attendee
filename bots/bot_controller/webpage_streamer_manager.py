@@ -7,8 +7,6 @@ import requests
 logger = logging.getLogger(__name__)
 
 BLANK_PAGE_URL = "about:blank"
-# Output destination of a stream whose video isn't shown
-AUDIO_ONLY = "audio_only"
 
 
 class WebpageStream:
@@ -111,14 +109,13 @@ class WebpageStreamerManager:
     # The secondary stream's sound is part of the primary stream's audio, so the primary stream has to keep playing after its
     # own webpage is turned off. The webpage is replaced with a blank one, so that it can't be heard and stops running.
     def play_only_audio(self, stream):
-        if stream.output_destination == AUDIO_ONLY:
+        if stream.url == BLANK_PAGE_URL:
             return
         logger.info(f"Playing only the audio of {stream.id} stream")
-        self.play_bot_output_media_stream_callback(stream.id, AUDIO_ONLY)
+        self.play_bot_output_media_stream_callback(stream.id, None)
         self.update_webrtc_connection(stream, BLANK_PAGE_URL)
-        stream.url = None
-        stream.last_non_empty_url = BLANK_PAGE_URL
-        stream.output_destination = AUDIO_ONLY
+        stream.url = stream.last_non_empty_url = BLANK_PAGE_URL
+        stream.output_destination = None
 
     def update_secondary_stream(self, url, output_destination):
         # Failing to show the second webpage must not affect the first one. Closing the stream makes the next update try again.
@@ -145,7 +142,7 @@ class WebpageStreamerManager:
                     # Otherwise it will display the old page for a bit
                     if output_destination != stream.output_destination and stream.last_non_empty_url and stream.last_non_empty_url != url:
                         sleep_before_playing_bot_output_media_stream = True
-                if output_destination != stream.output_destination and stream.output_destination not in (None, AUDIO_ONLY):
+                if output_destination != stream.output_destination and stream.output_destination:
                     logger.info(f"Stopping bot output media stream for {stream.id} stream")
                     self.stop_bot_output_media_stream_callback(stream.id)
                     sleep_before_playing_bot_output_media_stream = True  # Seems like there's sometimes a DOM glitch if we don't wait a bit. Not ideal.

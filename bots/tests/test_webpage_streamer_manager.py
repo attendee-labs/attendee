@@ -537,7 +537,7 @@ class TestWebpageStreamerManagerWebcamAndScreenshare(TestCase):
 
         self.manager.update(None, self.SCREENSHARE_URL)
         # The primary stream keeps playing audio, because it has the sound of the screenshare
-        self.assertEqual(self._events(), [("set_framerate", "primary", 1), ("set_framerate", "secondary", 15), ("play", "primary", "audio_only"), ("start_streaming", "primary", "about:blank")])
+        self.assertEqual(self._events(), [("set_framerate", "primary", 1), ("set_framerate", "secondary", 15), ("play", "primary", None), ("start_streaming", "primary", "about:blank")])
 
         self.manager.update(None, self.SCREENSHARE_URL)
         self.assertEqual(self._events(), [])
@@ -565,7 +565,7 @@ class TestWebpageStreamerManagerWebcamAndScreenshare(TestCase):
 
         self.manager.update(self.WEBCAM_URL, None)
 
-        self.assertEqual(self._events(), [("set_framerate", "primary", 1), ("play", "primary", "audio_only"), ("start_streaming", "primary", "about:blank")])
+        self.assertEqual(self._events(), [("set_framerate", "primary", 1), ("play", "primary", None), ("start_streaming", "primary", "about:blank")])
 
     def test_replacing_the_only_webpage_after_the_other_one_was_removed(self):
         self._show_both()
