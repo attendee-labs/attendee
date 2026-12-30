@@ -107,7 +107,7 @@ class RealtimeAudioOutputManager:
     def upsample_chunk_to_output_sample_rate(self, chunk, sample_rate):
         # If sample rates are the same, no upsampling needed
         if sample_rate == self.output_sample_rate:
-            return chunk, sample_rate
+            return chunk
 
         # Calculate upsampling ratio
         ratio = self.output_sample_rate // sample_rate
