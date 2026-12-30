@@ -1715,33 +1715,54 @@ const turnOffMicArialLabel = "mute my microphone"
 const turnOnScreenshareArialLabel = "Share Screen"
 const turnOffScreenshareClass = "sharer-button--stop"
 
-async function turnOnCamera() {
-    window.attendeeTurnOnCameraWasCalled = true;
-    // Click camera button to turn it on
-    let cameraButton = null;
+function findCameraButton(ariaLabel) {
+    return document.querySelector(`button[aria-label="${ariaLabel}"]`) || document.querySelector(`div[aria-label="${ariaLabel}"]`);
+}
+
+let cameraShouldBeOn = false;
+let cameraUpdateQueue = Promise.resolve();
+
+function setCamera(shouldBeOn) {
+    cameraShouldBeOn = shouldBeOn;
+    // One at a time, so that two updates don't both click the button
+    cameraUpdateQueue = cameraUpdateQueue.then(updateCamera).catch(error => {
+        window.ws?.sendJson({ type: 'Error', message: 'Error in updateCamera: ' + error.message });
+    });
+    return cameraUpdateQueue;
+}
+
+// Clicks the camera button until the camera is in the state that was asked for last
+async function updateCamera() {
+    // The button only shows the new state a moment after it is clicked, so its label is ignored until it changes
+    let clickedLabel = null;
     const numAttempts = 30;
     for (let i = 0; i < numAttempts; i++) {
-        cameraButton = document.querySelector(`button[aria-label="${turnOnCameraArialLabel}"]`) || document.querySelector(`div[aria-label="${turnOnCameraArialLabel}"]`);
-        if (cameraButton) {
-            break;
+        const label = [turnOnCameraArialLabel, turnOffCameraArialLabel].find(findCameraButton);
+        if (label && label !== clickedLabel) {
+            const cameraIsOn = label === turnOffCameraArialLabel;
+            if (cameraIsOn === cameraShouldBeOn) {
+                return;
+            }
+            console.log(`Clicking the camera button to turn it ${cameraShouldBeOn ? "on" : "off"}`);
+            findCameraButton(label).click();
+            clickedLabel = label;
+            i = 0;
         }
-        window.ws.sendJson({
-            type: 'Error',
-            message: 'Camera button not found in turnOnCamera, but will try again'
-        });
         await new Promise(resolve => setTimeout(resolve, 100));
     }
-    
-    if (cameraButton) {
-        console.log("Clicking the camera button to turn it on");
-        cameraButton.click();
-    } else {
-        console.log("Camera button not found");
-        window.ws.sendJson({
-            type: 'Error',
-            message: 'Camera button not found in turnOnCamera'
-        });
-    }
+    window.ws?.sendJson({
+        type: 'Error',
+        message: clickedLabel ? `Camera button still says "${clickedLabel}" after clicking it` : 'Camera button not found in updateCamera'
+    });
+}
+
+function turnOnCamera() {
+    window.attendeeTurnOnCameraWasCalled = true;
+    return setCamera(true);
+}
+
+function turnOffCamera() {
+    return setCamera(false);
 }
 
 let turnOnMicSkippedCount = 0;
@@ -1906,9 +1927,7 @@ function turnOffScreenshare() {
 
 botOutputManager = new BotOutputManager({
     turnOnWebcam: turnOnCamera,
-    turnOffWebcam: () => {
-        console.log("Turning off webcam");
-    },
+    turnOffWebcam: turnOffCamera,
     turnOnScreenshare: turnOnScreenshare,
     turnOffScreenshare: turnOffScreenshare,
     turnOnMic: turnOnMic,
