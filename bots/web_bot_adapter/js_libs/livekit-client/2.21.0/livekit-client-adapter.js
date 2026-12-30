@@ -39,7 +39,7 @@
     /*
      * Exposes one audio track whose identity never changes, fed from whichever
      * remote LiveKit audio track is current. Consumers such as
-     * BotVideoOutputStream.playMediaStream bind a MediaStreamAudioSourceNode to
+     * BotOutputStream.play bind a MediaStreamAudioSourceNode to
      * the stream's audio track once, so swapping the track inside the
      * MediaStream would leave them reading the old, dead track.
      */

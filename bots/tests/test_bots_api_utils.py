@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from accounts.models import Organization
 from bots.bot_controller import BotController
-from bots.bots_api_utils import BotCreationSource, build_internal_site_url, build_site_url, create_bot, create_webhook_subscription, patch_bot, validate_bot_concurrency_limit, validate_meeting_url_and_credentials
+from bots.bots_api_utils import BotCreationSource, build_internal_site_url, build_site_url, create_bot, create_webhook_subscription, patch_bot, patch_bot_voice_agent_settings, validate_bot_concurrency_limit, validate_meeting_url_and_credentials
 from bots.calendars_api_utils import create_calendar
 from bots.models import Bot, BotEventManager, BotEventTypes, BotLoginGroup, BotLoginPlatform, BotStates, CalendarEvent, CalendarPlatform, Project, TranscriptionProviders, TranscriptionTypes, WebhookSubscription, WebhookTriggerTypes, ZoomOAuthApp
 from bots.serializers import CreateAsyncTranscriptionSerializer
@@ -1193,6 +1193,74 @@ class TestPatchBot(TestCase):
         self.assertIsNotNone(updated_bot)
         self.assertIsNone(patch_error)
         self.assertEqual(updated_bot.settings["recording_settings"], {**BOT_RECORDING_SETTINGS_DEFAULT_VALUES, "record_async_transcription_audio_chunks": True})
+
+
+@patch.dict("os.environ", {"ENABLE_VOICE_AGENTS": "true"})
+class TestVoiceAgentSettings(TestCase):
+    WEBCAM_URL = "https://example.com/agent"
+    SCREENSHARE_URL = "https://example.com/slides"
+
+    def setUp(self):
+        organization = Organization.objects.create(name="Test Organization", centicredits=10000)
+        self.project = Project.objects.create(name="Test Project", organization=organization)
+
+    def _create_bot(self, voice_agent_settings):
+        return create_bot(data={"meeting_url": "https://meet.google.com/abc-defg-hij", "bot_name": "Test Bot", "voice_agent_settings": voice_agent_settings}, source=BotCreationSource.API, project=self.project)
+
+    def _assert_shown(self, bot, webcam_url, screenshare_url):
+        bot.refresh_from_db()
+        self.assertEqual((bot.voice_agent_webcam_url() or None, bot.voice_agent_screenshare_url() or None), (webcam_url, screenshare_url))
+
+    def test_create_bot(self):
+        for voice_agent_settings, shown in (
+            ({"url": self.WEBCAM_URL}, (self.WEBCAM_URL, None)),
+            ({"screenshare_url": self.SCREENSHARE_URL}, (None, self.SCREENSHARE_URL)),
+            ({"url": self.WEBCAM_URL, "screenshare_url": self.SCREENSHARE_URL}, (self.WEBCAM_URL, self.SCREENSHARE_URL)),
+            ({"reserve_resources": True}, (None, None)),
+        ):
+            with self.subTest(voice_agent_settings=voice_agent_settings):
+                bot, error = self._create_bot(voice_agent_settings)
+                self.assertIsNone(error)
+                self.assertTrue(bot.should_launch_webpage_streamer())
+                self._assert_shown(bot, *shown)
+
+    def test_create_bot_validates_each_url_when_both_are_provided(self):
+        for field in ("url", "screenshare_url"):
+            with self.subTest(field=field):
+                bot, error = self._create_bot({"url": self.WEBCAM_URL, "screenshare_url": self.SCREENSHARE_URL, field: "http://example.com"})
+                self.assertIsNone(bot)
+                self.assertIn(field, error["voice_agent_settings"])
+
+    def test_patch(self):
+        bot, _ = self._create_bot({"reserve_resources": True})
+        bot.state = BotStates.JOINED_RECORDING
+        bot.save()
+
+        for data, shown in (
+            ({"url": self.WEBCAM_URL, "screenshare_url": self.SCREENSHARE_URL}, (self.WEBCAM_URL, self.SCREENSHARE_URL)),
+            # An empty request changes nothing
+            ({}, (self.WEBCAM_URL, self.SCREENSHARE_URL)),
+            # Providing only one of them turns off the other one
+            ({"screenshare_url": self.SCREENSHARE_URL}, (None, self.SCREENSHARE_URL)),
+            ({"url": self.WEBCAM_URL}, (self.WEBCAM_URL, None)),
+            # An empty string turns it off, whether or not the other one is provided
+            ({"url": self.WEBCAM_URL, "screenshare_url": ""}, (self.WEBCAM_URL, None)),
+            ({"url": "", "screenshare_url": self.SCREENSHARE_URL}, (None, self.SCREENSHARE_URL)),
+            ({"screenshare_url": ""}, (None, None)),
+            # keep_existing leaves the one that isn't provided as it is
+            ({"url": self.WEBCAM_URL, "keep_existing": True}, (self.WEBCAM_URL, None)),
+            ({"screenshare_url": self.SCREENSHARE_URL, "keep_existing": True}, (self.WEBCAM_URL, self.SCREENSHARE_URL)),
+            ({"keep_existing": True}, (self.WEBCAM_URL, self.SCREENSHARE_URL)),
+            ({"url": "", "keep_existing": True}, (None, self.SCREENSHARE_URL)),
+            ({"url": self.WEBCAM_URL, "keep_existing": True}, (self.WEBCAM_URL, self.SCREENSHARE_URL)),
+            ({"screenshare_url": "", "keep_existing": True}, (self.WEBCAM_URL, None)),
+            ({"screenshare_url": self.SCREENSHARE_URL, "keep_existing": False}, (None, self.SCREENSHARE_URL)),
+        ):
+            with self.subTest(data=data):
+                _, error = patch_bot_voice_agent_settings(bot, data)
+                self.assertIsNone(error)
+                self._assert_shown(bot, *shown)
+                self.assertNotIn("keep_existing", bot.settings["voice_agent_settings"])
 
 
 class TestConcurrentBotLimit(TestCase):

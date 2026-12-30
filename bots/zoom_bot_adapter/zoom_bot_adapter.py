@@ -1322,16 +1322,16 @@ class ZoomBotAdapter(BotAdapter):
         return 0
 
     # These webpage streaming functionality is not available for the zoom native adapter
-    def webpage_streamer_get_peer_connection_offer(self):
+    def webpage_streamer_get_peer_connection_offer(self, stream_id):
         pass
 
-    def webpage_streamer_start_peer_connection(self, offer_response):
+    def webpage_streamer_start_peer_connection(self, stream_id, offer_response):
         pass
 
-    def webpage_streamer_play_bot_output_media_stream(self, output_destination):
+    def webpage_streamer_play_bot_output_media_stream(self, stream_id, output_destination):
         pass
 
-    def webpage_streamer_stop_bot_output_media_stream(self, output_destination):
+    def webpage_streamer_stop_bot_output_media_stream(self, stream_id):
         pass
 
     def is_bot_ready_for_webpage_streamer(self):

@@ -2377,8 +2377,9 @@ components:
             screenshare_url:
               type: string
               description: Behaves the same as url, but the video will be displayed
-                through screenshare instead of the bot's webcam. Currently, you cannot
-                provide both url and screenshare_url.
+                through screenshare instead of the bot's webcam. Provide both url
+                and screenshare_url to display one webpage through the webcam and
+                another through screenshare at the same time.
             reserve_resources:
               type: boolean
               description: If you want to start a voice agent or stream a webpage
@@ -3790,8 +3791,15 @@ components:
         screenshare_url:
           type: string
           description: Behaves the same as url, but the video will be displayed through
-            screenshare instead of the bot's webcam. Currently, you cannot provide
-            both url and screenshare_url. Set to "" to turn off.
+            screenshare instead of the bot's webcam. Provide both url and screenshare_url
+            to display one webpage through the webcam and another through screenshare
+            at the same time. If you provide only one of them, the other one is turned
+            off, unless keep_existing is true. Set to "" to turn off.
+        keep_existing:
+          type: boolean
+          default: false
+          description: Whether to keep whichever of url and screenshare_url is not
+            in the request as it is, instead of turning it off.
     PatchedPatchCalendarRequest:
       type: object
       properties:

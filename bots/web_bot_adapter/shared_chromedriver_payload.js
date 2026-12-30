@@ -8,8 +8,6 @@ class BotVideoOutputStream {
         getGainNode = () => {},
         getAudioContext = () => {},
         createSourceAudioTrack = () => {},
-        startMicFollowingAudio = () => {},
-        stopMicFollowingAudio = () => {},
     }) {
         this.turnOnInput = turnOnInput;
         this.turnOffInput = turnOffInput;
@@ -18,8 +16,6 @@ class BotVideoOutputStream {
         this.getGainNode = getGainNode;
         this.getAudioContext = getAudioContext;
         this.createSourceAudioTrack = createSourceAudioTrack;
-        this.startMicFollowingAudio = startMicFollowingAudio;
-        this.stopMicFollowingAudio = stopMicFollowingAudio;
 
         // --- VIDEO SOURCE SETUP (single source canvas) ---
         this.canvas = document.createElement("canvas");
@@ -398,63 +394,110 @@ class BotVideoOutputStream {
 
 
     /**
-     * Play a MediaStream (e.g. from a WebRTC peer connection) through the
-     * virtual webcam and mic.
-     *
-     * - Video tracks are drawn onto the canvas (same path as playVideo).
-     * - Audio tracks, if present, are routed into the same gainNode /
-     *   virtual mic pipeline as playPCMAudio / playVideo.
+     * Show the video of a MediaStream (e.g. from a WebRTC peer connection). It is drawn onto the canvas (same path as playVideo).
+     * Its audio is played by BotOutputStream.
      *
      * @param {MediaStream} mediaStream
      * @returns {Promise<void>}
      */
     async playMediaStream(mediaStream) {
-        if (!(mediaStream instanceof MediaStream)) {
-            throw new Error("playMediaStream: mediaStream must be a MediaStream.");
+        // Stop any previous video playback and image redraw loop
+        this._stopVideoPlayback();
+        this._stopImageRedrawInterval();
+
+        if (!this.videoElement) {
+            this.videoElement = document.createElement("video");
+            this.videoElement.playsInline = true;
         }
-        try{
 
-            // Stop any previous video playback and image redraw loop
-            this._stopVideoPlayback();
-            this._stopImageRedrawInterval();
+        this.videoElement.muted = true;
+        // Attach the MediaStream to the video element
+        this.videoElement.srcObject = mediaStream;
+        this.videoElement.loop = false;
+        this.videoElement.autoplay = true;
 
-            if (!this.videoElement) {
-                this.videoElement = document.createElement("video");
-                this.videoElement.playsInline = true;
+        await this.videoElement.play();
+        this.ensureInputOn();
+        this._startVideoDrawingLoop();
+    }
+
+    async stopMediaStream() {
+        this._stopVideoPlayback();
+
+        // If we had an image, display it again keep the input on if not turn it off
+        if (this.lastImageBytes) {
+            this.displayImage(this.lastImageBytes);
+        }
+        else {
+            this.ensureInputOff();
+        }
+    }
+}
+
+// A media stream that is played through the bot's mic, and shown through its webcam or screenshare. It comes from a webpage streamer
+// peer connection, or is set directly.
+class BotOutputStream {
+    /**
+     * @param {Object} options
+     * @param {string} options.id
+     * @param {boolean} options.carriesAudio - Whether the stream has audio to play through the bot's mic. If not, it leaves the bot's audio and mic alone.
+     * @param {BotOutputManager} options.botOutputManager
+     */
+    constructor({ id, carriesAudio, botOutputManager }) {
+        this.id = id;
+        this.carriesAudio = carriesAudio;
+        this.botOutputManager = botOutputManager;
+        this.peerConnection = null;
+        this.mediaStream = null;
+        this.outputDestination = null;
+        this.audioSource = null;
+        this.isReadyInterval = null;
+    }
+
+    isReady() {
+        return this.mediaStream.getVideoTracks().length > 0 && (!this.carriesAudio || this.mediaStream.getAudioTracks().length > 0);
+    }
+
+    _stopWaitingUntilReady() {
+        clearInterval(this.isReadyInterval);
+        this.isReadyInterval = null;
+    }
+
+    /**
+     * Plays the stream until stop() is called. Can be called again to change where the video is shown, which doesn't interrupt the audio.
+     *
+     * @param {string|null} outputDestination - "webcam", "screenshare" or null to not show the video
+     */
+    async play(outputDestination) {
+        if (this.outputDestination !== outputDestination) {
+            await this._stopVideo();
+        }
+        this.outputDestination = outputDestination;
+
+        if (!this.isReady()) {
+            // Add interval to check if the media stream is ready
+            if (!this.isReadyInterval)
+                this.isReadyInterval = setInterval(() => {
+                    if (this.isReady()) {
+                        this.play(this.outputDestination);
+                    }
+                }, 1000);
+            return;
+        }
+
+        this._stopWaitingUntilReady();
+
+        try {
+            const startAudio = this.carriesAudio && this.audioSource?.mediaStream !== this.mediaStream;
+            if (startAudio) {
+                await this._connectAudio();
             }
-
-            this.videoElement.muted = true;
-            // Attach the MediaStream to the video element
-            this.videoElement.srcObject = mediaStream;
-            this.videoElement.loop = false;
-            this.videoElement.autoplay = true;
-
-            ///---- NOT SURE IF WE NEED THIS
-            this.createSourceAudioTrack();
-
-            // (Re)wire a MediaStreamAudioSourceNode from the stream into the same gainNode
-            if (this.mediaStreamAudioSource) {
-                this.mediaStreamAudioSource.disconnect();
+            if (outputDestination) {
+                await this.botOutputManager.getVideoOutputStream(outputDestination).playMediaStream(this.mediaStream);
             }
-            this.mediaStreamAudioSource =
-                this.getAudioContext().createMediaStreamSource(mediaStream);
-            this.mediaStreamAudioSource.connect(this.getGainNode());
-            ///----
-
-            if (this.getAudioContext().state === "suspended") {
-                await this.getAudioContext().resume();
+            if (startAudio) {
+                this._turnOnMic();
             }
-
-            await this.videoElement.play();
-            this.ensureInputOn();
-            if (window.initialData?.muteBotBetweenVoiceAgentTurns) {
-                // Rather than keeping the mic on for the whole stream, turn it on only while the stream is audible
-                this.startMicFollowingAudio(this.mediaStreamAudioSource);
-            } else {
-                this.ensureMicOn();
-            }
-
-            this._startVideoDrawingLoop();
         }
         catch (e) {
             window.ws.sendJson({
@@ -464,17 +507,99 @@ class BotVideoOutputStream {
         }
     }
 
-    async stopMediaStream() {
-        this._stopVideoPlayback();
-        this.stopMicFollowingAudio();
+    // Routes the audio into the same gainNode / virtual mic pipeline as playPCMAudio / playVideo
+    async _connectAudio() {
+        this._stopAudio();
+        this.botOutputManager._createSourceAudioTrack();
+        const { audioContext, gainNode } = this.botOutputManager;
+        this.audioSource = audioContext.createMediaStreamSource(this.mediaStream);
+        this.audioSource.connect(gainNode);
 
-        // If we had an image, display it again keep the input on if not turn it off
-        if (this.lastImageBytes) {
-            this.displayImage(this.lastImageBytes);
+        if (audioContext.state === "suspended") {
+            await audioContext.resume();
         }
-        else {
-            this.ensureInputOff();
+    }
+
+    _turnOnMic() {
+        if (!this.audioSource) {
+            // Stopped in the meantime
+            return;
         }
+        if (window.initialData?.muteBotBetweenVoiceAgentTurns) {
+            // Rather than keeping the mic on for the whole stream, turn it on only while the stream is audible
+            this.botOutputManager.startMicFollowingAudio(this.audioSource);
+        } else {
+            this.botOutputManager.ensureMicOn();
+        }
+    }
+
+    _stopAudio() {
+        if (!this.audioSource) {
+            return;
+        }
+        this.botOutputManager.stopMicFollowingAudio();
+        this.audioSource.disconnect();
+        this.audioSource = null;
+    }
+
+    // Only stops the output this stream is using, the other one may be showing another stream
+    async _stopVideo() {
+        const outputDestination = this.outputDestination;
+        this.outputDestination = null;
+        if (outputDestination) {
+            await this.botOutputManager.getVideoOutputStream(outputDestination).stopMediaStream();
+        }
+    }
+
+    async stop() {
+        this._stopWaitingUntilReady();
+        this._stopAudio();
+
+        // The webpage streamer closes a stream without audio when it is stopped, so it gets a new peer connection next time
+        if (!this.carriesAudio) {
+            this.peerConnection?.close();
+            this.peerConnection = null;
+        }
+
+        await this._stopVideo();
+    }
+
+    async getPeerConnectionOffer() {
+        try
+        {
+            // 2) Create the RTCPeerConnection
+            this.peerConnection = new RTCPeerConnection();
+        
+            // 3) Receive the server's *video* and *audio*
+            const mediaStream = new MediaStream();
+            this.mediaStream = mediaStream;
+            this.peerConnection.ontrack = (ev) => {
+                mediaStream.addTrack(ev.track);
+            };
+        
+            // We still want to receive the server's video
+            this.peerConnection.addTransceiver('video', { direction: 'recvonly' });
+        
+            if (this.carriesAudio) {
+                // ❗ Instead of recvonly audio, we now **send** our mic upstream:
+                const meetingAudioStream = window.styleManager.getMeetingAudioStream();
+                for (const track of meetingAudioStream.getAudioTracks()) {
+                    this.peerConnection.addTrack(track, meetingAudioStream);
+                }
+            }
+        
+            // Create/POST offer → set remote answer
+            const offer = await this.peerConnection.createOffer();
+            await this.peerConnection.setLocalDescription(offer);
+            return { sdp: this.peerConnection.localDescription.sdp, type: this.peerConnection.localDescription.type };
+        }
+        catch (e) {
+            return { error: e.message };
+        }
+    }
+
+    async startPeerConnection(offerResponse) {
+        await this.peerConnection.setRemoteDescription(offerResponse);
     }
 }
 
@@ -540,10 +665,12 @@ class BotOutputManager {
         );
 
         // --- BOT OUTPUT PEER CONNECTION SETUP ---
-        this.botOutputPeerConnection = null;
-        this.botOutputMediaStream = null;
-        this.botOutputMediaStreamOutputDestination = null;
-        this.botOutputMediaStreamIsReadyInterval = null;
+        // The primary stream is always the one with the audio, which includes the sound of the secondary stream. The secondary
+        // stream only has video, and is only used for a second webpage.
+        this.botOutputStreams = {
+            primary: new BotOutputStream({ id: "primary", carriesAudio: true, botOutputManager: this }),
+            secondary: new BotOutputStream({ id: "secondary", carriesAudio: false, botOutputManager: this }),
+        };
 
         // Webcam video output stream
         this.webcamVideoOutputStream = new BotVideoOutputStream({
@@ -554,8 +681,6 @@ class BotOutputManager {
             getGainNode: () => this.gainNode,
             getAudioContext: () => this.audioContext,
             createSourceAudioTrack: () => this._createSourceAudioTrack(),
-            startMicFollowingAudio: (sourceNode) => this.startMicFollowingAudio(sourceNode),
-            stopMicFollowingAudio: () => this.stopMicFollowingAudio(),
         });
 
         this.screenShareVideoOutputStream = new BotVideoOutputStream({
@@ -566,12 +691,14 @@ class BotOutputManager {
             getGainNode: () => this.gainNode,
             getAudioContext: () => this.audioContext,
             createSourceAudioTrack: () => this._createSourceAudioTrack(),
-            startMicFollowingAudio: (sourceNode) => this.startMicFollowingAudio(sourceNode),
-            stopMicFollowingAudio: () => this.stopMicFollowingAudio(),
         });
 
         this._installGetUserMediaInterceptor();
         this._installGetDisplayMediaInterceptor();
+    }
+
+    getVideoOutputStream(outputDestination) {
+        return outputDestination === "screenshare" ? this.screenShareVideoOutputStream : this.webcamVideoOutputStream;
     }
 
     _createSourceAudioTrack() {
@@ -952,91 +1079,40 @@ class BotOutputManager {
         return this.audioContext?.destination;
     }
 
-    botOutputMediaStreamIsReady() {
-        return this.botOutputMediaStream.getVideoTracks().length > 0 && this.botOutputMediaStream.getAudioTracks().length > 0;
+    setBotOutputMediaStream(mediaStream, streamId = "primary") {
+        this.botOutputStreams[streamId].mediaStream = mediaStream;
     }
 
-    setBotOutputMediaStream(mediaStream) {
-        this.botOutputMediaStream = mediaStream;
+    async playBotOutputMediaStream(outputDestination, streamId = "primary") {
+        return this.botOutputStreams[streamId].play(outputDestination);
     }
 
-    async playBotOutputMediaStream(outputDestination) {
-        this.botOutputMediaStreamOutputDestination = outputDestination;
-
-        if (!this.botOutputMediaStreamIsReady()) {
-            // Add interval to check if the bot output media stream is ready
-            
-            if (!this.botOutputMediaStreamIsReadyInterval)
-                this.botOutputMediaStreamIsReadyInterval = setInterval(() => {
-                    if (this.botOutputMediaStreamIsReady()) {
-                        this.playBotOutputMediaStream(this.botOutputMediaStreamOutputDestination);
-                    }
-                }, 1000);
-            return;
-        }
-
-        if (this.botOutputMediaStreamIsReadyInterval)
-            clearInterval(this.botOutputMediaStreamIsReadyInterval);
-
-        if (outputDestination === "screenshare") {
-            return this.screenShareVideoOutputStream.playMediaStream(this.botOutputMediaStream);
-        } else {
-            return this.webcamVideoOutputStream.playMediaStream(this.botOutputMediaStream);
-        }
-    }
-
-    async stopBotOutputMediaStream() {
-        if (this.botOutputMediaStreamOutputDestination === "screenshare") {
-            return this.screenShareVideoOutputStream.stopMediaStream();
-        } else {
-            return this.webcamVideoOutputStream.stopMediaStream();
-        }
+    async stopBotOutputMediaStream(streamId = "primary") {
+        return this.botOutputStreams[streamId].stop();
     }
 
     isReadyForWebpageStreamer() {
         return !!window.styleManager.getMeetingAudioStream();
     }
 
-    async getBotOutputPeerConnectionOffer() {
-        try
-        {
-            // 2) Create the RTCPeerConnection
-            this.botOutputPeerConnection = new RTCPeerConnection();
-        
-            // 3) Receive the server's *video* and *audio*
-            this.botOutputMediaStream = new MediaStream();
-            this.botOutputPeerConnection.ontrack = (ev) => {
-                this.botOutputMediaStream.addTrack(ev.track);
-            };
-        
-            // We still want to receive the server's video
-            this.botOutputPeerConnection.addTransceiver('video', { direction: 'recvonly' });
-        
-            // ❗ Instead of recvonly audio, we now **send** our mic upstream:
-            const meetingAudioStream = window.styleManager.getMeetingAudioStream();
-            for (const track of meetingAudioStream.getAudioTracks()) {
-                this.botOutputPeerConnection.addTrack(track, meetingAudioStream);
-            }
-        
-            // Create/POST offer → set remote answer
-            const offer = await this.botOutputPeerConnection.createOffer();
-            await this.botOutputPeerConnection.setLocalDescription(offer);
-            return { sdp: this.botOutputPeerConnection.localDescription.sdp, type: this.botOutputPeerConnection.localDescription.type };
-        }
-        catch (e) {
-            return { error: e.message };
-        }
+    async getBotOutputPeerConnectionOffer(streamId = "primary") {
+        return this.botOutputStreams[streamId].getPeerConnectionOffer();
     }
 
-    async startBotOutputPeerConnection(offerResponse) {
-        await this.botOutputPeerConnection.setRemoteDescription(offerResponse);
+    async startBotOutputPeerConnection(offerResponse, streamId = "primary") {
+        const stream = this.botOutputStreams[streamId];
+        await stream.startPeerConnection(offerResponse);
         
         // Start latency measurement for the bot output peer connection
-        this.startLatencyMeter(this.botOutputPeerConnection, "bot-output");
+        this.startLatencyMeter(stream.peerConnection, stream.carriesAudio ? "bot-output" : `bot-output-${stream.id}`);
     }
 
     startLatencyMeter(pc, label="rx") {
-        setInterval(async () => {
+        const interval = setInterval(async () => {
+            if (pc.connectionState === "closed") {
+                clearInterval(interval);
+                return;
+            }
             const stats = await pc.getStats();
             let rtt_ms = 0, jb_a_ms = 0, jb_v_ms = 0, dec_v_ms = 0;
 

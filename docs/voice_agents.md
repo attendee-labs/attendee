@@ -41,19 +41,44 @@ The agent will be loaded once the bot joins the meeting and starts recording.
 
 ## Screen sharing
 
-To display your voice agent's video through screenshare instead of the webcam, use `screenshare_url` in place of `url`. This url does not need to contain an actual voice agent, it can be any publicly accessible webpage that you would like to display as the bot's screenshare.
+To have the bot share a webpage as its screen, add `screenshare_url`. This can be any publicly accessible webpage, such as a slide deck.
 
 ```json
 {
   "meeting_url": "https://meet.google.com/abc-def-ghi",
   "bot_name": "Avatar Bot",
   "voice_agent_settings": {
-    "screenshare_url": "https://your-voice-agent-app.com?agent_id=1234567890"
+    "url": "https://your-voice-agent-app.com?agent_id=1234567890",
+    "screenshare_url": "https://your-slides-app.com?deck_id=1234567890"
   }
 }
 ```
 
-You cannot currently provide both `url` and `screenshare_url`.
+The audio of both webpages is played in the meeting, and both receive the meeting audio through the microphone. Usually only one of them should be a voice agent.
+
+`url` is optional when `screenshare_url` is set. Provide only `screenshare_url` to share a screen with nothing on the webcam, or to display the voice agent itself through screenshare instead of the webcam.
+
+## Changing the webpages during the meeting
+
+Send a `PATCH` request to `/api/v1/bots/{bot_id}/voice_agent_settings` to change what is displayed. The bot must have been created with a `url`, a `screenshare_url`, or `reserve_resources` set to `true`.
+
+By default, each request describes everything that should be displayed, so **if you provide only one of `url` and `screenshare_url`, the other one is turned off**. To change one and leave the other as it is, set `keep_existing` to `true`. For example, this starts sharing a screen without affecting the webcam:
+
+```json
+{
+  "screenshare_url": "https://your-slides-app.com?deck_id=1234567890",
+  "keep_existing": true
+}
+```
+
+To stop sharing the screen, set `screenshare_url` to an empty string:
+
+```json
+{
+  "screenshare_url": "",
+  "keep_existing": true
+}
+```
 
 ## Setting up your webpage to be loaded by Attendee
 

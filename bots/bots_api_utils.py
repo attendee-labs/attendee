@@ -375,16 +375,15 @@ def patch_bot_voice_agent_settings(bot: Bot, data: dict) -> tuple[Bot | None, di
     validated_data = serializer.validated_data
 
     # Update the bot in the DB. Handle concurrency conflict
-    # Only legal update is to update the teams closed captions language
+    # Unless keep_existing is set, providing only one of the urls removes the other one,
+    # so providing just screenshare_url moves the bot from webcam to screenshare
+    url_keys = ("url", "screenshare_url")
+    provided_urls = {key: validated_data[key] for key in url_keys if key in validated_data}
     try:
-        if "url" in validated_data:
-            bot.settings["voice_agent_settings"]["url"] = validated_data.get("url")
-            if "screenshare_url" in bot.settings["voice_agent_settings"]:
-                del bot.settings["voice_agent_settings"]["screenshare_url"]
-        if "screenshare_url" in validated_data:
-            bot.settings["voice_agent_settings"]["screenshare_url"] = validated_data.get("screenshare_url")
-            if "url" in bot.settings["voice_agent_settings"]:
-                del bot.settings["voice_agent_settings"]["url"]
+        if provided_urls and not validated_data["keep_existing"]:
+            for key in url_keys:
+                bot.settings["voice_agent_settings"].pop(key, None)
+        bot.settings["voice_agent_settings"].update(provided_urls)
         bot.save()
     except RecordModifiedError:
         return None, {"error": "Version conflict. Please try again."}

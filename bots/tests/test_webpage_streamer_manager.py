@@ -1,5 +1,5 @@
 import threading
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from django.test import TestCase
 
@@ -28,9 +28,9 @@ class TestWebpageStreamerManagerInit(TestCase):
             webpage_streamer_service_hostname="test-hostname",
         )
 
-        self.assertIsNone(manager.url)
-        self.assertIsNone(manager.last_non_empty_url)
-        self.assertIsNone(manager.output_destination)
+        self.assertIsNone(manager.primary_stream.url)
+        self.assertIsNone(manager.primary_stream.last_non_empty_url)
+        self.assertIsNone(manager.primary_stream.output_destination)
         self.assertEqual(manager.get_peer_connection_offer_callback, get_offer_callback)
         self.assertEqual(manager.start_peer_connection_callback, start_pc_callback)
         self.assertFalse(manager.cleaned_up)
@@ -39,7 +39,7 @@ class TestWebpageStreamerManagerInit(TestCase):
         self.assertEqual(manager.play_bot_output_media_stream_callback, play_media_callback)
         self.assertEqual(manager.stop_bot_output_media_stream_callback, stop_media_callback)
         self.assertEqual(manager.on_message_that_webpage_streamer_connection_can_start_callback, on_can_start_callback)
-        self.assertFalse(manager.webrtc_connection_started)
+        self.assertFalse(manager.primary_stream.webrtc_connection_started)
         self.assertIsNone(manager.keepalive_task)
         self.assertFalse(manager.webpage_streamer_connection_can_start)
 
@@ -81,11 +81,11 @@ class TestWebpageStreamerManagerUpdate(TestCase):
         manager = self._create_manager()
         manager.webpage_streamer_connection_can_start = False
 
-        manager.update("http://example.com", "webcam")
+        manager.update("http://example.com", None)
 
         # Should not update any values
-        self.assertIsNone(manager.url)
-        self.assertIsNone(manager.output_destination)
+        self.assertIsNone(manager.primary_stream.url)
+        self.assertIsNone(manager.primary_stream.output_destination)
         manager.play_bot_output_media_stream_callback.assert_not_called()
 
     @patch("bots.bot_controller.webpage_streamer_manager.requests.post")
@@ -100,25 +100,25 @@ class TestWebpageStreamerManagerUpdate(TestCase):
         mock_response.json.return_value = {"sdp": "answer-sdp", "type": "answer"}
         mock_post.return_value = mock_response
 
-        manager.update("http://example.com", "webcam")
+        manager.update("http://example.com", None)
 
-        self.assertEqual(manager.url, "http://example.com")
-        self.assertEqual(manager.output_destination, "webcam")
-        self.assertEqual(manager.last_non_empty_url, "http://example.com")
-        manager.play_bot_output_media_stream_callback.assert_called_once_with("webcam")
+        self.assertEqual(manager.primary_stream.url, "http://example.com")
+        self.assertEqual(manager.primary_stream.output_destination, "webcam")
+        self.assertEqual(manager.primary_stream.last_non_empty_url, "http://example.com")
+        manager.play_bot_output_media_stream_callback.assert_called_once_with("primary", "webcam")
 
     @patch("bots.bot_controller.webpage_streamer_manager.requests.post")
     def test_update_stops_stream_when_url_becomes_empty(self, mock_post):
         """Test that update stops the media stream when url becomes empty."""
         manager = self._create_manager()
         manager.webpage_streamer_connection_can_start = True
-        manager.url = "http://example.com"
-        manager.output_destination = "webcam"
+        manager.primary_stream.url = "http://example.com"
+        manager.primary_stream.output_destination = "webcam"
 
-        manager.update("", "webcam")
+        manager.update("", None)
 
         manager.stop_bot_output_media_stream_callback.assert_called_once()
-        self.assertEqual(manager.url, "")
+        self.assertIsNone(manager.primary_stream.url)
 
     @patch("bots.bot_controller.webpage_streamer_manager.requests.post")
     @patch("bots.bot_controller.webpage_streamer_manager.time.sleep")
@@ -126,19 +126,19 @@ class TestWebpageStreamerManagerUpdate(TestCase):
         """Test that update stops and replays stream when output destination changes."""
         manager = self._create_manager()
         manager.webpage_streamer_connection_can_start = True
-        manager.webrtc_connection_started = True
-        manager.url = "http://example.com"
-        manager.last_non_empty_url = "http://example.com"
-        manager.output_destination = "webcam"
+        manager.primary_stream.webrtc_connection_started = True
+        manager.primary_stream.url = "http://example.com"
+        manager.primary_stream.last_non_empty_url = "http://example.com"
+        manager.primary_stream.output_destination = "webcam"
 
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_post.return_value = mock_response
 
-        manager.update("http://example.com", "screenshare")
+        manager.update(None, "http://example.com")
 
         manager.stop_bot_output_media_stream_callback.assert_called_once()
-        manager.play_bot_output_media_stream_callback.assert_called_once_with("screenshare")
+        manager.play_bot_output_media_stream_callback.assert_called_once_with("primary", "screenshare")
         mock_sleep.assert_called_once_with(1)
 
     @patch("bots.bot_controller.webpage_streamer_manager.requests.post")
@@ -146,21 +146,21 @@ class TestWebpageStreamerManagerUpdate(TestCase):
         """Test that changing only the URL doesn't stop/replay the stream."""
         manager = self._create_manager()
         manager.webpage_streamer_connection_can_start = True
-        manager.webrtc_connection_started = True
-        manager.url = "http://example.com"
-        manager.last_non_empty_url = "http://example.com"
-        manager.output_destination = "webcam"
+        manager.primary_stream.webrtc_connection_started = True
+        manager.primary_stream.url = "http://example.com"
+        manager.primary_stream.last_non_empty_url = "http://example.com"
+        manager.primary_stream.output_destination = "webcam"
 
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_post.return_value = mock_response
 
-        manager.update("http://example2.com", "webcam")
+        manager.update("http://example2.com", None)
 
         # Should not call play_bot_output_media_stream_callback since output_destination unchanged
         manager.play_bot_output_media_stream_callback.assert_not_called()
         manager.stop_bot_output_media_stream_callback.assert_not_called()
-        self.assertEqual(manager.url, "http://example2.com")
+        self.assertEqual(manager.primary_stream.url, "http://example2.com")
 
 
 class TestWebpageStreamerManagerStartOrUpdateWebrtcConnection(TestCase):
@@ -192,10 +192,10 @@ class TestWebpageStreamerManagerStartOrUpdateWebrtcConnection(TestCase):
 
         mock_post.side_effect = [mock_offer_response, mock_start_response]
 
-        manager.start_or_update_webrtc_connection("http://example.com")
+        manager.start_or_update_webrtc_connection(manager.primary_stream, "http://example.com")
 
-        self.assertTrue(manager.webrtc_connection_started)
-        manager.start_peer_connection_callback.assert_called_once_with({"sdp": "answer-sdp", "type": "answer"})
+        self.assertTrue(manager.primary_stream.webrtc_connection_started)
+        manager.start_peer_connection_callback.assert_called_once_with("primary", {"sdp": "answer-sdp", "type": "answer"})
         self.assertEqual(mock_post.call_count, 2)
 
     @patch("bots.bot_controller.webpage_streamer_manager.requests.post")
@@ -204,9 +204,9 @@ class TestWebpageStreamerManagerStartOrUpdateWebrtcConnection(TestCase):
         manager = self._create_manager()
         manager.get_peer_connection_offer_callback.return_value = {"error": "Failed to create offer"}
 
-        manager.start_or_update_webrtc_connection("http://example.com")
+        manager.start_or_update_webrtc_connection(manager.primary_stream, "http://example.com")
 
-        self.assertFalse(manager.webrtc_connection_started)
+        self.assertFalse(manager.primary_stream.webrtc_connection_started)
         mock_post.assert_not_called()
 
     @patch("bots.bot_controller.webpage_streamer_manager.requests.post")
@@ -223,21 +223,21 @@ class TestWebpageStreamerManagerStartOrUpdateWebrtcConnection(TestCase):
 
         mock_post.side_effect = [mock_offer_response, mock_start_response]
 
-        manager.start_or_update_webrtc_connection("http://example.com")
+        manager.start_or_update_webrtc_connection(manager.primary_stream, "http://example.com")
 
-        self.assertFalse(manager.webrtc_connection_started)
+        self.assertFalse(manager.primary_stream.webrtc_connection_started)
 
     @patch("bots.bot_controller.webpage_streamer_manager.requests.post")
     def test_update_webrtc_connection_when_already_started(self, mock_post):
         """Test that update is called when connection is already started."""
         manager = self._create_manager()
-        manager.webrtc_connection_started = True
+        manager.primary_stream.webrtc_connection_started = True
 
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_post.return_value = mock_response
 
-        manager.start_or_update_webrtc_connection("http://newurl.com")
+        manager.start_or_update_webrtc_connection(manager.primary_stream, "http://newurl.com")
 
         # Should only call start_streaming, not offer
         mock_post.assert_called_once()
@@ -429,3 +429,196 @@ class TestWebpageStreamerManagerKeepalive(TestCase):
 
         # Should have tried twice
         self.assertEqual(mock_post.call_count, times_to_try)
+
+
+class TestWebpageStreamerManagerWebcamAndScreenshare(TestCase):
+    """Tests for showing one webpage through the webcam and another through screenshare."""
+
+    WEBCAM_URL = "https://example.com/agent"
+    SCREENSHARE_URL = "https://example.com/slides"
+    OTHER_URL = "https://example.com/other"
+
+    def setUp(self):
+        self.calls = MagicMock()
+        self.calls.get_offer.return_value = {"sdp": "offer", "type": "offer"}
+        self.failing_requests = set()
+        self.calls.post.side_effect = self._post
+        self.manager = WebpageStreamerManager(
+            is_bot_ready_for_webpage_streamer_callback=MagicMock(),
+            get_peer_connection_offer_callback=self.calls.get_offer,
+            start_peer_connection_callback=self.calls.start_peer_connection,
+            play_bot_output_media_stream_callback=self.calls.play,
+            stop_bot_output_media_stream_callback=self.calls.stop,
+            on_message_that_webpage_streamer_connection_can_start_callback=MagicMock(),
+            webpage_streamer_service_hostname="test-hostname",
+        )
+        self.manager.webpage_streamer_connection_can_start = True
+        for target, replacement in (("requests.post", self.calls.post), ("time.sleep", MagicMock())):
+            patcher = patch(f"bots.bot_controller.webpage_streamer_manager.{target}", replacement)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _post(self, url, json, timeout):
+        endpoint = url.rsplit("/", 1)[1]
+        response = MagicMock(status_code=200)
+        if (endpoint, json["stream"]) in self.failing_requests:
+            response.status_code = 500
+            response.raise_for_status.side_effect = Exception("500 error")
+        response.json.return_value = {"sdp": f"{json['stream']}-answer", "type": "answer"}
+        return response
+
+    def _events(self):
+        """The calls made since the last time this was called. Requests to the webpage streamer are (endpoint, stream), with the url or framerate if they have one."""
+        events = []
+        for name, args, kwargs in self.calls.mock_calls:
+            if name == "post":
+                payload = kwargs["json"]
+                events.append((args[0].rsplit("/", 1)[1], payload["stream"], *(payload[key] for key in ("url", "framerate") if key in payload)))
+            elif name in ("play", "stop"):
+                events.append((name, *args))
+        self.calls.reset_mock()
+        return events
+
+    def _show_both(self):
+        self.manager.update(self.WEBCAM_URL, self.SCREENSHARE_URL)
+        self._events()
+
+    def test_starts_both(self):
+        self.manager.update(self.WEBCAM_URL, self.SCREENSHARE_URL)
+
+        self.assertEqual(self.calls.start_peer_connection.mock_calls, [call(stream, {"sdp": f"{stream}-answer", "type": "answer"}) for stream in ("primary", "secondary")])
+        self.assertEqual(
+            self._events(),
+            [
+                ("set_framerate", "secondary", 5),
+                ("offer", "primary"),
+                ("start_streaming", "primary", self.WEBCAM_URL),
+                ("play", "primary", "webcam"),
+                ("offer", "secondary"),
+                ("start_streaming", "secondary", self.SCREENSHARE_URL),
+                ("play", "secondary", "screenshare"),
+            ],
+        )
+
+    def test_single_url_never_uses_the_secondary_stream(self):
+        self.manager.update(self.WEBCAM_URL, None)
+        self.manager.update(None, self.SCREENSHARE_URL)
+        self.manager.update("", "")
+
+        self.assertEqual({event[1] for event in self._events()}, {"primary"})
+
+    def test_adding_changing_and_removing_screenshare_does_not_touch_webcam(self):
+        self.manager.update(self.WEBCAM_URL, None)
+        self._events()
+
+        # The webpage streamer remembers the framerate, so it's only set the first time
+        for framerate_events in ([("set_framerate", "secondary", 5)], []):
+            self.manager.update(self.WEBCAM_URL, self.SCREENSHARE_URL)
+            self.assertEqual(self._events(), framerate_events + [("offer", "secondary"), ("start_streaming", "secondary", self.SCREENSHARE_URL), ("play", "secondary", "screenshare")])
+
+            self.manager.update(self.WEBCAM_URL, self.OTHER_URL)
+            self.assertEqual(self._events(), [("start_streaming", "secondary", self.OTHER_URL)])
+
+            self.manager.update(self.WEBCAM_URL, self.OTHER_URL)
+            self.assertEqual(self._events(), [])
+
+            self.manager.update(self.WEBCAM_URL, None)
+            self.assertEqual(self._events(), [("stop", "secondary"), ("stop_streaming", "secondary")])
+
+    def test_changing_webcam_url_does_not_touch_screenshare(self):
+        self._show_both()
+
+        self.manager.update(self.OTHER_URL, self.SCREENSHARE_URL)
+
+        self.assertEqual(self._events(), [("start_streaming", "primary", self.OTHER_URL)])
+
+    def test_removing_webcam_does_not_touch_screenshare(self):
+        self._show_both()
+
+        self.manager.update(None, self.SCREENSHARE_URL)
+        # The primary stream keeps playing audio, because it has the sound of the screenshare
+        self.assertEqual(self._events(), [("set_framerate", "primary", 1), ("set_framerate", "secondary", 15), ("play", "primary", None), ("start_streaming", "primary", "about:blank")])
+
+        self.manager.update(None, self.SCREENSHARE_URL)
+        self.assertEqual(self._events(), [])
+
+        self.manager.update(None, self.OTHER_URL)
+        self.assertEqual(self._events(), [("start_streaming", "secondary", self.OTHER_URL)])
+
+        # Adding it back doesn't interrupt the audio, so there is no stop
+        self.manager.update(self.WEBCAM_URL, self.OTHER_URL)
+        self.assertEqual(self._events(), [("set_framerate", "primary", 15), ("set_framerate", "secondary", 5), ("start_streaming", "primary", self.WEBCAM_URL), ("play", "primary", "webcam")])
+
+    def test_adding_and_removing_webcam_does_not_touch_screenshare_that_was_shown_first(self):
+        self.manager.update(None, self.SCREENSHARE_URL)
+        self._events()
+
+        self.manager.update(self.WEBCAM_URL, self.SCREENSHARE_URL)
+        self.assertEqual(self._events(), [("set_framerate", "primary", 5), ("offer", "secondary"), ("start_streaming", "secondary", self.WEBCAM_URL), ("play", "secondary", "webcam")])
+
+        self.manager.update(None, self.SCREENSHARE_URL)
+        self.assertEqual(self._events(), [("stop", "secondary"), ("stop_streaming", "secondary"), ("set_framerate", "primary", 15)])
+
+    def test_removing_screenshare_that_was_shown_first_does_not_touch_webcam(self):
+        self.manager.update(None, self.SCREENSHARE_URL)
+        self._show_both()
+
+        self.manager.update(self.WEBCAM_URL, None)
+
+        self.assertEqual(self._events(), [("set_framerate", "primary", 1), ("play", "primary", None), ("start_streaming", "primary", "about:blank")])
+
+    def test_replacing_the_only_webpage_after_the_other_one_was_removed(self):
+        self._show_both()
+        self.manager.update(None, self.SCREENSHARE_URL)
+        self._events()
+
+        self.manager.update(self.WEBCAM_URL, None)
+
+        self.assertEqual(self._events(), [("stop", "secondary"), ("stop_streaming", "secondary"), ("set_framerate", "primary", 15), ("start_streaming", "primary", self.WEBCAM_URL), ("play", "primary", "webcam")])
+
+    def test_turning_everything_off_after_removing_webcam(self):
+        self._show_both()
+        self.manager.update(None, self.SCREENSHARE_URL)
+        self._events()
+
+        self.manager.update("", "")
+        self.assertEqual(self._events(), [("stop", "secondary"), ("stop_streaming", "secondary"), ("stop", "primary")])
+
+        self.manager.update("", "")
+        self.assertEqual(self._events(), [])
+
+    def test_failure_to_set_framerate_is_contained(self):
+        self.failing_requests = {("set_framerate", "secondary")}
+
+        self.manager.update(self.WEBCAM_URL, self.SCREENSHARE_URL)
+
+        self.assertIn(("play", "secondary", "screenshare"), self._events())
+        self.assertEqual(self.manager.secondary_stream.framerate, 15)
+
+    def test_turning_everything_off(self):
+        self._show_both()
+
+        self.manager.update("", "")
+
+        self.assertEqual(self._events(), [("stop", "secondary"), ("stop_streaming", "secondary"), ("stop", "primary")])
+
+    def test_failure_leaves_the_webcam_running_and_is_retried_on_the_next_update(self):
+        self.failing_requests = {("start_streaming", "secondary")}
+        self.manager.update(self.WEBCAM_URL, self.SCREENSHARE_URL)
+        self.assertEqual(self._events()[-4:], [("offer", "secondary"), ("start_streaming", "secondary", self.SCREENSHARE_URL), ("stop", "secondary"), ("stop_streaming", "secondary")])
+        self.assertEqual(self.manager.primary_stream.url, self.WEBCAM_URL)
+        self.assertIsNone(self.manager.secondary_stream.url)
+
+        self.failing_requests = set()
+        self.manager.update(self.WEBCAM_URL, self.SCREENSHARE_URL)
+
+        self.assertEqual(self._events(), [("offer", "secondary"), ("start_streaming", "secondary", self.SCREENSHARE_URL), ("play", "secondary", "screenshare")])
+        self.assertEqual(self.manager.secondary_stream.url, self.SCREENSHARE_URL)
+
+    def test_failure_to_get_offer_is_contained(self):
+        self.calls.get_offer.side_effect = lambda stream: {"error": "no peer connection"} if stream == "secondary" else {"sdp": "offer", "type": "offer"}
+
+        self.manager.update(self.WEBCAM_URL, self.SCREENSHARE_URL)
+
+        self.assertIn(("play", "primary", "webcam"), self._events())
+        self.assertIsNone(self.manager.secondary_stream.url)
