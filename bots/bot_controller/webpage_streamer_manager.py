@@ -6,6 +6,10 @@ import requests
 
 logger = logging.getLogger(__name__)
 
+BLANK_PAGE_URL = "about:blank"
+# Output destination of a stream whose video isn't shown
+AUDIO_ONLY = "audio_only"
+
 
 class WebpageStream:
     """The state of one of the webpage streamer's streams. A stream shows one webpage, through the webcam or screenshare."""
@@ -14,6 +18,8 @@ class WebpageStream:
         self.id = id
         # The audio contains the sound of the webpages of all streams, so only one stream carries it
         self.carries_audio = carries_audio
+        # The webpage streamer starts with this framerate too
+        self.framerate = 15
         self.reset()
 
     def reset(self):
@@ -60,21 +66,59 @@ class WebpageStreamerManager:
             logger.info("In WebpageStreamerManager.update, Webpage streamer connection can not start yet. Not updating.")
             return
 
-        # The primary stream carries the audio, so it's used for whatever is shown, and the secondary stream only if both are.
-        # The order matters, because the screenshare can only be used by one stream at a time.
-        if webcam_url and screenshare_url:
-            self.update_stream(self.primary_stream, webcam_url, "webcam")
-            self.update_secondary_stream(screenshare_url, "screenshare")
-            return
+        urls = {output_destination: url for output_destination, url in (("webcam", webcam_url), ("screenshare", screenshare_url)) if url}
 
-        if self.secondary_stream.url:
+        # A webpage that is already shown stays in its stream, so that changing the other one doesn't reload it
+        if self.secondary_stream.url and self.secondary_stream.output_destination not in urls:
             self.close_stream(self.secondary_stream)
-        if webcam_url:
-            self.update_stream(self.primary_stream, webcam_url, "webcam")
-        elif screenshare_url:
-            self.update_stream(self.primary_stream, screenshare_url, "screenshare")
+        if self.secondary_stream.url:
+            secondary_destination = self.secondary_stream.output_destination
+        elif len(urls) == 2:
+            secondary_destination = "webcam" if self.primary_stream.output_destination == "screenshare" else "screenshare"
         else:
-            self.update_stream(self.primary_stream, None, None)
+            secondary_destination = None
+        primary_destination = next((output_destination for output_destination in urls if output_destination != secondary_destination), None)
+
+        self.update_framerates(primary_destination, secondary_destination)
+
+        if secondary_destination and not primary_destination:
+            self.play_only_audio(self.primary_stream)
+        else:
+            self.update_stream(self.primary_stream, urls.get(primary_destination), primary_destination)
+        if secondary_destination:
+            self.update_secondary_stream(urls[secondary_destination], secondary_destination)
+
+    def update_framerates(self, primary_destination, secondary_destination):
+        # Two webpages at 15 fps need so much CPU that the audio falls behind when CPU is short, so while both are shown the
+        # screenshare has a lower framerate
+        both_are_shown = primary_destination and secondary_destination
+        for stream, output_destination in ((self.primary_stream, primary_destination), (self.secondary_stream, secondary_destination)):
+            if output_destination:
+                self.set_framerate(stream, 5 if both_are_shown and output_destination == "screenshare" else 15)
+            elif secondary_destination:
+                # Only the primary stream's audio is used
+                self.set_framerate(stream, 1)
+
+    def set_framerate(self, stream, framerate):
+        if framerate == stream.framerate:
+            return
+        try:
+            self.post_to_webpage_streamer("set_framerate", stream, framerate=framerate).raise_for_status()
+            stream.framerate = framerate
+        except Exception as e:
+            logger.error(f"Failed to set framerate of {stream.id} stream: {e}")
+
+    # The secondary stream's sound is part of the primary stream's audio, so the primary stream has to keep playing after its
+    # own webpage is turned off. The webpage is replaced with a blank one, so that it can't be heard and stops running.
+    def play_only_audio(self, stream):
+        if stream.output_destination == AUDIO_ONLY:
+            return
+        logger.info(f"Playing only the audio of {stream.id} stream")
+        self.play_bot_output_media_stream_callback(stream.id, AUDIO_ONLY)
+        self.update_webrtc_connection(stream, BLANK_PAGE_URL)
+        stream.url = None
+        stream.last_non_empty_url = BLANK_PAGE_URL
+        stream.output_destination = AUDIO_ONLY
 
     def update_secondary_stream(self, url, output_destination):
         # Failing to show the second webpage must not affect the first one. Closing the stream makes the next update try again.
@@ -101,7 +145,7 @@ class WebpageStreamerManager:
                     # Otherwise it will display the old page for a bit
                     if output_destination != stream.output_destination and stream.last_non_empty_url and stream.last_non_empty_url != url:
                         sleep_before_playing_bot_output_media_stream = True
-                if output_destination != stream.output_destination and stream.output_destination:
+                if output_destination != stream.output_destination and stream.output_destination not in (None, AUDIO_ONLY):
                     logger.info(f"Stopping bot output media stream for {stream.id} stream")
                     self.stop_bot_output_media_stream_callback(stream.id)
                     sleep_before_playing_bot_output_media_stream = True  # Seems like there's sometimes a DOM glitch if we don't wait a bit. Not ideal.

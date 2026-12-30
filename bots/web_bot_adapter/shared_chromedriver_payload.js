@@ -473,13 +473,17 @@ class BotVideoOutputStream {
         }
     }
 
+    stopMediaStreamAudio() {
+        this.stopMicFollowingAudio();
+        // Otherwise the stream's audio would be heard twice once it plays through the other output
+        this.mediaStreamAudioSource?.disconnect();
+        this.mediaStreamAudioSource = null;
+    }
+
     async stopMediaStream({ videoOnly = false } = {}) {
         this._stopVideoPlayback();
         if (!videoOnly) {
-            this.stopMicFollowingAudio();
-            // Otherwise the stream's audio would be heard twice once it plays through the other output
-            this.mediaStreamAudioSource?.disconnect();
-            this.mediaStreamAudioSource = null;
+            this.stopMediaStreamAudio();
         }
 
         // If we had an image, display it again keep the input on if not turn it off
@@ -507,6 +511,8 @@ class BotOutputStream {
         this.peerConnection = null;
         this.mediaStream = null;
         this.outputDestination = null;
+        // Set while the stream's video is not shown but its audio still plays
+        this.audioOnlyVideoOutputStream = null;
         this.isReadyInterval = null;
     }
 
@@ -519,7 +525,22 @@ class BotOutputStream {
         this.isReadyInterval = null;
     }
 
+    /**
+     * @param {string} outputDestination - "webcam", "screenshare" or "audio_only". "audio_only" stops showing the video of a stream
+     * that is playing, without interrupting its audio.
+     */
     async play(outputDestination) {
+        if (outputDestination === "audio_only") {
+            this._stopWaitingUntilReady();
+            if (this.outputDestination) {
+                this.audioOnlyVideoOutputStream = this.getVideoOutputStream(this.outputDestination);
+                this.outputDestination = null;
+                return this.audioOnlyVideoOutputStream.stopMediaStream({ videoOnly: true });
+            }
+            return;
+        }
+
+        this._stopAudioOnly();
         this.outputDestination = outputDestination;
 
         if (!this.isReady()) {
@@ -538,8 +559,14 @@ class BotOutputStream {
         return this.getVideoOutputStream(outputDestination).playMediaStream(this.mediaStream, { videoOnly: !this.carriesAudio });
     }
 
+    _stopAudioOnly() {
+        this.audioOnlyVideoOutputStream?.stopMediaStreamAudio();
+        this.audioOnlyVideoOutputStream = null;
+    }
+
     async stop() {
         this._stopWaitingUntilReady();
+        this._stopAudioOnly();
 
         // The webpage streamer closes a stream without audio when it is stopped, so it gets a new peer connection next time
         if (!this.carriesAudio) {
@@ -656,8 +683,8 @@ class BotOutputManager {
         );
 
         // --- BOT OUTPUT PEER CONNECTION SETUP ---
-        // The primary stream is always the one with the audio. The secondary stream is only used while both the webcam
-        // and the screenshare are in use, and only has video.
+        // The primary stream is always the one with the audio, which includes the sound of the secondary stream. The secondary
+        // stream only has video, and is only used for a second webpage.
         const getVideoOutputStream = (outputDestination) => outputDestination === "screenshare" ? this.screenShareVideoOutputStream : this.webcamVideoOutputStream;
         this.botOutputStreams = {
             primary: new BotOutputStream({ id: "primary", carriesAudio: true, getVideoOutputStream }),

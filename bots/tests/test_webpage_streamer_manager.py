@@ -460,17 +460,20 @@ class TestWebpageStreamerManagerWebcamAndScreenshare(TestCase):
 
     def _post(self, url, json, timeout):
         endpoint = url.rsplit("/", 1)[1]
-        response = MagicMock(status_code=500 if (endpoint, json["stream"]) in self.failing_requests else 200)
+        response = MagicMock(status_code=200)
+        if (endpoint, json["stream"]) in self.failing_requests:
+            response.status_code = 500
+            response.raise_for_status.side_effect = Exception("500 error")
         response.json.return_value = {"sdp": f"{json['stream']}-answer", "type": "answer"}
         return response
 
     def _events(self):
-        """The calls made since the last time this was called. Requests to the webpage streamer are (endpoint, stream) or (endpoint, stream, url)."""
+        """The calls made since the last time this was called. Requests to the webpage streamer are (endpoint, stream), with the url or framerate if they have one."""
         events = []
         for name, args, kwargs in self.calls.mock_calls:
             if name == "post":
                 payload = kwargs["json"]
-                events.append((args[0].rsplit("/", 1)[1], payload["stream"], *([payload["url"]] if "url" in payload else [])))
+                events.append((args[0].rsplit("/", 1)[1], payload["stream"], *(payload[key] for key in ("url", "framerate") if key in payload)))
             elif name in ("play", "stop"):
                 events.append((name, *args))
         self.calls.reset_mock()
@@ -487,6 +490,7 @@ class TestWebpageStreamerManagerWebcamAndScreenshare(TestCase):
         self.assertEqual(
             self._events(),
             [
+                ("set_framerate", "secondary", 5),
                 ("offer", "primary"),
                 ("start_streaming", "primary", self.WEBCAM_URL),
                 ("play", "primary", "webcam"),
@@ -507,9 +511,10 @@ class TestWebpageStreamerManagerWebcamAndScreenshare(TestCase):
         self.manager.update(self.WEBCAM_URL, None)
         self._events()
 
-        for _ in range(2):
+        # The webpage streamer remembers the framerate, so it's only set the first time
+        for framerate_events in ([("set_framerate", "secondary", 5)], []):
             self.manager.update(self.WEBCAM_URL, self.SCREENSHARE_URL)
-            self.assertEqual(self._events(), [("offer", "secondary"), ("start_streaming", "secondary", self.SCREENSHARE_URL), ("play", "secondary", "screenshare")])
+            self.assertEqual(self._events(), framerate_events + [("offer", "secondary"), ("start_streaming", "secondary", self.SCREENSHARE_URL), ("play", "secondary", "screenshare")])
 
             self.manager.update(self.WEBCAM_URL, self.OTHER_URL)
             self.assertEqual(self._events(), [("start_streaming", "secondary", self.OTHER_URL)])
@@ -527,33 +532,68 @@ class TestWebpageStreamerManagerWebcamAndScreenshare(TestCase):
 
         self.assertEqual(self._events(), [("start_streaming", "primary", self.OTHER_URL)])
 
-    def test_removing_webcam_frees_the_screenshare_before_the_primary_stream_takes_it(self):
+    def test_removing_webcam_does_not_touch_screenshare(self):
         self._show_both()
 
         self.manager.update(None, self.SCREENSHARE_URL)
+        # The primary stream keeps playing audio, because it has the sound of the screenshare
+        self.assertEqual(self._events(), [("set_framerate", "primary", 1), ("set_framerate", "secondary", 15), ("play", "primary", "audio_only"), ("start_streaming", "primary", "about:blank")])
 
-        self.assertEqual(
-            self._events(),
-            [("stop", "secondary"), ("stop_streaming", "secondary"), ("start_streaming", "primary", self.SCREENSHARE_URL), ("stop", "primary"), ("play", "primary", "screenshare")],
-        )
+        self.manager.update(None, self.SCREENSHARE_URL)
+        self.assertEqual(self._events(), [])
 
-    def test_adding_webcam_moves_the_primary_stream_out_of_the_screenshare_first(self):
+        self.manager.update(None, self.OTHER_URL)
+        self.assertEqual(self._events(), [("start_streaming", "secondary", self.OTHER_URL)])
+
+        # Adding it back doesn't interrupt the audio, so there is no stop
+        self.manager.update(self.WEBCAM_URL, self.OTHER_URL)
+        self.assertEqual(self._events(), [("set_framerate", "primary", 15), ("set_framerate", "secondary", 5), ("start_streaming", "primary", self.WEBCAM_URL), ("play", "primary", "webcam")])
+
+    def test_adding_and_removing_webcam_does_not_touch_screenshare_that_was_shown_first(self):
         self.manager.update(None, self.SCREENSHARE_URL)
         self._events()
 
         self.manager.update(self.WEBCAM_URL, self.SCREENSHARE_URL)
+        self.assertEqual(self._events(), [("set_framerate", "primary", 5), ("offer", "secondary"), ("start_streaming", "secondary", self.WEBCAM_URL), ("play", "secondary", "webcam")])
 
-        self.assertEqual(
-            self._events(),
-            [
-                ("start_streaming", "primary", self.WEBCAM_URL),
-                ("stop", "primary"),
-                ("play", "primary", "webcam"),
-                ("offer", "secondary"),
-                ("start_streaming", "secondary", self.SCREENSHARE_URL),
-                ("play", "secondary", "screenshare"),
-            ],
-        )
+        self.manager.update(None, self.SCREENSHARE_URL)
+        self.assertEqual(self._events(), [("stop", "secondary"), ("stop_streaming", "secondary"), ("set_framerate", "primary", 15)])
+
+    def test_removing_screenshare_that_was_shown_first_does_not_touch_webcam(self):
+        self.manager.update(None, self.SCREENSHARE_URL)
+        self._show_both()
+
+        self.manager.update(self.WEBCAM_URL, None)
+
+        self.assertEqual(self._events(), [("set_framerate", "primary", 1), ("play", "primary", "audio_only"), ("start_streaming", "primary", "about:blank")])
+
+    def test_replacing_the_only_webpage_after_the_other_one_was_removed(self):
+        self._show_both()
+        self.manager.update(None, self.SCREENSHARE_URL)
+        self._events()
+
+        self.manager.update(self.WEBCAM_URL, None)
+
+        self.assertEqual(self._events(), [("stop", "secondary"), ("stop_streaming", "secondary"), ("set_framerate", "primary", 15), ("start_streaming", "primary", self.WEBCAM_URL), ("play", "primary", "webcam")])
+
+    def test_turning_everything_off_after_removing_webcam(self):
+        self._show_both()
+        self.manager.update(None, self.SCREENSHARE_URL)
+        self._events()
+
+        self.manager.update("", "")
+        self.assertEqual(self._events(), [("stop", "secondary"), ("stop_streaming", "secondary"), ("stop", "primary")])
+
+        self.manager.update("", "")
+        self.assertEqual(self._events(), [])
+
+    def test_failure_to_set_framerate_is_contained(self):
+        self.failing_requests = {("set_framerate", "secondary")}
+
+        self.manager.update(self.WEBCAM_URL, self.SCREENSHARE_URL)
+
+        self.assertIn(("play", "secondary", "screenshare"), self._events())
+        self.assertEqual(self.manager.secondary_stream.framerate, 15)
 
     def test_turning_everything_off(self):
         self._show_both()

@@ -85,7 +85,7 @@ By default, each request describes everything that should be displayed, so **if 
 
 To stop sharing the screen again, send the same request with `screenshare_url` set to `""`.
 
-Adding, changing or removing the `screenshare_url` does not reload the webpage in the webcam. Adding or removing the `url` while a `screenshare_url` is displayed does reload the webpage in the screenshare.
+Adding, changing or removing one of them does not reload the webpage of the other one.
 
 ## Setting up your webpage to be loaded by Attendee
 

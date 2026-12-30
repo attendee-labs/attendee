@@ -149,11 +149,16 @@ class GstAudioStreamTrack(MediaStreamTrack):
         return frame
 
 
+def video_capture_caps(video_frame_size, framerate):
+    width, height = video_frame_size
+    return f"video/x-raw,framerate={framerate}/1,width={width},height={height}"
+
+
 def video_capture_pipeline_desc(display_var, video_frame_size, framerate):
     width, height = video_frame_size
     return f"""
             ximagesrc display-name={display_var} use-damage=0 show-pointer=false
-                ! video/x-raw,framerate={framerate}/1,width={width},height={height}
+                ! capsfilter name=video_caps caps={video_capture_caps(video_frame_size, framerate)}
                 ! videoconvert
                 ! video/x-raw,format=I420,width={width},height={height}
                 ! queue max-size-buffers=5 max-size-time=0 leaky=downstream
@@ -231,10 +236,10 @@ class WebpageStream:
     every page. The stream with carries_audio=True sends it, the others only send video.
     """
 
-    def __init__(self, video_frame_size, carries_audio, framerate, remote_debugging_port, page_load_strategy="normal", page_load_timeout_seconds=None, display_var=None):
+    def __init__(self, video_frame_size, carries_audio, remote_debugging_port, page_load_strategy="normal", page_load_timeout_seconds=None, display_var=None):
         self.video_frame_size = video_frame_size
         self.carries_audio = carries_audio
-        self.framerate = framerate
+        self.framerate = 15
         self.remote_debugging_port = remote_debugging_port
         self.page_load_strategy = page_load_strategy
         self.page_load_timeout_seconds = page_load_timeout_seconds
@@ -297,6 +302,12 @@ class WebpageStream:
         if self.carries_audio:
             self.audio_track = GstAudioStreamTrack(sink=gst_pipeline.get_by_name("audio_sink"), sample_rate=16000, channels=1, executor=self.executor)
 
+    def set_framerate(self, framerate):
+        self.framerate = framerate
+        if self.gst_pipeline:
+            caps = Gst.Caps.from_string(video_capture_caps(self.video_frame_size, framerate))
+            self.gst_pipeline.get_by_name("video_caps").set_property("caps", caps)
+
     def stop(self):
         """Stop the capture and close the browser. The stream can be started again afterwards."""
         gst_pipeline, driver, display = self.gst_pipeline, self.driver, self.display
@@ -326,11 +337,10 @@ class WebpageStreamer:
         # The bot decides which webpage each stream shows, and whether it's displayed through the webcam or screenshare
         self.streams = {
             # Always running. Uses the real display if there is one.
-            "primary": WebpageStream(video_frame_size, carries_audio=True, framerate=15, remote_debugging_port=9222, display_var=os.environ.get("DISPLAY")),
-            # Only runs while two webpages are displayed. Two pages at 15 fps need so much CPU that the audio falls behind
-            # when CPU is short, so this one has a lower framerate. It must not hold up the bot for long either, so it doesn't
-            # wait for images and other subresources, or for slow pages.
-            "secondary": WebpageStream(video_frame_size, carries_audio=False, framerate=5, remote_debugging_port=9223, page_load_strategy="eager", page_load_timeout_seconds=10),
+            "primary": WebpageStream(video_frame_size, carries_audio=True, remote_debugging_port=9222, display_var=os.environ.get("DISPLAY")),
+            # Only runs when a second webpage is displayed. It must not hold up the bot for long, so it doesn't wait for images
+            # and other subresources, or for slow pages.
+            "secondary": WebpageStream(video_frame_size, carries_audio=False, remote_debugging_port=9223, page_load_strategy="eager", page_load_timeout_seconds=10),
         }
 
     def run(self):
@@ -555,6 +565,12 @@ class WebpageStreamer:
 
             return web.json_response({"status": "success"})
 
+        async def set_framerate(req, stream):
+            """Change the framerate of the stream's video. Can be used before the stream is started."""
+            data = await req.json()
+            await run_blocking(stream, stream.set_framerate, int(data["framerate"]))
+            return web.json_response({"status": "success"})
+
         async def stop_streaming(req, stream):
             """Close the stream's peer connection and browser."""
             if stream.peer_connection:
@@ -627,6 +643,7 @@ class WebpageStreamer:
         app.middlewares.append(add_cors_headers)
 
         app.router.add_post("/start_streaming", stream_endpoint(start_streaming))
+        app.router.add_post("/set_framerate", stream_endpoint(set_framerate))
         app.router.add_post("/stop_streaming", stream_endpoint(stop_streaming))
 
         app.router.add_post("/keepalive", keepalive)
