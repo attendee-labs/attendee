@@ -1857,14 +1857,37 @@ function turnOffMicAndScreenshare() {
     }
 }
 
-function turnOnScreenshare() {
+async function turnOnScreenshare() {
+    const findScreenshareButton = () => document.querySelector(`button[aria-label="${turnOnScreenshareArialLabel}"]`) || document.querySelector(`div[aria-label="${turnOnScreenshareArialLabel}"]`);
+    let screenshareButton = findScreenshareButton();
+
+    // StyleManager hides the toolbar while recording. Zoom then removes the buttons it thinks don't fit, including this one.
+    // Lay the toolbar out again until the button is back, but keep it invisible so that it doesn't show up in the recording.
+    const toolbar = document.getElementById('wc-footer');
+    const toolbarWasHidden = !screenshareButton && toolbar?.style.display === 'none';
+    if (toolbarWasHidden) {
+        toolbar.style.opacity = '0';
+        toolbar.style.display = '';
+        for (let i = 0; i < 50 && !screenshareButton; i++) {
+            await new Promise(resolve => setTimeout(resolve, 100));
+            screenshareButton = findScreenshareButton();
+        }
+    }
+
     // Click screenshare button to turn it on
-    const screenshareButton = document.querySelector(`button[aria-label="${turnOnScreenshareArialLabel}"]`) || document.querySelector(`div[aria-label="${turnOnScreenshareArialLabel}"]`);
     if (screenshareButton) {
         console.log("Clicking the screenshare button to turn it on");
         screenshareButton.click();
     } else {
-        console.log("Screenshare button not found");
+        window.ws?.sendJson({
+            type: 'Error',
+            message: 'Screenshare button not found in turnOnScreenshare'
+        });
+    }
+
+    if (toolbarWasHidden) {
+        toolbar.style.display = 'none';
+        toolbar.style.opacity = '';
     }
 }
 
