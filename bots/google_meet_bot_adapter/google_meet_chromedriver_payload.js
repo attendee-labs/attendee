@@ -42,6 +42,51 @@ if (window.googleMeetInitialData.disableIncomingVideo) {
     disableIncomingVideoViaLocalStorage();
 }
 
+// Google Meet turns on noise cancellation by default in some sessions. It makes the bot's voice up to twice as loud and distorts it.
+const disableNoiseCancellationViaLocalStorage = () => {
+    // The rest of the key depends on the signed in account, so change the preferences when Meet reads them
+    const AUDIO_PREFERENCES_LOCAL_STORAGE_KEY_PREFIX = "rt_g3jartmcups-";
+
+    // It's a protobuf. The field at index 12 controls noise cancellation. Setting it to [0] will disable it.
+    const DEFAULT_AUDIO_PREFERENCES = JSON.stringify([0, ...Array(8).fill(null), [], null, 0]);
+
+    const originalGetItem = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (key) {
+        const value = originalGetItem.call(this, key);
+        if (!String(key).startsWith(AUDIO_PREFERENCES_LOCAL_STORAGE_KEY_PREFIX)) {
+            return value;
+        }
+
+        try {
+            const preferencesArray = JSON.parse(value ?? DEFAULT_AUDIO_PREFERENCES);
+            preferencesArray[12] = [0];
+            return JSON.stringify(preferencesArray);
+        } catch (error) {
+            console.log("Failed to disable noise cancellation", error);
+            return value;
+        }
+    };
+};
+
+disableNoiseCancellationViaLocalStorage();
+
+// Meet calls this function when it starts noise cancellation in the browser, which means that disabling it didn't work
+const logWhenNoiseCancellationStarts = () => {
+    let createAudioBundleProcessor;
+    Object.defineProperty(window, "createAudioBundleProcessor", {
+        configurable: true,
+        get: () => createAudioBundleProcessor,
+        set: (originalFunction) => {
+            createAudioBundleProcessor = (...args) => {
+                window.ws?.sendJson({ type: "NOISE_CANCELLATION_STARTED" });
+                return originalFunction(...args);
+            };
+        },
+    });
+};
+
+logWhenNoiseCancellationStarts();
+
 const handleVideoTrackForRealTimePerParticipantVideo = async ({ track, streams }) => {
     try {
         const firstStreamId = streams?.[0]?.id;
