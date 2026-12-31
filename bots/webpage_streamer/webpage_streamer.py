@@ -7,7 +7,10 @@ from selenium.webdriver.chrome.service import Service
 logger = logging.getLogger(__name__)
 
 import asyncio
+import itertools
 import os
+import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
@@ -18,8 +21,13 @@ import requests
 from aiohttp import web
 from aiortc import MediaStreamTrack, RTCPeerConnection, RTCSessionDescription
 from aiortc.contrib.media import MediaRelay
+from aiortc.mediastreams import VIDEO_CLOCK_RATE, VIDEO_TIME_BASE
 from av import AudioFrame, VideoFrame
 from pyvirtualdisplay import Display
+
+from bots.webpage_streamer import aiortc_tuning
+
+aiortc_tuning.apply()
 
 gi.require_version("Gst", "1.0")
 gi.require_version("GstApp", "1.0")
@@ -33,6 +41,12 @@ os.environ["PULSE_LATENCY_MSEC"] = "20"
 class GstVideoStreamTrack(MediaStreamTrack):
     kind = "video"
 
+    # A webpage often doesn't change for a while. Encoding the same frame again and again uses a lot of CPU and doesn't make it
+    # look better, so after a few repeats, unchanged frames are only sent this often. They can't be left out entirely, because
+    # the receiver may have missed a frame.
+    UNCHANGED_FRAMES_TO_SEND = 5
+    UNCHANGED_FRAME_INTERVAL_NS = 1_000_000_000
+
     def __init__(self, sink, width, height, framerate=15, executor=None):
         super().__init__()
         self._sink = sink
@@ -41,50 +55,71 @@ class GstVideoStreamTrack(MediaStreamTrack):
         self._height = height
         self._framerate = framerate
         self._base_pts_ns = None
+        self._last_data = None
+        self._last_pts_ns = None
+        self._unchanged_frames_sent = 0
 
-    def _pull_sample(self):
-        return self._sink.emit("pull-sample")
+    def _is_needed(self, data, pts_ns):
+        if data != self._last_data:
+            self._unchanged_frames_sent = 0
+        elif self._unchanged_frames_sent < self.UNCHANGED_FRAMES_TO_SEND:
+            self._unchanged_frames_sent += 1
+        elif pts_ns - self._last_pts_ns < self.UNCHANGED_FRAME_INTERVAL_NS:
+            return False
+        self._last_data = data
+        self._last_pts_ns = pts_ns
+        return True
+
+    def _pull_needed_frame(self):
+        """Wait for the next frame that has to be sent. Returns its data and timestamp, or None if the pipeline ended."""
+        while True:
+            sample = self._sink.emit("pull-sample")
+            if sample is None:
+                return None
+
+            buffer = sample.get_buffer()
+            ok, mapinfo = buffer.map(Gst.MapFlags.READ)
+            if not ok:
+                raise RuntimeError("Could not map video buffer")
+            try:
+                data = bytes(mapinfo.data)
+            finally:
+                buffer.unmap(mapinfo)
+
+            if self._is_needed(data, buffer.pts):
+                return data, buffer.pts
 
     async def recv(self) -> VideoFrame:
         loop = asyncio.get_running_loop()
-        sample = await loop.run_in_executor(self._executor, self._pull_sample)
-        if sample is None:
+        needed_frame = await loop.run_in_executor(self._executor, self._pull_needed_frame)
+        if needed_frame is None:
             raise asyncio.CancelledError("Video pipeline ended")
+        data, pts_ns = needed_frame
 
-        buffer = sample.get_buffer()
-        pts_ns = buffer.pts
+        data = memoryview(data)
+        w, h = self._width, self._height
 
-        ok, mapinfo = buffer.map(Gst.MapFlags.READ)
-        if not ok:
-            raise RuntimeError("Could not map video buffer")
+        # I420 layout: Y (W*H), U (W/2*H/2), V (W/2*H/2)
+        y_size = w * h
+        uv_size = y_size // 4
 
-        try:
-            data = memoryview(mapinfo.data)
-            w, h = self._width, self._height
+        y_plane = data[0:y_size]
+        u_plane = data[y_size : y_size + uv_size]
+        v_plane = data[y_size + uv_size : y_size + 2 * uv_size]
 
-            # I420 layout: Y (W*H), U (W/2*H/2), V (W/2*H/2)
-            y_size = w * h
-            uv_size = y_size // 4
-
-            y_plane = data[0:y_size]
-            u_plane = data[y_size : y_size + uv_size]
-            v_plane = data[y_size + uv_size : y_size + 2 * uv_size]
-
-            frame = VideoFrame(format="yuv420p", width=w, height=h)
-            frame.planes[0].update(y_plane)
-            frame.planes[1].update(u_plane)
-            frame.planes[2].update(v_plane)
-        finally:
-            buffer.unmap(mapinfo)
+        frame = VideoFrame(format="yuv420p", width=w, height=h)
+        frame.planes[0].update(y_plane)
+        frame.planes[1].update(u_plane)
+        frame.planes[2].update(v_plane)
 
         if self._base_pts_ns is None:
             self._base_pts_ns = pts_ns
 
         rel_ns = pts_ns - self._base_pts_ns
 
-        # Reuse the same μs time base as audio for nice alignment
-        frame.time_base = Fraction(1, 1_000_000)
-        frame.pts = rel_ns // 1_000
+        # aiortc's encoder assumes this time base. With any other, it sends several times more than its target bitrate.
+        frame.time_base = VIDEO_TIME_BASE
+        frame.pts = rel_ns * VIDEO_CLOCK_RATE // 1_000_000_000
 
         return frame
 
@@ -166,14 +201,29 @@ def video_capture_pipeline_desc(display_var, video_frame_size, framerate):
     """
 
 
+# Audio is read in 20 ms chunks, the size of an audio packet. Smaller ones make the audio fall behind when the CPU is busy.
 AUDIO_CAPTURE_PIPELINE_DESC = """
-            alsasrc device=default
+            alsasrc device=default latency-time=20000
                 ! audio/x-raw,format=S16LE,channels=1,rate=16000
                 ! audioconvert
                 ! audioresample
                 ! queue max-size-buffers=8000 leaky=downstream
                 ! appsink name=audio_sink emit-signals=false max-buffers=8000 drop=true
 """
+
+
+display_mode_ids = itertools.count(1)
+
+
+def set_display_refresh_rate(display_var, size, refresh_rate):
+    """Set the refresh rate that a virtual display reports. Chrome draws webpages at this rate."""
+    width, height = size
+    # A running Chrome only notices the change if the mode is new, so modes are never reused
+    mode = f"mode_{next(display_mode_ids)}"
+    pixel_clock_mhz = width * height * refresh_rate / 1_000_000
+    timings = [str(value) for value in [width] * 4 + [height] * 4]
+    for args in (["--newmode", mode, f"{pixel_clock_mhz:.6f}", *timings], ["--addmode", "screen", mode], ["--output", "screen", "--mode", mode]):
+        subprocess.run(["xrandr", "--display", display_var, *args], capture_output=True, check=True, timeout=5)
 
 
 def create_webpage_driver(video_frame_size, remote_debugging_port, display_var, page_load_strategy="normal"):
@@ -185,6 +235,8 @@ def create_webpage_driver(video_frame_size, remote_debugging_port, display_var, 
     options.add_argument("--use-fake-device-for-media-stream")
     # options.add_argument("--use-fake-ui-for-media-stream")
     options.add_argument(f"--window-size={video_frame_size[0]},{video_frame_size[1]}")
+    # Without this, Chrome places the window 10 pixels away from the top left corner, and the other edges are cut off
+    options.add_argument("--window-position=0,0")
     options.add_argument("--start-fullscreen")
 
     # options.add_argument('--headless=new')
@@ -236,6 +288,9 @@ class WebpageStream:
     every page. The stream with carries_audio=True sends it, the others only send video.
     """
 
+    # Drawing slower than this would delay what is shown
+    MIN_DRAW_RATE = 10
+
     def __init__(self, video_frame_size, carries_audio, remote_debugging_port, page_load_strategy="normal", page_load_timeout_seconds=None, display_var=None):
         self.video_frame_size = video_frame_size
         self.carries_audio = carries_audio
@@ -266,9 +321,11 @@ class WebpageStream:
         self.display_var = self.existing_display_var
         if not self.display_var:
             # manage_global_env=False because each stream has its own display
-            self.display = Display(visible=0, size=self.video_frame_size, manage_global_env=False)
+            # -noreset keeps the refresh rate that is set before Chrome connects to the display
+            self.display = Display(visible=0, size=self.video_frame_size, manage_global_env=False, extra_args=["-noreset"])
             self.display.start()
             self.display_var = self.display.new_display_var
+            self.update_draw_rate()
 
         self.driver = create_webpage_driver(self.video_frame_size, self.remote_debugging_port, self.display_var, self.page_load_strategy)
         if self.page_load_timeout_seconds:
@@ -302,8 +359,24 @@ class WebpageStream:
         if self.carries_audio:
             self.audio_track = GstAudioStreamTrack(sink=gst_pipeline.get_by_name("audio_sink"), sample_rate=16000, channels=1, executor=self.executor)
 
+    def update_draw_rate(self):
+        """Chrome would draw the webpage 60 times per second, which uses a lot of CPU. Don't draw more frames than are captured."""
+        display_var = self.display_var
+        if not display_var:
+            return
+        try:
+            set_display_refresh_rate(display_var, self.video_frame_size, max(self.framerate, self.MIN_DRAW_RATE))
+        except Exception:
+            logger.exception("Could not limit how often the webpage is drawn")
+
     def set_framerate(self, framerate):
         self.framerate = framerate
+        if self.display:
+            self.update_draw_rate()
+            # A busy Chrome sometimes misses the change, so repeat it
+            timer = threading.Timer(0.5, self.update_draw_rate)
+            timer.daemon = True
+            timer.start()
         if self.gst_pipeline:
             caps = Gst.Caps.from_string(video_capture_caps(self.video_frame_size, framerate))
             self.gst_pipeline.get_by_name("video_caps").set_property("caps", caps)
