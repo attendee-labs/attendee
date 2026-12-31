@@ -198,7 +198,7 @@ def video_capture_pipeline_desc(display_var, video_frame_size, framerate):
 
 
 AUDIO_CAPTURE_PIPELINE_DESC = """
-            alsasrc device=default latency-time=20000
+            alsasrc device=default
                 ! audio/x-raw,format=S16LE,channels=1,rate=16000
                 ! audioconvert
                 ! audioresample
