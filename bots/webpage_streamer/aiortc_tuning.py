@@ -7,6 +7,9 @@ from aiortc import codecs, rtcrtpsender
 from aiortc.codecs import vpx
 from aiortc.codecs._vpx import ffi, lib
 
+# aiortc sends every packet from Python's main thread, so a higher bitrate can make the audio fall behind
+VIDEO_BITRATE = 3_000_000
+
 
 class WebpageVp8Encoder(vpx.Vp8Encoder):
     # aiortc's settings are meant for cameras. Its noise reduction uses a lot of CPU and blurs webpages, which have no noise.
@@ -21,7 +24,7 @@ class WebpageVp8Encoder(vpx.Vp8Encoder):
     # look bad when the webpage starts moving again. The bot is in the same cluster, so there's always enough bandwidth.
     @property
     def target_bitrate(self):
-        return vpx.MAX_BITRATE
+        return VIDEO_BITRATE
 
     @target_bitrate.setter
     def target_bitrate(self, bitrate):
@@ -29,7 +32,7 @@ class WebpageVp8Encoder(vpx.Vp8Encoder):
 
     def __init__(self):
         super().__init__()
-        vpx.Vp8Encoder.target_bitrate.fset(self, vpx.MAX_BITRATE)
+        vpx.Vp8Encoder.target_bitrate.fset(self, VIDEO_BITRATE)
 
     def encode(self, frame, force_keyframe=False):
         previous_codec = self.codec
@@ -54,6 +57,7 @@ def compute_audio_level_dbov(frame):
 
 
 def apply():
+    vpx.MAX_BITRATE = VIDEO_BITRATE
     codecs.Vp8Encoder = WebpageVp8Encoder
     vpx.number_of_threads = number_of_threads
     rtcrtpsender.rtp.compute_audio_level_dbov = compute_audio_level_dbov

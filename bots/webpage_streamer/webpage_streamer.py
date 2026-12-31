@@ -18,6 +18,7 @@ import requests
 from aiohttp import web
 from aiortc import MediaStreamTrack, RTCPeerConnection, RTCSessionDescription
 from aiortc.contrib.media import MediaRelay
+from aiortc.mediastreams import VIDEO_CLOCK_RATE, VIDEO_TIME_BASE
 from av import AudioFrame, VideoFrame
 from pyvirtualdisplay import Display
 
@@ -113,9 +114,9 @@ class GstVideoStreamTrack(MediaStreamTrack):
 
         rel_ns = pts_ns - self._base_pts_ns
 
-        # Reuse the same μs time base as audio for nice alignment
-        frame.time_base = Fraction(1, 1_000_000)
-        frame.pts = rel_ns // 1_000
+        # aiortc's encoder assumes this time base. With any other, it sends several times more than its target bitrate.
+        frame.time_base = VIDEO_TIME_BASE
+        frame.pts = rel_ns * VIDEO_CLOCK_RATE // 1_000_000_000
 
         return frame
 
@@ -197,8 +198,9 @@ def video_capture_pipeline_desc(display_var, video_frame_size, framerate):
     """
 
 
+# Audio is read in 20 ms chunks, the size of an audio packet. Smaller ones make the audio fall behind when the CPU is busy.
 AUDIO_CAPTURE_PIPELINE_DESC = """
-            alsasrc device=default
+            alsasrc device=default latency-time=20000
                 ! audio/x-raw,format=S16LE,channels=1,rate=16000
                 ! audioconvert
                 ! audioresample

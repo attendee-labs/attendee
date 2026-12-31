@@ -1,9 +1,8 @@
-from fractions import Fraction
-
 import numpy as np
 from aiortc import rtp
-from aiortc.codecs.vpx import MAX_BITRATE, Vp8Decoder, vp8_depayload
+from aiortc.codecs.vpx import Vp8Decoder, vp8_depayload
 from aiortc.jitterbuffer import JitterFrame
+from aiortc.mediastreams import VIDEO_CLOCK_RATE, VIDEO_TIME_BASE
 from av import AudioFrame, VideoFrame
 from django.test import SimpleTestCase
 
@@ -48,7 +47,13 @@ class AiortcTuningTest(SimpleTestCase):
         encoder = aiortc_tuning.WebpageVp8Encoder()
         encoder.target_bitrate = 250_000
         self.encode(encoder, 0)
-        self.assertEqual(encoder.cfg.rc_target_bitrate, MAX_BITRATE // 1000)
+        self.assertEqual(encoder.cfg.rc_target_bitrate, aiortc_tuning.VIDEO_BITRATE // 1000)
+
+    def test_bitrate_stays_near_the_limit(self):
+        encoder = aiortc_tuning.WebpageVp8Encoder()
+        random = np.random.default_rng(0)
+        sizes = [sum(map(len, self.encode(encoder, i, noise=random.integers(0, 64, (240, 320)))[1])) for i in range(45)]
+        self.assertLess(sum(sizes[15:]) * 8 / 2, aiortc_tuning.VIDEO_BITRATE * 1.2)
 
     def test_encoded_video_looks_like_the_webpage(self):
         encoder = aiortc_tuning.WebpageVp8Encoder()
@@ -62,15 +67,15 @@ class AiortcTuningTest(SimpleTestCase):
     def luma(self, frame):
         return np.frombuffer(frame.planes[0], np.uint8).reshape(frame.height, -1)[:, : frame.width].astype(np.int32)
 
-    def encode(self, encoder, i, width=320, height=240):
+    def encode(self, encoder, i, width=320, height=240, noise=0):
         # A moving gradient with sharp edges
         y, x = np.mgrid[0:height, 0:width]
-        luma = ((x + y + i * 3) % 128 + 64 * ((x // 20 + i) % 2)).astype(np.uint8)
+        luma = ((x + y + i * 3) % 128 + 64 * ((x // 20 + i) % 2) + noise).astype(np.uint8)
         frame = VideoFrame(format="yuv420p", width=width, height=height)
         for plane, data in zip(frame.planes, (luma, np.full((height // 2, width // 2), 128, np.uint8), np.full((height // 2, width // 2), 90, np.uint8))):
             padded = np.zeros((plane.height, plane.line_size), np.uint8)
             padded[:, : plane.width] = data
             plane.update(padded.tobytes())
-        frame.pts = i * 1_000_000 // 15
-        frame.time_base = Fraction(1, 1_000_000)
+        frame.pts = i * VIDEO_CLOCK_RATE // 15
+        frame.time_base = VIDEO_TIME_BASE
         return frame, encoder.encode(frame)[0]
