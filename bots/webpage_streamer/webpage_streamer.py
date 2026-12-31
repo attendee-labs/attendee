@@ -7,7 +7,10 @@ from selenium.webdriver.chrome.service import Service
 logger = logging.getLogger(__name__)
 
 import asyncio
+import itertools
 import os
+import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
@@ -209,6 +212,20 @@ AUDIO_CAPTURE_PIPELINE_DESC = """
 """
 
 
+display_mode_ids = itertools.count(1)
+
+
+def set_display_refresh_rate(display_var, size, refresh_rate):
+    """Set the refresh rate that a virtual display reports. Chrome draws webpages at this rate."""
+    width, height = size
+    # A running Chrome only notices the change if the mode is new, so modes are never reused
+    mode = f"mode_{next(display_mode_ids)}"
+    pixel_clock_mhz = width * height * refresh_rate / 1_000_000
+    timings = [str(value) for value in [width] * 4 + [height] * 4]
+    for args in (["--newmode", mode, f"{pixel_clock_mhz:.6f}", *timings], ["--addmode", "screen", mode], ["--output", "screen", "--mode", mode]):
+        subprocess.run(["xrandr", "--display", display_var, *args], capture_output=True, check=True, timeout=5)
+
+
 def create_webpage_driver(video_frame_size, remote_debugging_port, display_var, page_load_strategy="normal"):
     """Launch a Chrome that shows a webpage fullscreen on the given display and gives it the meeting audio as its microphone."""
     options = webdriver.ChromeOptions()
@@ -239,10 +256,6 @@ def create_webpage_driver(video_frame_size, remote_debugging_port, display_var, 
     logger.info(f"Video frame size: {video_frame_size}")
 
     options.add_experimental_option("excludeSwitches", ["enable-automation"])
-
-    # The page would be rendered at 60 fps, but it's only captured at up to 15 fps. Energy saver mode (3 = always on) limits
-    # rendering to 30 fps.
-    options.add_experimental_option("localState", {"performance_tuning.battery_saver_mode.state": 3})
 
     options.add_experimental_option(
         "prefs",
@@ -275,6 +288,9 @@ class WebpageStream:
     every page. The stream with carries_audio=True sends it, the others only send video.
     """
 
+    # Drawing slower than this would delay what is shown
+    MIN_DRAW_RATE = 10
+
     def __init__(self, video_frame_size, carries_audio, remote_debugging_port, page_load_strategy="normal", page_load_timeout_seconds=None, display_var=None):
         self.video_frame_size = video_frame_size
         self.carries_audio = carries_audio
@@ -305,9 +321,11 @@ class WebpageStream:
         self.display_var = self.existing_display_var
         if not self.display_var:
             # manage_global_env=False because each stream has its own display
-            self.display = Display(visible=0, size=self.video_frame_size, manage_global_env=False)
+            # -noreset keeps the refresh rate that is set before Chrome connects to the display
+            self.display = Display(visible=0, size=self.video_frame_size, manage_global_env=False, extra_args=["-noreset"])
             self.display.start()
             self.display_var = self.display.new_display_var
+            self.update_draw_rate()
 
         self.driver = create_webpage_driver(self.video_frame_size, self.remote_debugging_port, self.display_var, self.page_load_strategy)
         if self.page_load_timeout_seconds:
@@ -341,8 +359,24 @@ class WebpageStream:
         if self.carries_audio:
             self.audio_track = GstAudioStreamTrack(sink=gst_pipeline.get_by_name("audio_sink"), sample_rate=16000, channels=1, executor=self.executor)
 
+    def update_draw_rate(self):
+        """Chrome would draw the webpage 60 times per second, which uses a lot of CPU. Don't draw more frames than are captured."""
+        display_var = self.display_var
+        if not display_var:
+            return
+        try:
+            set_display_refresh_rate(display_var, self.video_frame_size, max(self.framerate, self.MIN_DRAW_RATE))
+        except Exception:
+            logger.exception("Could not limit how often the webpage is drawn")
+
     def set_framerate(self, framerate):
         self.framerate = framerate
+        if self.display:
+            self.update_draw_rate()
+            # A busy Chrome sometimes misses the change, so repeat it
+            timer = threading.Timer(0.5, self.update_draw_rate)
+            timer.daemon = True
+            timer.start()
         if self.gst_pipeline:
             caps = Gst.Caps.from_string(video_capture_caps(self.video_frame_size, framerate))
             self.gst_pipeline.get_by_name("video_caps").set_property("caps", caps)

@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import numpy as np
 from aiortc import rtp
 from aiortc.codecs.vpx import Vp8Decoder, vp8_depayload
@@ -10,7 +12,7 @@ from django.test import SimpleTestCase
 original_compute_audio_level_dbov = rtp.compute_audio_level_dbov
 
 from bots.webpage_streamer import aiortc_tuning
-from bots.webpage_streamer.webpage_streamer import GstVideoStreamTrack
+from bots.webpage_streamer.webpage_streamer import GstVideoStreamTrack, WebpageStream
 
 SECOND_NS = 1_000_000_000
 
@@ -31,6 +33,53 @@ class UnchangedFramesTest(SimpleTestCase):
     def test_change_after_unchanged_frames_is_sent_immediately(self):
         sent = self.sent_frames([b"a"] * 30 + [b"b"] * 10)
         self.assertEqual([i for i in sent if i >= 30], [30, 31, 32, 33, 34, 35])
+
+
+@patch("bots.webpage_streamer.webpage_streamer.subprocess.run")
+class DrawRateTest(SimpleTestCase):
+    def setUp(self):
+        self.mock_timer = patch("bots.webpage_streamer.webpage_streamer.threading.Timer").start()
+        self.addCleanup(patch.stopall)
+
+    def create_stream(self):
+        stream = WebpageStream(video_frame_size=(1280, 720), carries_audio=False, remote_debugging_port=9222)
+        stream.display, stream.display_var = object(), ":1"
+        return stream
+
+    def test_webpage_is_not_drawn_more_often_than_it_is_captured(self, mock_run):
+        for framerate, pixel_clock_mhz in ((15, "13.824000"), (5, "9.216000")):  # 15 and 10 Hz
+            mock_run.reset_mock()
+            self.create_stream().set_framerate(framerate)
+            self.assertIn(pixel_clock_mhz, mock_run.call_args_list[0].args[0])
+
+    def test_every_change_uses_a_new_mode(self, mock_run):
+        # A running Chrome doesn't notice a change to a mode that already existed
+        stream = self.create_stream()
+        for framerate in (5, 15, 5):
+            stream.set_framerate(framerate)
+            repeat_change = self.mock_timer.call_args.args[1]
+            repeat_change()
+        modes = [call.args[0][-1] for call in mock_run.call_args_list if "--mode" in call.args[0]]
+        self.assertEqual(len(set(modes)), 6)
+
+    def test_failing_to_limit_the_draw_rate_is_not_fatal(self, mock_run):
+        mock_run.side_effect = FileNotFoundError("xrandr")
+        with self.assertLogs("bots.webpage_streamer.webpage_streamer", "ERROR"):
+            self.create_stream().set_framerate(5)
+
+    def test_change_is_not_repeated_after_the_stream_stopped(self, mock_run):
+        stream = self.create_stream()
+        stream.set_framerate(5)
+        stream.display = stream.display_var = None
+        mock_run.reset_mock()
+        self.mock_timer.call_args.args[1]()
+        mock_run.assert_not_called()
+
+    def test_existing_display_is_not_changed(self, mock_run):
+        stream = self.create_stream()
+        stream.display = None
+        stream.set_framerate(5)
+        mock_run.assert_not_called()
 
 
 class AiortcTuningTest(SimpleTestCase):
