@@ -21,6 +21,10 @@ from aiortc.contrib.media import MediaRelay
 from av import AudioFrame, VideoFrame
 from pyvirtualdisplay import Display
 
+from bots.webpage_streamer import aiortc_tuning
+
+aiortc_tuning.apply()
+
 gi.require_version("Gst", "1.0")
 gi.require_version("GstApp", "1.0")
 from gi.repository import Gst, GstApp
@@ -33,6 +37,12 @@ os.environ["PULSE_LATENCY_MSEC"] = "20"
 class GstVideoStreamTrack(MediaStreamTrack):
     kind = "video"
 
+    # A webpage often doesn't change for a while. Encoding the same frame again and again uses a lot of CPU and doesn't make it
+    # look better, so after a few repeats, unchanged frames are only sent this often. They can't be left out entirely, because
+    # the receiver may have missed a frame.
+    UNCHANGED_FRAMES_TO_SEND = 5
+    UNCHANGED_FRAME_INTERVAL_NS = 1_000_000_000
+
     def __init__(self, sink, width, height, framerate=15, executor=None):
         super().__init__()
         self._sink = sink
@@ -41,41 +51,62 @@ class GstVideoStreamTrack(MediaStreamTrack):
         self._height = height
         self._framerate = framerate
         self._base_pts_ns = None
+        self._last_data = None
+        self._last_pts_ns = None
+        self._unchanged_frames_sent = 0
 
-    def _pull_sample(self):
-        return self._sink.emit("pull-sample")
+    def _is_needed(self, data, pts_ns):
+        if data != self._last_data:
+            self._unchanged_frames_sent = 0
+        elif self._unchanged_frames_sent < self.UNCHANGED_FRAMES_TO_SEND:
+            self._unchanged_frames_sent += 1
+        elif pts_ns - self._last_pts_ns < self.UNCHANGED_FRAME_INTERVAL_NS:
+            return False
+        self._last_data = data
+        self._last_pts_ns = pts_ns
+        return True
+
+    def _pull_needed_frame(self):
+        """Wait for the next frame that has to be sent. Returns its data and timestamp, or None if the pipeline ended."""
+        while True:
+            sample = self._sink.emit("pull-sample")
+            if sample is None:
+                return None
+
+            buffer = sample.get_buffer()
+            ok, mapinfo = buffer.map(Gst.MapFlags.READ)
+            if not ok:
+                raise RuntimeError("Could not map video buffer")
+            try:
+                data = bytes(mapinfo.data)
+            finally:
+                buffer.unmap(mapinfo)
+
+            if self._is_needed(data, buffer.pts):
+                return data, buffer.pts
 
     async def recv(self) -> VideoFrame:
         loop = asyncio.get_running_loop()
-        sample = await loop.run_in_executor(self._executor, self._pull_sample)
-        if sample is None:
+        needed_frame = await loop.run_in_executor(self._executor, self._pull_needed_frame)
+        if needed_frame is None:
             raise asyncio.CancelledError("Video pipeline ended")
+        data, pts_ns = needed_frame
 
-        buffer = sample.get_buffer()
-        pts_ns = buffer.pts
+        data = memoryview(data)
+        w, h = self._width, self._height
 
-        ok, mapinfo = buffer.map(Gst.MapFlags.READ)
-        if not ok:
-            raise RuntimeError("Could not map video buffer")
+        # I420 layout: Y (W*H), U (W/2*H/2), V (W/2*H/2)
+        y_size = w * h
+        uv_size = y_size // 4
 
-        try:
-            data = memoryview(mapinfo.data)
-            w, h = self._width, self._height
+        y_plane = data[0:y_size]
+        u_plane = data[y_size : y_size + uv_size]
+        v_plane = data[y_size + uv_size : y_size + 2 * uv_size]
 
-            # I420 layout: Y (W*H), U (W/2*H/2), V (W/2*H/2)
-            y_size = w * h
-            uv_size = y_size // 4
-
-            y_plane = data[0:y_size]
-            u_plane = data[y_size : y_size + uv_size]
-            v_plane = data[y_size + uv_size : y_size + 2 * uv_size]
-
-            frame = VideoFrame(format="yuv420p", width=w, height=h)
-            frame.planes[0].update(y_plane)
-            frame.planes[1].update(u_plane)
-            frame.planes[2].update(v_plane)
-        finally:
-            buffer.unmap(mapinfo)
+        frame = VideoFrame(format="yuv420p", width=w, height=h)
+        frame.planes[0].update(y_plane)
+        frame.planes[1].update(u_plane)
+        frame.planes[2].update(v_plane)
 
         if self._base_pts_ns is None:
             self._base_pts_ns = pts_ns
@@ -167,7 +198,7 @@ def video_capture_pipeline_desc(display_var, video_frame_size, framerate):
 
 
 AUDIO_CAPTURE_PIPELINE_DESC = """
-            alsasrc device=default
+            alsasrc device=default latency-time=20000
                 ! audio/x-raw,format=S16LE,channels=1,rate=16000
                 ! audioconvert
                 ! audioresample
@@ -185,6 +216,8 @@ def create_webpage_driver(video_frame_size, remote_debugging_port, display_var, 
     options.add_argument("--use-fake-device-for-media-stream")
     # options.add_argument("--use-fake-ui-for-media-stream")
     options.add_argument(f"--window-size={video_frame_size[0]},{video_frame_size[1]}")
+    # Without this, Chrome places the window 10 pixels away from the top left corner, and the other edges are cut off
+    options.add_argument("--window-position=0,0")
     options.add_argument("--start-fullscreen")
 
     # options.add_argument('--headless=new')
@@ -204,6 +237,10 @@ def create_webpage_driver(video_frame_size, remote_debugging_port, display_var, 
     logger.info(f"Video frame size: {video_frame_size}")
 
     options.add_experimental_option("excludeSwitches", ["enable-automation"])
+
+    # The page would be rendered at 60 fps, but it's only captured at up to 15 fps. Energy saver mode (3 = always on) limits
+    # rendering to 30 fps.
+    options.add_experimental_option("localState", {"performance_tuning.battery_saver_mode.state": 3})
 
     options.add_experimental_option(
         "prefs",
